@@ -248,11 +248,14 @@ pub fn parse(spec: &ToolSpec, schema: &Value, args: &[String]) -> Result<ToolInv
             let is_target = spec.requires == Requires::Target;
             // Output format and target-open options, unless the tool has an option of the same name.
             if !props.contains_key(&snake) && (snake == "output_format" || snake == "format" || (is_target && OPEN_OPTIONS.contains(&snake.as_str()))) {
-                once(&mut seen, if snake == "format" { "output_format" } else { &snake })?;
                 let raw = take_value(args, &mut i, &key, inline)?;
+                // Classified by its value first: `--format dos-com` on a target command opens the
+                // target, so it counts against other open formats, not against `--output-format`.
                 if snake == "output_format" || (snake == "format" && !(is_target && OPEN_FORMATS.contains(&raw.as_str()))) {
+                    once(&mut seen, "output_format")?;
                     inv.output_format = Some(raw);
                 } else {
+                    once(&mut seen, &snake)?;
                     inv.open_params.insert(snake, json!(raw));
                 }
                 continue;
@@ -558,6 +561,16 @@ mod tests {
         let inv = parse(pc, &["/tmp/a.com".into(), "--format".into(), "dos-com".into()]).unwrap();
         assert_eq!(inv.open_params["format"], "dos-com");
         assert!(inv.output_format.is_none());
+        // An open format and an output format are different options and may be given together...
+        let both: Vec<String> = ["/tmp/a.com", "--format", "dos-com", "--output-format", "json"].iter().map(|s| s.to_string()).collect();
+        let inv = parse(pc, &both).unwrap();
+        assert_eq!(inv.open_params["format"], "dos-com");
+        assert_eq!(inv.output_format.as_deref(), Some("json"));
+        // ...but each is still given once.
+        let twice_open: Vec<String> = ["/tmp/a.com", "--format", "dos-com", "--format", "raw-binary"].iter().map(|s| s.to_string()).collect();
+        assert!(parse(pc, &twice_open).is_err());
+        let twice_output: Vec<String> = ["/tmp/a.com", "--format", "text", "--output-format", "json"].iter().map(|s| s.to_string()).collect();
+        assert!(parse(pc, &twice_output).is_err());
         assert!(help(pc).contains("--entry-point"));
     }
 
