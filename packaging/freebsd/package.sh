@@ -68,7 +68,9 @@ export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 if [[ "$SKIP_BUILD" = 0 ]]; then
   (cd "$ROOT" && cargo build --release --locked "${CARGO_PKGS[@]}")
   if [[ "$HAS_CLI" = 1 ]]; then
-    (cd "$ROOT" && cargo build --release --locked -p craft-anything-cli --example man-and-completions)
+    # Host-built even in a cross build: the example runs here, on the build VM, so it must not
+    # inherit CARGO_BUILD_TARGET (that would put an aarch64 executable under $CARGO_BUILD_TARGET/).
+    (cd "$ROOT" && env -u CARGO_BUILD_TARGET cargo build --release --locked -p craft-anything-cli --example man-and-completions)
   fi
 fi
 WORK="$CARGO_TARGET_DIR/freebsd-package"
@@ -107,8 +109,9 @@ if [[ "$HAS_CLI" = 1 ]]; then
   if [[ "$DRY_RUN" = 1 ]]; then
     for f in craft-anything-cli.1 craft-anything-cli.bash _craft-anything-cli craft-anything-cli.fish; do : >"$CLI_DOCS/$f"; done
   else
+    # Host-built (see the build above), so a cross build finds it in the host's release directory.
     GENERATOR="$CARGO_TARGET_DIR/release/examples/man-and-completions"
-    if [[ ! -x "$GENERATOR" ]]; then echo "error: $GENERATOR is not built (cargo build --release -p craft-anything-cli --example man-and-completions)" >&2; exit 1; fi
+    if [[ ! -x "$GENERATOR" ]]; then echo "error: $GENERATOR is not built (env -u CARGO_BUILD_TARGET cargo build --release -p craft-anything-cli --example man-and-completions)" >&2; exit 1; fi
     "$GENERATOR" "$CLI_DOCS"
   fi
   mkdir -p "$STAGE/share/man/man1" "$STAGE/share/bash-completion/completions" \
