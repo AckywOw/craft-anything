@@ -401,22 +401,34 @@ fn always_for_this_project_on_a_consent_card_is_remembered() {
         })
     };
     let once = answerer(false);
-    assert_eq!(server.ask_consent("web_session_run", "why", &CancelToken::default()), Some(true));
+    assert_eq!(server.ask_consent("web_session_run", "why", &CancelToken::default()).unwrap(), Some(true));
     once.join().unwrap();
     assert!(Workspace::open(&ws.root).unwrap().manifest.allowed_actions.is_empty());
 
     // Always: remembered as `tool:<id>`, and the next call isn't asked (the token is already
     // cancelled, so asking would be refused, not waited on).
     let always = answerer(true);
-    assert_eq!(server.ask_consent("web_session_run", "why", &CancelToken::default()), Some(true));
+    assert_eq!(server.ask_consent("web_session_run", "why", &CancelToken::default()).unwrap(), Some(true));
     always.join().unwrap();
     assert_eq!(Workspace::open(&ws.root).unwrap().manifest.allowed_actions, vec!["tool:web_session_run".to_string()]);
     let cancelled = CancelToken::default();
     cancelled.cancel();
-    assert_eq!(server.ask_consent("web_session_run", "why", &cancelled), Some(true), "not asked again");
+    assert_eq!(server.ask_consent("web_session_run", "why", &cancelled).unwrap(), Some(true), "not asked again");
     assert!(inbox.pending().is_empty());
     // Another tool is still asked about.
-    assert_eq!(server.ask_consent("browser_other", "why", &cancelled), Some(false));
+    assert_eq!(server.ask_consent("browser_other", "why", &cancelled).unwrap(), Some(false));
+}
+
+#[test]
+fn an_inbox_failure_is_reported_instead_of_an_unanswered_consent_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("inbox");
+    std::fs::write(&inbox, b"Keep this existing file").unwrap();
+    let engine = Arc::new(Engine::new(craft_anything_engine::testing::session()));
+    engine.session().ext.insert(Arc::new(craft_anything_engine::inbox::InboxDir(inbox.clone())));
+    let server = Server::new(engine, ServerOptions::default(), Box::new(Buf::default()));
+    assert!(server.ask_consent("web_session_run", "why", &CancelToken::default()).is_err());
+    assert_eq!(std::fs::read(inbox).unwrap(), b"Keep this existing file");
 }
 
 /// #855, #856: In restricted mode, tools that act on the machine (build_command_run, plugins_add,

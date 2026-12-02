@@ -443,8 +443,8 @@ fn own_project_build_check_separates_missing_tool_from_real_failure() {
 
 /// #2178: `checks_with_a_retry_now` still retries transient check errors (such as a dropped
 /// browser WebSocket with no missing-tool reason), never retries cancellation, and
-/// `unchecked_build_error` keeps tool remediation cleanly punctuated while filtering blank or
-/// non-tool remediations.
+/// `unchecked_build_error` keeps tool remediation cleanly punctuated, uses generic retry advice
+/// for blank tool remediation, and preserves other checks' recovery guidance.
 #[test]
 fn retry_policy_and_unchecked_build_remediation_cover_transient_and_cancelled_errors() {
     struct ScriptedCheck {
@@ -512,8 +512,8 @@ fn retry_policy_and_unchecked_build_remediation_cover_transient_and_cancelled_er
     assert_eq!(err.code, ErrorCode::Cancelled);
     assert_eq!(cancel_calls.load(std::sync::atomic::Ordering::SeqCst), 1, "cancelled check must not retry");
 
-    // `unchecked_build_error` punctuates unpunctuated tool remediation, ignores blank or
-    // non-unavailable-tool remediation, and preserves `details`.
+    // `unchecked_build_error` punctuates unpunctuated tool remediation, supplies generic advice
+    // for blank tool remediation, and preserves other remediation and `details`.
     let no_dot = ToolError::new(ErrorCode::NoPermission, "denied").with_remediation("Make it executable");
     let wrapped = unchecked_build_error(no_dot);
     assert_eq!(wrapped.remediation.as_deref(), Some("Make it executable. Press Try again to check it again. Nothing needs building again."));
@@ -524,6 +524,93 @@ fn retry_policy_and_unchecked_build_remediation_cover_transient_and_cancelled_er
     let transient =
         ToolError::new(ErrorCode::EngineMissing, "WebSocket closed").with_remediation("Transient hint.").with_details(serde_json::json!({"reason": "dropped"}));
     let wrapped_transient = unchecked_build_error(transient);
-    assert_eq!(wrapped_transient.remediation.as_deref(), Some("Press Try again to check it again. Nothing needs building again."));
+    assert_eq!(wrapped_transient.remediation.as_deref(), Some("Transient hint."));
     assert_eq!(wrapped_transient.details.as_ref().and_then(|d| d["reason"].as_str()), Some("dropped"));
+}
+
+/// Drive the real retry wrapper through the existing check trait, without a browser or tool.
+#[derive(Clone)]
+struct RetryErrors {
+    errors: Arc<Mutex<std::collections::VecDeque<ToolError>>>,
+}
+
+impl Check for RetryErrors {
+    fn id(&self) -> &'static str {
+        "retry-error"
+    }
+
+    fn run(&self, _cx: &mut CheckCx) -> Result<CheckResult, ToolError> {
+        Err(self.errors.lock().unwrap().pop_front().expect("a check must not run more often than the retry allows"))
+    }
+}
+
+impl TargetKind for RetryErrors {
+    fn id(&self) -> &'static str {
+        "retry-error"
+    }
+
+    fn words(&self) -> KindWords {
+        NeverBuilt.words()
+    }
+
+    fn detect(&self, cx: &DetectCx) -> Option<u32> {
+        NeverBuilt.detect(cx)
+    }
+
+    fn default_stack(&self, cx: &DetectCx) -> &'static str {
+        NeverBuilt.default_stack(cx)
+    }
+
+    fn goal(&self) -> &'static str {
+        NeverBuilt.goal()
+    }
+
+    fn checks(&self, _ws: &Workspace) -> Vec<Box<dyn Check>> {
+        vec![Box::new(self.clone())]
+    }
+}
+
+#[test]
+fn the_check_retry_uses_generic_guidance_only_when_none_was_supplied() {
+    for remediation in [None, Some("Restore the recorded inputs."), Some("")] {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(dir.path(), "Retry check", "Build an app", TargetRef::None).unwrap();
+        let first = ToolError::invalid("The first check failed.").with_remediation("The first attempt's guidance.");
+        let mut second = ToolError::invalid("The second check failed.").with_details(serde_json::json!({"attempt": "second"}));
+        second.remediation = remediation.map(str::to_owned);
+        let kind = RetryErrors { errors: Arc::new(Mutex::new([first, second.clone()].into())) };
+
+        let error = check_worker(&ws, false).checks_with_a_retry_now(&ws, &kind, 1).unwrap_err();
+
+        assert!(error.message.contains(&second.message), "the returned error must describe the failed retry: {error:?}");
+        assert_eq!(error.code, second.code);
+        if remediation.is_some() {
+            assert_eq!(error.remediation, second.remediation, "keep the supplied guidance, including an explicit empty value");
+        } else {
+            assert!(error.remediation.as_deref().is_some_and(|fix| fix.contains("Try again")), "a check without guidance needs a next step: {error:?}");
+        }
+        assert_eq!(error.details, second.details);
+        assert!(kind.errors.lock().unwrap().is_empty(), "exactly two checks must have run");
+    }
+}
+
+#[test]
+fn the_check_retry_returns_cancellation_unchanged_on_either_attempt() {
+    for fail_first in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(dir.path(), "Cancelled check", "Build an app", TargetRef::None).unwrap();
+        let cancelled = ToolError::cancelled().with_remediation("Resume when the inputs are ready.").with_details(serde_json::json!({"check": "cancelled"}));
+        let mut errors = std::collections::VecDeque::new();
+        if fail_first {
+            errors.push_back(ToolError::invalid("The first check failed."));
+        }
+        errors.push_back(cancelled.clone());
+        errors.push_back(ToolError::invalid("This check must not run after cancellation."));
+        let kind = RetryErrors { errors: Arc::new(Mutex::new(errors)) };
+
+        let error = check_worker(&ws, false).checks_with_a_retry_now(&ws, &kind, 1).unwrap_err();
+
+        assert_eq!(error, cancelled);
+        assert_eq!(kind.errors.lock().unwrap().len(), 1, "cancellation must stop any remaining retry");
+    }
 }

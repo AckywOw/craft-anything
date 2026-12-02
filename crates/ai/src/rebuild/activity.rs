@@ -193,7 +193,7 @@ impl Activity {
         if let RunEvent::Agent(AgentEvent::TextDelta { text }) = e {
             state.said.push_str(text);
             take_full_lines(&mut state.said, &mut new);
-        } else if !matches!(e, RunEvent::Agent(AgentEvent::Output { .. })) {
+        } else if !matches!(e, RunEvent::Agent(AgentEvent::Output { .. } | AgentEvent::Raw { .. })) {
             // Anything else ends what it was saying.
             let rest = std::mem::take(&mut state.said);
             let rest = rest.trim();
@@ -217,7 +217,8 @@ impl Activity {
         match e {
             RunEvent::Step { text, .. } => new.push((LineKind::Stage, text.clone())),
             RunEvent::Agent(a) => match a {
-                AgentEvent::TextDelta { .. } => {}
+                // The raw stream's own text (#547): not a line of the activity log.
+                AgentEvent::TextDelta { .. } | AgentEvent::Raw { .. } => {}
                 AgentEvent::Status { text } => new.push((LineKind::Note, text.clone())),
                 AgentEvent::Output { text } => new.push((LineKind::Output, text.clone())),
                 AgentEvent::ToolStarted { tool, .. } if is_checklist(tool) => new.push((LineKind::Note, "Updated its checklist".into())),
@@ -301,7 +302,7 @@ impl Activity {
     }
 }
 
-fn is_checklist(tool: &str) -> bool {
+pub(super) fn is_checklist(tool: &str) -> bool {
     tool == "TodoWrite" || tool == "build_checklist"
 }
 

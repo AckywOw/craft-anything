@@ -255,7 +255,7 @@ fn native_function_disassemble(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolO
                 }
                 last_block = block;
             }
-            let bytes = st.img.read(i.addr, usize::from(i.len)).map(hex::encode).unwrap_or_default();
+            let bytes = usize::try_from(i.len).ok().and_then(|n| st.img.read(i.addr, n)).map(hex::encode).unwrap_or_default();
             let mut line = format!("  {:#x}  {:<20} {}", i.addr, bytes, i.text());
             let note = match i.flow {
                 Flow::Call { target } | Flow::Jump { target } | Flow::Cond { target } => name_of(t, &st.prog, target),
@@ -495,7 +495,7 @@ fn native_function_address_show(ctx: &mut Ctx<'_>, params: Value) -> Result<Tool
 fn insn_json(st: &super::native_common::NativeState, t: &crate::session::OpenTarget, i: &craft_anything_disasm::Insn) -> Value {
     json!({
         "address": hex(i.addr),
-        "bytes": st.img.read(i.addr, usize::from(i.len)).map(hex::encode).unwrap_or_default(),
+        "bytes": usize::try_from(i.len).ok().and_then(|n| st.img.read(i.addr, n)).map(hex::encode).unwrap_or_default(),
         "length": i.len,
         "mnemonic": i.mnemonic,
         "operands": i.operands,

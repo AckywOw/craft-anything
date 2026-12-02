@@ -25,6 +25,12 @@ pub enum UsageError {
     NeedsTarget { command: String },
     #[error("--kind must be one of anthropic, openai, openrouter, openai_compatible, agent_cli")]
     AiKind,
+    #[error("--kind must be one of anthropic, openai, openrouter, gemini, openai_compatible")]
+    AiServiceKind,
+    #[error("give a backend name, or --kind (and --base-url for openai_compatible)")]
+    AiTestNeedsNameOrKind,
+    #[error("--base-url is needed for openai_compatible")]
+    BaseUrlNeeded,
     #[error("--key-env or --key-stdin is needed to replace a key")]
     KeyNeeded,
     #[error(transparent)]

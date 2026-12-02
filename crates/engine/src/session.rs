@@ -17,6 +17,18 @@ pub struct Annotations {
     pub bookmarks: BTreeMap<u64, String>,
 }
 
+impl Annotations {
+    /// Overlay unsaved in-memory annotations onto stored annotations loaded from a project,
+    /// preserving stored entries for untouched addresses while keeping unsaved edits.
+    fn merge_unsaved(&mut self, unsaved: Annotations) {
+        let Annotations { names, comments, inline_comments, bookmarks } = unsaved;
+        self.names.extend(names);
+        self.comments.extend(comments);
+        self.inline_comments.extend(inline_comments);
+        self.bookmarks.extend(bookmarks);
+    }
+}
+
 /// Where the user (or agent) is looking in a target.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cursor {
@@ -341,6 +353,30 @@ impl Session {
         self.project_evidence_root = None;
     }
 
+    /// Detach any open project and clear its loaded ledger, open questions, open targets and cached
+    /// investigation state so subsequent session work starts clean and old targets' annotations
+    /// cannot be saved into a new project.
+    pub fn close_project(&mut self) {
+        self.project = None;
+        self.clear_ledger();
+        self.targets.clear();
+        self.active = None;
+        crate::tools::investigation_tools::cache(self, crate::tools::investigation_tools::Investigation::default());
+    }
+
+    /// Detach the open project when it is a build workspace's `investigation.cany` store,
+    /// leaving standalone `.cany` projects untouched (#2341). Returns `true` if detached.
+    pub fn detach_workspace_investigation(&mut self) -> bool {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            return false;
+        };
+        if !crate::workspace::is_workspace_investigation(&root) {
+            return false;
+        }
+        self.close_project();
+        true
+    }
+
     // ---- unknowns ----
 
     pub fn unknowns(&self) -> impl Iterator<Item = &Unknown> {
@@ -368,6 +404,9 @@ impl Session {
     /// Opening a different project while one is already open replaces the session's ledger and
     /// open questions with the new project's and closes the previous project's open targets, so a
     /// report can't name them and an annotation can't be saved into the new project's store.
+    /// Opening the first project loads each already-open target's stored annotations from that
+    /// project and merges any unsaved edits made before the project opened, so a later save does
+    /// not overwrite the project's stored annotations.
     /// Opening the same project again refreshes its stored records and keeps its targets in
     /// place. The newest stored records (by write time) are loaded into the ledger, up
     /// to [`MAX_LOADED_EVIDENCE`] records and a byte budget; the rest stay on disk and resolve by
@@ -377,6 +416,7 @@ impl Session {
     pub fn open_project(&mut self, project: Project) -> Result<(), ToolError> {
         // Read the new project's questions first: a failed read leaves the current project as it was.
         let unknowns = project.load_unknowns()?;
+        let first_open = self.project.is_none();
         let switched = self.project.as_ref().is_some_and(|open| crate::workspace::normalized(&open.root) != crate::workspace::normalized(&project.root));
         if switched {
             self.clear_ledger();
@@ -384,6 +424,18 @@ impl Session {
             // save_annotations would write their annotations into this project's store.
             self.targets.clear();
             self.active = None;
+        } else if first_open {
+            for open_target in self.targets.values_mut() {
+                match project.load_annotations(&open_target.target.sha256) {
+                    Ok(mut stored) => {
+                        let unsaved = std::mem::take(&mut open_target.annotations);
+                        stored.merge_unsaved(unsaved);
+                        open_target.annotations = stored;
+                    }
+                    Err(e) if e.code == ErrorCode::NotFound => {}
+                    Err(e) => log::warn!("skipping stored annotations for {}: {}", open_target.target.id, e.message),
+                }
+            }
         }
         let root = crate::workspace::normalized(&project.root);
         if self.project_evidence_root.as_ref() != Some(&root) {
@@ -492,6 +544,72 @@ mod tests {
         assert_eq!(session.unknowns().count(), 0, "and without open questions");
     }
 
+    /// #2341: detaching a build workspace's `investigation.cany` clears its loaded ledger,
+    /// unknowns, open targets/selection and cached investigation state so a later shared
+    /// investigation starts clean (and cannot receive the build target's annotations), while
+    /// standalone `.cany` projects (even one named `investigation.cany` without a sibling
+    /// `craft.json`) remain attached with their targets intact.
+    #[test]
+    fn detaching_a_workspace_investigation_clears_state_and_leaves_standalone_projects() {
+        use crate::workspace::{TargetRef, Workspace};
+
+        let dir = crate::testing::temp_dir();
+        let ws = Workspace::create(&dir.join("projects"), "AppA", "Build app A", TargetRef::None).unwrap();
+        let inv = Project::create(&ws.investigation_dir(), "AppA", Purpose::default()).unwrap();
+        let ev_a = evidence("from-build-a");
+        let q_a = Unknown::new("Build A question", "native", Severity::Medium);
+        let target_a = Target::from_bytes(dir.join("build-a.bin"), "build-a.bin".into(), b"\x7fELF\x02\x01".to_vec());
+        inv.store_evidence(&ev_a).unwrap();
+        inv.store_unknown(&q_a).unwrap();
+
+        let mut session = Session::isolated(&dir.join("cfg"));
+        session.open_project(inv.clone()).unwrap();
+        session.add_target(target_a.clone());
+        session.active_mut().unwrap().annotations.comments.insert(0x1000, "from build A".into());
+        session.save_annotations().unwrap();
+        let stale_inv = crate::tools::investigation_tools::Investigation { handoff: Some("Build A handoff".into()), ..Default::default() };
+        crate::tools::investigation_tools::cache(&mut session, stale_inv);
+
+        assert!(session.detach_workspace_investigation(), "build workspace investigation is detached");
+        assert!(session.project.is_none());
+        assert!(ledger_ids(&session).is_empty());
+        assert_eq!(session.unknowns().count(), 0);
+        assert_eq!(session.targets().count(), 0, "build targets are closed on detach");
+        assert!(session.active_id().is_none(), "active target selection is cleared on detach");
+        assert!(session.shared_targets().is_empty(), "build targets are not handed to a new chat");
+        assert!(crate::tools::investigation_tools::cached(&session).handoff.is_none(), "cached investigation state is cleared");
+
+        // Creating a shared project afterwards must not copy build A's evidence, unknowns, handoff
+        // or target annotations into the new `session-*.cany`.
+        let shared = session.ensure_shared_project().unwrap();
+        assert_ne!(shared, ws.investigation_dir());
+        assert!(shared.starts_with(dir.join("cfg").join("investigations")));
+        session.save_annotations().unwrap();
+        let new_project = Project::open(&shared).unwrap();
+        assert!(new_project.load_annotations(&target_a.sha256).is_err(), "build target's annotations must not be saved into the new session project");
+        assert_eq!(
+            inv.load_annotations(&target_a.sha256).unwrap().comments.get(&0x1000).map(String::as_str),
+            Some("from build A"),
+            "build A's own annotations stay intact"
+        );
+        let loaded = crate::tools::investigation_tools::load(&session);
+        assert!(loaded.handoff.is_none(), "new shared investigation starts clean");
+        assert!(ledger_ids(&session).is_empty());
+        assert_eq!(session.unknowns().count(), 0);
+
+        // Standalone `.cany` projects — including one beside `craft.json` with a different name
+        // and one named `investigation.cany` without `craft.json` — stay open with their targets.
+        for path in [dir.join("standalone.cany"), ws.root.join("other.cany"), dir.join("not-a-workspace").join("investigation.cany")] {
+            let p = Project::create(&path, "Standalone", Purpose::Education).unwrap();
+            session.open_project(p).unwrap();
+            let tid = session.add_target(target_a.clone());
+            assert!(!session.detach_workspace_investigation(), "standalone {} stays attached", path.display());
+            assert_eq!(session.project.as_ref().map(|p| &p.root), Some(&path));
+            assert_eq!(session.targets().count(), 1, "standalone {} keeps its target", path.display());
+            assert_eq!(session.active_id(), Some(&tid), "standalone {} keeps its active target", path.display());
+        }
+    }
+
     /// A project switch must close the first project's open targets: a report for the new project
     /// would name them, and an annotation saved afterwards would go to the new project's store
     /// under the old target. Reopening the same project keeps its targets.
@@ -554,5 +672,106 @@ mod tests {
         std::fs::remove_dir_all(c.root.join("unknowns")).unwrap();
         session.open_project(c).unwrap();
         assert_eq!(session.unknowns().count(), 0);
+    }
+
+    /// Guards that opening the first project loads stored annotations for targets already open
+    /// before the project, so a later edit and save preserves existing project annotations.
+    #[test]
+    fn opening_the_first_project_loads_stored_annotations_for_open_targets() {
+        let dir = crate::testing::temp_dir();
+        let project = Project::create(&dir.join("p.cany"), "P", Purpose::Education).unwrap();
+        let target = Target::from_bytes(dir.join("tool.bin"), "tool.bin".into(), b"\x7fELF\x02\x01".to_vec());
+
+        let mut stored = Annotations::default();
+        stored.names.insert(0x1000, "init_window".into());
+        stored.comments.insert(0x1000, "stored comment".into());
+        stored.inline_comments.insert(0x1004, "stored inline".into());
+        stored.bookmarks.insert(0x1008, "stored bookmark".into());
+        project.save_annotations(&target.sha256, &stored).unwrap();
+
+        let mut session = crate::testing::session();
+        session.add_target(target.clone());
+        assert!(session.active().unwrap().annotations.names.is_empty(), "before opening a project, annotations start empty");
+
+        session.open_project(project.clone()).unwrap();
+        let loaded = &session.active().unwrap().annotations;
+        assert_eq!(loaded.names.get(&0x1000).map(String::as_str), Some("init_window"));
+        assert_eq!(loaded.comments.get(&0x1000).map(String::as_str), Some("stored comment"));
+        assert_eq!(loaded.inline_comments.get(&0x1004).map(String::as_str), Some("stored inline"));
+        assert_eq!(loaded.bookmarks.get(&0x1008).map(String::as_str), Some("stored bookmark"));
+
+        session.active_mut().unwrap().annotations.comments.insert(0x2000, "added after open".into());
+        session.save_annotations().unwrap();
+        let persisted = project.load_annotations(&target.sha256).unwrap();
+        assert_eq!(persisted.comments.get(&0x1000).map(String::as_str), Some("stored comment"));
+        assert_eq!(persisted.comments.get(&0x2000).map(String::as_str), Some("added after open"));
+        assert_eq!(persisted.names.get(&0x1000).map(String::as_str), Some("init_window"));
+        assert_eq!(persisted.inline_comments.get(&0x1004).map(String::as_str), Some("stored inline"));
+        assert_eq!(persisted.bookmarks.get(&0x1008).map(String::as_str), Some("stored bookmark"));
+    }
+
+    /// Guards that unsaved annotations made before opening the first project merge onto the
+    /// project's stored annotations without losing either side, and that reopening the same
+    /// project does not overwrite unsaved in-memory edits.
+    #[test]
+    fn opening_the_first_project_merges_unsaved_annotations_and_tolerates_corrupt_files() {
+        let dir = crate::testing::temp_dir();
+        let project = Project::create(&dir.join("merge.cany"), "Merge", Purpose::Education).unwrap();
+        let target = Target::from_bytes(dir.join("a.bin"), "a.bin".into(), b"\x7fELF\x02\x01".to_vec());
+        let corrupt_target = Target::from_bytes(dir.join("b.bin"), "b.bin".into(), b"\x7fELF\x02\x02".to_vec());
+
+        let mut stored = Annotations::default();
+        stored.names.insert(0x1000, "from_project".into());
+        stored.names.insert(0x1004, "overridden_by_unsaved".into());
+        stored.comments.insert(0x1000, "project comment".into());
+        stored.comments.insert(0x1004, "old comment".into());
+        stored.inline_comments.insert(0x1000, "project inline".into());
+        stored.inline_comments.insert(0x1004, "old inline".into());
+        stored.bookmarks.insert(0x1000, "project bookmark".into());
+        stored.bookmarks.insert(0x1004, "old bookmark".into());
+        project.save_annotations(&target.sha256, &stored).unwrap();
+
+        // Corrupt the second target's annotation file on disk; open_project must still succeed.
+        std::fs::write(project.root.join("annotations").join(format!("{}.json", corrupt_target.sha256)), b"{not json").unwrap();
+
+        let mut session = crate::testing::session();
+        let id_a = session.add_target(target.clone());
+        let id_b = session.add_target(corrupt_target.clone());
+        {
+            let a = &mut session.target_mut(&id_a).unwrap().annotations;
+            a.names.insert(0x1004, "fresh_local_name".into());
+            a.names.insert(0x2000, "unsaved_name".into());
+            a.comments.insert(0x1004, "fresh local comment".into());
+            a.comments.insert(0x2000, "unsaved comment".into());
+            a.inline_comments.insert(0x1004, "fresh local inline".into());
+            a.inline_comments.insert(0x2000, "unsaved inline".into());
+            a.bookmarks.insert(0x1004, "fresh local bookmark".into());
+            a.bookmarks.insert(0x2000, "unsaved bookmark".into());
+        }
+        session.target_mut(&id_b).unwrap().annotations.comments.insert(0x3000, "kept on corrupt".into());
+
+        session.open_project(project.clone()).unwrap();
+
+        let merged = &session.target(&id_a).unwrap().annotations;
+        assert_eq!(merged.names.get(&0x1000).map(String::as_str), Some("from_project"));
+        assert_eq!(merged.names.get(&0x1004).map(String::as_str), Some("fresh_local_name"));
+        assert_eq!(merged.names.get(&0x2000).map(String::as_str), Some("unsaved_name"));
+        assert_eq!(merged.comments.get(&0x1000).map(String::as_str), Some("project comment"));
+        assert_eq!(merged.comments.get(&0x1004).map(String::as_str), Some("fresh local comment"));
+        assert_eq!(merged.comments.get(&0x2000).map(String::as_str), Some("unsaved comment"));
+        assert_eq!(merged.inline_comments.get(&0x1000).map(String::as_str), Some("project inline"));
+        assert_eq!(merged.inline_comments.get(&0x1004).map(String::as_str), Some("fresh local inline"));
+        assert_eq!(merged.inline_comments.get(&0x2000).map(String::as_str), Some("unsaved inline"));
+        assert_eq!(merged.bookmarks.get(&0x1000).map(String::as_str), Some("project bookmark"));
+        assert_eq!(merged.bookmarks.get(&0x1004).map(String::as_str), Some("fresh local bookmark"));
+        assert_eq!(merged.bookmarks.get(&0x2000).map(String::as_str), Some("unsaved bookmark"));
+        assert_eq!(session.target(&id_b).unwrap().annotations.comments.get(&0x3000).map(String::as_str), Some("kept on corrupt"));
+
+        // Reopening the same project must keep unsaved in-memory edits (including removals) instead of reloading from disk.
+        session.target_mut(&id_a).unwrap().annotations.names.insert(0x1004, "edited_in_memory".into());
+        session.target_mut(&id_a).unwrap().annotations.names.remove(&0x1000);
+        session.open_project(project).unwrap();
+        assert_eq!(session.target(&id_a).unwrap().annotations.names.get(&0x1004).map(String::as_str), Some("edited_in_memory"));
+        assert!(!session.target(&id_a).unwrap().annotations.names.contains_key(&0x1000));
     }
 }

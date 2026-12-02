@@ -20,6 +20,7 @@ use craft_anything_evidence::{Environment, EvidenceBuilder, ToolError};
 
 pub mod investigation_tools;
 // Readable Markdown/HTML investigation reports from findings + evidence.
+pub mod evidence_groups;
 pub mod native_annotate;
 pub mod native_common;
 pub mod native_formats;
@@ -122,6 +123,7 @@ pub mod rizin_session_tools;
 pub fn all() -> Vec<crate::ToolSpec> {
     let mut v = Vec::new();
     v.extend(session_tools::specs());
+    v.extend(evidence_groups::specs());
     v.extend(artifact_tools::specs());
     v.extend(js_tools::specs());
     v.extend(web_tools::specs());

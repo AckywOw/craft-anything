@@ -3,6 +3,8 @@
 //! craft-anything-ui-egui --test responsive_settings -- --nocapture
 
 use craft_anything_engine::Mode;
+use craft_anything_ui_egui::detect_tabs::DetectTab;
+use craft_anything_ui_egui::model_pick::{Ask, Poll};
 use craft_anything_ui_egui::state::SettingsTab;
 use craft_anything_ui_egui::{CraftApp, demo, i18n, settings_ui, theme};
 use egui_kittest::Harness;
@@ -286,16 +288,20 @@ fn server_model_choices_fit(mode: Mode, failures: &mut Vec<String>) {
         for (name, size, zoom) in [("small", egui::vec2(760.0, 520.0), 2.0), ("desktop", egui::vec2(1440.0, 900.0), 1.0)] {
             let mut h = harness(mode, size, zoom, lang);
             h.state_mut().state.settings_tab = SettingsTab::Ai;
+            h.state_mut().state.detect_tab = Some(DetectTab::Custom);
             h.run_steps(4);
             let original = modal(&h);
             let long = format!("local/{}", "a-very-long-model-name-".repeat(10));
             let form = &mut h.state_mut().server_form;
             form.address = "http://127.0.0.1:11434/v1".into();
-            form.choices = Some((form.address.clone(), vec![long.clone(), "small-model".into()]));
-            form.model = long.clone();
-            form.picked = Some((form.address.clone(), long.clone()));
+            // Seed a completed listing for this form without sending a request.
+            let ask = Ask { kind: craft_anything_ai::providers::services()[0].kind, base_url: Some(form.address.clone()), key: String::new() };
+            assert!(matches!(form.choice.step(0.0, Some(ask.clone())), Poll::Wait(_)));
+            assert_eq!(form.choice.step(1.0, Some(ask.clone())), Poll::Fire(ask));
+            form.choice.apply(Ok(vec![long.clone(), "small-model".into()]));
+            form.choice.picked = long.clone();
             h.run_steps(4);
-            let label = i18n::tr("Choose a model");
+            let label = i18n::tr("Model");
             h.get_by_label(&label).scroll_to_me();
             h.run_steps(4);
             let rect = h.get_by_label(&label).rect();
@@ -316,13 +322,13 @@ fn server_model_choices_fit(mode: Mode, failures: &mut Vec<String>) {
                 screenshot(&mut h, &format!("review-{lang}-{name}-server-model-menu"));
                 h.get_by_label("small-model").click();
                 h.run_steps(3);
-                assert_eq!(h.state().server_form.model, "small-model");
+                assert_eq!(h.state().server_form.choice.chosen(), "small-model");
                 h.get_by_label(&label).click();
                 h.run_steps(4);
                 h.get_by_label(&long).click();
                 h.run_steps(3);
-                assert_eq!(h.state().server_form.model, long, "ellipsis must not change the saved model identifier");
-                assert_eq!(h.state().server_form.picked.as_ref().unwrap().1, long);
+                assert_eq!(h.state().server_form.choice.chosen(), long, "ellipsis must not change the saved model identifier");
+                assert_eq!(h.state().server_form.choice.picked, long);
             }
         }
     }

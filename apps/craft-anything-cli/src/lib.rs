@@ -333,7 +333,7 @@ pub struct Context {
     pub stdin: Option<Stdin>,
     /// What a search of this computer for AIs (keys, local servers, coding-agent apps) finds; `None`:
     /// search. A test gives a fixed answer, so what it checks does not depend on what is installed.
-    pub detected: Option<Vec<craft_anything_ai::Detected>>,
+    pub detected: Option<craft_anything_ai::detect::Detection>,
     /// Ctrl-C for this run: the process's own by default, which the binary signals. A host that
     /// runs several commands gives each its own, so one's interrupt does not end the next.
     pub interrupt: Interrupt,
@@ -412,12 +412,16 @@ impl Context {
         }
     }
 
-    /// What there is to add: the fixed answer if one was given, else a search of this computer;
-    /// either way without what `hub` already has set up.
-    pub fn detect(&self, hub: &craft_anything_ai::AiHub) -> Vec<craft_anything_ai::Detected> {
+    /// What there is to add, and what a search could not answer: the fixed answer if one was
+    /// given, else a search of this computer; either way without what `hub` already has set up.
+    pub fn detect_report(&self, hub: &craft_anything_ai::AiHub) -> craft_anything_ai::detect::Detection {
         match &self.detected {
-            Some(found) => craft_anything_ai::leave_out_set_up(found.clone(), &hub.backends()),
-            None => hub.detect(),
+            Some(fixed) => {
+                let mut report = fixed.clone();
+                report.found = craft_anything_ai::leave_out_set_up(report.found, &hub.backends());
+                report
+            }
+            None => hub.detect_report(),
         }
     }
 

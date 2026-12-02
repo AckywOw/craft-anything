@@ -233,7 +233,7 @@ impl CraftApp {
             let mut query = context.clone();
             query.backend.options.cli_model = model;
             let result = hub.agent_models(&query);
-            Ok(crate::Done::AgentModelChoices { request, context, result })
+            Ok(crate::Done::AgentModelChoices { request, context: Box::new(context), result })
         });
     }
 
@@ -323,17 +323,23 @@ impl CraftApp {
         })
     }
 
-    /// Connect the server in Settings → AI's address form. Its key goes to the keychain; the form
-    /// keeps what was typed until it's added, so a mistake can be fixed.
+    /// Connect what the Custom endpoint form holds: a server by its address (asked for its models
+    /// first), or a named service with its key. Its key goes to the keychain; the form keeps what
+    /// was typed until it's added, so a mistake can be fixed.
     pub fn add_server(&mut self) {
+        let Some((config, key)) = crate::settings_ui::form_config(&self.server_form) else { return };
+        let own = craft_anything_ai::providers::services().get(self.server_form.service).is_some_and(|s| s.needs_address);
         let hub = self.hub.clone();
-        let f = &self.server_form;
-        let (name, address, model, key) = (f.name.trim().to_string(), f.address.clone(), f.model.trim().to_string(), Some(f.key.clone()));
         let choices = self.backend_choices;
+        let name = config.name.clone();
+        let address = config.base_url.clone().unwrap_or_default().trim().to_string();
         let shown = name.clone();
         let job = self.jobs.spawn(trf("Connect {name}", &[("name", &name)]), true, move |j| {
-            let result = hub.add_server_until(&name, &address, Some(model.as_str()).filter(|m| !m.is_empty()), key, &j.cancel).map(|_| ());
-            let address = address.trim().to_string();
+            let result = if own {
+                hub.add_server_until(&config.name, &address, Some(config.model.as_str()).filter(|m| !m.is_empty()), key, &j.cancel).map(|_| ())
+            } else {
+                hub.add_backend_until(config, key, &j.cancel)
+            };
             Ok(crate::Done::BackendAdded { name, result, choices, address, submitted_command: None })
         });
         self.server_form.connecting = Some((job, shown, std::time::Instant::now()));
@@ -345,6 +351,7 @@ impl CraftApp {
         // The suggestion field caches what was typed by backend name. A new program means that
         // cached command is stale: drop it so the field reloads the saved command.
         self.state.remote_commands.remove(name);
+        forget_agent_sign_in(self, name);
         let (hub, name) = (self.hub.clone(), name.to_string());
         self.jobs.spawn(tr("Set an AI's program"), false, move |_| {
             hub.set_command(&name, program.as_deref()).map_err(|e| e.message)?;
@@ -355,6 +362,7 @@ impl CraftApp {
     /// Keep an agent app's sign-in, settings and sessions in this folder, so the AI is another
     /// account (`None`: its usual folder again).
     pub fn set_agent_folder(&mut self, name: &str, folder: Option<String>) {
+        forget_agent_sign_in(self, name);
         let (hub, name) = (self.hub.clone(), name.to_string());
         self.jobs.spawn(tr("Set an AI's folder"), false, move |_| {
             hub.set_config_dir(&name, folder.as_deref()).map_err(|e| e.message)?;
@@ -379,6 +387,15 @@ impl CraftApp {
     }
 }
 
+/// A new program or folder can be another account (#170): stop naming the one the last check
+/// found, and don't keep what a check still running finds for the old setup.
+fn forget_agent_sign_in(app: &mut CraftApp, name: &str) {
+    app.agent_sign_ins.remove(name);
+    if app.agent_connections.get(name) == Some(&None) {
+        app.stale_agent_checks.insert(name.to_string());
+    }
+}
+
 /// "Built by" on Make: the AI that builds this project. Automatic follows Settings → AI; picking
 /// one is remembered by the project (its later changes are built by it too). With nothing that
 /// can build, a warning and the way to set one up instead.
@@ -387,7 +404,7 @@ pub fn built_by(app: &mut CraftApp, ui: &mut Ui) {
     let Some(default) = app.default_builder() else {
         icons::show(ui, "triangle-alert", theme::icon::MD, t.warning);
         ui.label(RichText::new(tr("Building needs a coding agent such as Claude Code, or an AI with an API key.")).size(theme::BODY).color(t.text_dim));
-        if widgets::link(ui, "Set one up").clicked() {
+        if widgets::link_sized(ui, "Set one up", theme::BODY).clicked() {
             app.need_builder(false);
         }
         return;
@@ -425,7 +442,6 @@ pub fn built_by(app: &mut CraftApp, ui: &mut Ui) {
 /// again, and Settings for API keys. Never a dead end.
 pub fn need_builder_modal(app: &mut CraftApp, ui: &mut Ui, start: bool, close: &mut bool) {
     let t = Tokens::get(ui.ctx());
-    ui.set_width(520.0);
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(48.0), egui::Sense::hover());
         ui.painter().rect_filled(rect, t.radius, t.accent_soft);
@@ -435,7 +451,7 @@ pub fn need_builder_modal(app: &mut CraftApp, ui: &mut Ui, start: bool, close: &
             ui.add(
                 egui::Label::new(
                     RichText::new(tr(
-                        "Building needs a coding agent on this computer (Claude Code, Codex or Gemini CLI: install one and sign in to it once in its own window), or an AI with an API key. Craft Anything never sees your account.",
+                        "Building needs a coding agent on this computer (Claude Code, Codex or Gemini CLI: install one and sign in to it once in its own window). Many sign in with your own subscription, so no API key is needed. Or add an AI with an API key. Craft Anything never sees your account.",
                     ))
                     .color(t.text_dim),
                 )
@@ -454,6 +470,8 @@ pub fn need_builder_modal(app: &mut CraftApp, ui: &mut Ui, start: bool, close: &
         if found.is_empty() {
             ui.label(RichText::new(tr("No coding agent was found on this computer yet.")).color(t.text_dim));
         }
+        // The dialog lists coding agents only.
+        crate::detect_tabs::left_out_line(ui, &app.detect_left_out, crate::detect_tabs::DetectTab::Harnesses);
         // Agents on other computers (from `~/.ssh/config`) are offered without checking them, so
         // they don't make the hints about this one any less true.
         let hints = if found.iter().all(|b| b.ssh_host.as_deref().is_some_and(|h| !h.trim().is_empty())) { &app.detect_hints[..] } else { &[] };

@@ -153,7 +153,7 @@ fn sandbox() -> (tempfile::TempDir, crate::Context) {
         mcp_command: Some(vec![dir.path().join("absent/craft-anything-cli").display().to_string(), "mcp".into()]),
         stdin: None,
         // Nothing installed here, whatever this computer has.
-        detected: Some(Vec::new()),
+        detected: Some(Default::default()),
         interrupt: crate::Interrupt::new(),
         host_owns_logging: true,
     };

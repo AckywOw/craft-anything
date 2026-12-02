@@ -87,11 +87,15 @@ fn ensure_agent(io: &mut Io<'_>, context: &crate::Context, hub: &AiHub, requeste
     }
     // An explicit name may be an installed agent that isn't added yet: add only that one. With no
     // name, add the first agent found.
-    if let Some(d) =
-        context.detect(hub).into_iter().find(|d| d.suggestion.kind == BackendKind::AgentCli && requested.is_none_or(|name| d.suggestion.name == name))
-    {
+    let report = context.detect_report(hub);
+    if let Some(d) = report.found.into_iter().find(|d| d.suggestion.kind == BackendKind::AgentCli && requested.is_none_or(|name| d.suggestion.name == name)) {
         errln!(io, "Using {} ({}).", d.suggestion.name, d.reason);
         hub.add_backend(d.suggestion, None)?;
+    } else {
+        // The agent may be there: say that a search for it gave no answer.
+        for left_out in report.left_out.iter().filter(|l| l.part.finds_agents()) {
+            errln!(io, "note: {}", left_out.message());
+        }
     }
     Ok(())
 }
