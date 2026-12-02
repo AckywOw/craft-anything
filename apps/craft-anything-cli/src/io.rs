@@ -11,17 +11,46 @@ pub struct Io<'a> {
     pub err: &'a mut dyn Write,
     /// Pretty-print JSON: set when standard output is a terminal.
     pub pretty: bool,
+    /// A write or flush failed for a reason other than a closed pipe: what the caller was meant to
+    /// get is missing, so the run must not report success.
+    failed: bool,
 }
 
-impl Io<'_> {
-    /// A line on stdout. A closed pipe (`| head`) is not an error worth failing over.
+impl<'a> Io<'a> {
+    pub fn new(out: &'a mut dyn Write, err: &'a mut dyn Write) -> Self {
+        Self { out, err, pretty: true, failed: false }
+    }
+
+    /// Whether any output was lost to a write error (a closed pipe, `| head`, does not count).
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// Keep the failure unless it is a closed pipe, which is not worth failing over.
+    fn note(&mut self, result: std::io::Result<()>) {
+        if let Err(e) = result
+            && e.kind() != std::io::ErrorKind::BrokenPipe
+        {
+            self.failed = true;
+        }
+    }
+
+    /// A line on stdout.
     pub fn line(&mut self, s: &str) {
-        let _ = self.out.write_all(s.as_bytes()).and_then(|()| self.out.write_all(b"\n")).and_then(|()| self.out.flush());
+        let r = self.out.write_all(s.as_bytes()).and_then(|()| self.out.write_all(b"\n")).and_then(|()| self.out.flush());
+        self.note(r);
     }
 
     /// Text on stdout as it is, with no line end added.
     pub fn raw(&mut self, s: &str) {
-        let _ = self.out.write_all(s.as_bytes()).and_then(|()| self.out.flush());
+        let r = self.out.write_all(s.as_bytes()).and_then(|()| self.out.flush());
+        self.note(r);
+    }
+
+    /// Text on stderr as it is, flushed so a prompt shows before the answer is read.
+    pub fn err_raw(&mut self, s: &str) {
+        let r = self.err.write_all(s.as_bytes()).and_then(|()| self.err.flush());
+        self.note(r);
     }
 
     /// A value in the chosen format, on stdout.
@@ -32,7 +61,12 @@ impl Io<'_> {
 
     /// `error: <message>` on stderr.
     pub fn error(&mut self, message: impl std::fmt::Display) {
-        let _ = writeln!(self.err, "error: {message}");
+        self.err_raw(&format!("error: {message}\n"));
+    }
+
+    /// `warning: <message>` on stderr.
+    pub fn warning(&mut self, message: impl std::fmt::Display) {
+        self.err_raw(&format!("warning: {message}\n"));
     }
 }
 
@@ -49,11 +83,11 @@ macro_rules! outp {
 
 /// `eprintln!` to the run's stderr.
 macro_rules! errln {
-    ($io:expr) => {{ let _ = std::io::Write::write_all($io.err, b"\n"); }};
-    ($io:expr, $($arg:tt)*) => {{ let _ = writeln!($io.err, $($arg)*); }};
+    ($io:expr) => {{ $io.err_raw("\n") }};
+    ($io:expr, $($arg:tt)*) => {{ $io.err_raw(&format!("{}\n", format_args!($($arg)*))) }};
 }
 
 /// `eprint!` to the run's stderr, flushed so a prompt shows before the answer is read.
 macro_rules! errp {
-    ($io:expr, $($arg:tt)*) => {{ let _ = write!($io.err, $($arg)*); let _ = $io.err.flush(); }};
+    ($io:expr, $($arg:tt)*) => {{ $io.err_raw(&format!($($arg)*)) }};
 }

@@ -12,6 +12,11 @@ pub enum UsageError {
     DeepAndCleanRoom,
     #[error("unknown command {0:?}. Run `craft-anything-cli commands` to list tools, or --help for built-in commands.")]
     UnknownCommand(String),
+    /// A bad `--log` value, or a bad `CRAFT_ANYTHING_LOG` (named as the variable).
+    #[error("{0}")]
+    Log(String),
+    #[error("mcp serves this process's own standard input and output, so it can't run over a given input")]
+    McpNeedsProcessStdio,
     #[error("--project needs a folder")]
     ProjectNeedsFolder,
     #[error("--output-format needs one of json, jsonl, md, text, csv, tsv")]

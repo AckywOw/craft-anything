@@ -57,8 +57,54 @@ fn the_log_variable_is_a_fallback_for_its_flag() {
     assert_eq!(run(cfg.path(), &["commands"], &[("CRAFT_ANYTHING_LOG", "")]).status.code(), Some(0));
     // The flag wins over the variable.
     assert_eq!(run(cfg.path(), &["--log", "off", "commands"], &[("CRAFT_ANYTHING_LOG", "loud")]).status.code(), Some(0));
-    // `--help` lists the variable.
+    // `--help` lists the variable, also while it is set but empty.
     assert!(text(&run(cfg.path(), &["--help"], &[]).stdout).contains("CRAFT_ANYTHING_LOG"));
+    assert!(text(&run(cfg.path(), &["--help"], &[("CRAFT_ANYTHING_LOG", "")]).stdout).contains("CRAFT_ANYTHING_LOG"));
+    // A bad variable is named as the variable even when a tool's own arguments say `--log`.
+    let r = run(cfg.path(), &["core-target-open", "--path", "--log=off"], &[("CRAFT_ANYTHING_LOG", "loud")]);
+    assert_eq!(r.status.code(), Some(2));
+    assert!(text(&r.stderr).contains("CRAFT_ANYTHING_LOG: invalid value 'loud'"), "{}", text(&r.stderr));
+    // A bad `--log` is the flag's.
+    let r = run(cfg.path(), &["--log", "loud", "commands"], &[]);
+    assert_eq!(r.status.code(), Some(2));
+    assert!(text(&r.stderr).contains("'--log <LEVEL>'"), "{}", text(&r.stderr));
+}
+
+#[test]
+fn a_bad_log_variable_only_warns_for_the_server_and_the_builder_hook() {
+    let cfg = tempfile::tempdir().unwrap();
+    let bad = [("CRAFT_ANYTHING_LOG", "verbose")];
+    // The hook runs after every tool call of a builder: it prints its note and carries on.
+    let notes = cfg.path().join("notes");
+    craft_anything_ai::rebuild::notes::hand_over(&notes, 1, "make it blue", None).unwrap();
+    let notes_arg = notes.display().to_string();
+    let hook = run(cfg.path(), &["builder-notes", &notes_arg], &bad);
+    assert_eq!(hook.status.code(), Some(0), "{}", text(&hook.stderr));
+    assert!(text(&hook.stdout).contains("make it blue"), "{}", text(&hook.stdout));
+    assert!(text(&hook.stderr).contains("warning: CRAFT_ANYTHING_LOG: invalid value 'verbose'"), "{}", text(&hook.stderr));
+    // The MCP server starts: here it stops at the bad shared target it was given, not at the variable.
+    let server = run(cfg.path(), &["mcp", "--target", "{"], &bad);
+    assert_eq!(server.status.code(), Some(1), "{}", text(&server.stderr));
+    assert!(text(&server.stderr).contains("warning: CRAFT_ANYTHING_LOG") && text(&server.stderr).contains("Invalid shared target"), "{}", text(&server.stderr));
+    // Typed on the command line, a bad level is still the person's to fix.
+    let typed = run(cfg.path(), &["--log", "verbose", "mcp"], &[]);
+    assert_eq!(typed.status.code(), Some(2));
+}
+
+#[test]
+fn mcp_starts_with_a_bad_log_variable() {
+    let cfg = tempfile::tempdir().unwrap();
+    let mut child =
+        cli(cfg.path()).arg("mcp").env("CRAFT_ANYTHING_LOG", "1").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let request =
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
+    writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let first = text(&out.stdout).lines().next().map(String::from).unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_str(&first).unwrap_or_else(|e| panic!("not JSON-RPC: {first}: {e}"));
+    assert_eq!(v["jsonrpc"], "2.0", "stdout stays protocol only");
+    assert!(text(&out.stderr).contains("warning: CRAFT_ANYTHING_LOG"), "{}", text(&out.stderr));
 }
 
 #[test]

@@ -2,12 +2,11 @@
 
 use crate::error::{KeyError, UsageError};
 use crate::output::Format;
-use crate::{Cli, INTERRUPTED, Io, fail, make_engine_in, usage};
+use crate::{Cli, Io, fail, make_engine_in, usage};
 use clap::{Args, Subcommand};
 use craft_anything_ai::{AgentEvent, AiHub, BackendConfig, BackendEntry, BackendKind, BackendOptions, Effort};
 use craft_anything_evidence::ToolError;
 use serde_json::{Value, json};
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 #[derive(Debug, Args)]
@@ -149,7 +148,7 @@ pub fn chat(io: &mut Io<'_>, cli: &Cli, a: &ChatArgs) -> i32 {
     let mut code = 0u8;
     let mut stopped = false;
     loop {
-        if INTERRUPTED.load(Ordering::SeqCst) && !stopped {
+        if cli.context.interrupt.is_set() && !stopped {
             conv.stop();
             stopped = true;
         }
@@ -254,7 +253,7 @@ pub fn ai(io: &mut Io<'_>, cli: &Cli, c: &AiCommand, f: Format) -> i32 {
             0
         }
         AiCommand::Detect => {
-            io.emit(&serde_json::to_value(hub.detect()).unwrap_or(Value::Null), f);
+            io.emit(&serde_json::to_value(cli.context.detect(&hub)).unwrap_or(Value::Null), f);
             // On stderr, so the list on stdout stays what scripts read.
             for hint in hub.detect_hints() {
                 errln!(io, "note: {} {}", hint.message(), hint.remediation());

@@ -28,7 +28,39 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+/// Whether Ctrl-C was pressed during a run. Each run reads the one in its [`Context`], so an
+/// interrupt belongs to the invocation it was sent to. The default is the process's own, which
+/// the binary's Ctrl-C handler sets; a host or a test that wants its own gives a fresh one.
+#[derive(Debug, Clone)]
+pub struct Interrupt(Arc<AtomicBool>);
+
+impl Interrupt {
+    /// A flag of its own, not set.
+    pub fn new() -> Self {
+        Self(Arc::new(AtomicBool::new(false)))
+    }
+
+    /// The process's flag: what the binary's Ctrl-C handler sets and a default [`Context`] reads.
+    pub fn process() -> Self {
+        static PROCESS: std::sync::LazyLock<Interrupt> = std::sync::LazyLock::new(Interrupt::new);
+        PROCESS.clone()
+    }
+
+    /// Mark the run as interrupted; true when it already was.
+    pub fn signal(&self) -> bool {
+        self.0.swap(true, Ordering::SeqCst)
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+impl Default for Interrupt {
+    fn default() -> Self {
+        Self::process()
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -64,9 +96,10 @@ pub struct Cli {
     /// Print JSON on one line instead of indented.
     #[arg(long, global = true)]
     pub compact: bool,
-    /// Print the log on stderr at this level and above. Written before the command name.
-    #[arg(long, value_enum, ignore_case = true, env = "CRAFT_ANYTHING_LOG", value_name = "LEVEL")]
-    pub log: Option<LogLevel>,
+    /// Print the log on stderr at this level and above. Written before the command name. A value
+    /// is checked after parsing (`mcp` and the builder hook only warn about a bad variable).
+    #[arg(long, value_parser = LogValue, env = "CRAFT_ANYTHING_LOG", value_name = "LEVEL")]
+    pub log: Option<String>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -176,24 +209,95 @@ impl LogLevel {
     }
 }
 
-/// Send the log to stderr at `level`. The logger is process-wide, so only the first call in a
-/// process sets it.
-fn init_logging(level: Option<LogLevel>) {
-    struct Stderr(log::LevelFilter);
-    impl log::Log for Stderr {
-        fn enabled(&self, m: &log::Metadata<'_>) -> bool {
-            m.level() <= self.0
-        }
-        fn log(&self, r: &log::Record<'_>) {
-            if self.enabled(r.metadata()) {
-                eprintln!("[{}] {}: {}", r.level(), r.target(), r.args());
-            }
-        }
-        fn flush(&self) {}
+/// The levels `--log` lists in `--help` and the completions. Any text is accepted at parse time: the
+/// value is checked afterwards, where it is known whether it came from the flag or from the
+/// variable, and which command it is for.
+#[derive(Debug, Clone, Copy)]
+struct LogValue;
+
+impl clap::builder::TypedValueParser for LogValue {
+    type Value = String;
+
+    fn parse_ref(&self, _: &clap::Command, _: Option<&clap::Arg>, value: &std::ffi::OsStr) -> Result<String, clap::Error> {
+        Ok(value.to_string_lossy().into_owned())
     }
-    let level = level.unwrap_or(LogLevel::Off).filter();
-    if level != log::LevelFilter::Off && log::set_logger(Box::leak(Box::new(Stderr(level)))).is_ok() {
-        log::set_max_level(level);
+
+    fn possible_values(&self) -> Option<Box<dyn Iterator<Item = clap::builder::PossibleValue> + '_>> {
+        Some(Box::new(<LogLevel as clap::ValueEnum>::value_variants().iter().filter_map(clap::ValueEnum::to_possible_value)))
+    }
+}
+
+/// `--log`'s level, from the flag or from `CRAFT_ANYTHING_LOG`. An empty variable is unset
+/// (RFC-0018 rule 1.7). `Err` is the message to print: a bad variable is named by the variable,
+/// since the person never typed the flag.
+fn resolve_log(matches: &clap::ArgMatches) -> Result<Option<LogLevel>, String> {
+    let Some(value) = matches.get_one::<String>("log") else { return Ok(None) };
+    let from_env = matches.value_source("log") == Some(clap::parser::ValueSource::EnvVariable);
+    if from_env && value.trim().is_empty() {
+        return Ok(None);
+    }
+    let valid = || {
+        <LogLevel as clap::ValueEnum>::value_variants()
+            .iter()
+            .filter_map(clap::ValueEnum::to_possible_value)
+            .map(|v| v.get_name().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match <LogLevel as clap::ValueEnum>::from_str(value, true) {
+        Ok(level) => Ok(Some(level)),
+        Err(_) if from_env => Err(format!("CRAFT_ANYTHING_LOG: invalid value '{value}' (expected one of {})", valid())),
+        Err(_) => Err(format!("invalid value '{value}' for '--log <LEVEL>' (expected one of {})", valid())),
+    }
+}
+
+/// The log sink of the binary: standard error of the process, at a level that can change.
+struct ProcessLog(std::sync::atomic::AtomicUsize);
+
+impl ProcessLog {
+    const fn new() -> Self {
+        Self(std::sync::atomic::AtomicUsize::new(0))
+    }
+
+    fn set(&self, level: log::LevelFilter) {
+        self.0.store(level as usize, Ordering::SeqCst);
+    }
+
+    fn level(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+impl log::Log for ProcessLog {
+    fn enabled(&self, m: &log::Metadata<'_>) -> bool {
+        (m.level() as usize) <= self.level()
+    }
+
+    fn log(&self, r: &log::Record<'_>) {
+        if self.enabled(r.metadata()) {
+            eprintln!("[{}] {}: {}", r.level(), r.target(), r.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+static PROCESS_LOG: ProcessLog = ProcessLog::new();
+/// Whether [`PROCESS_LOG`] is the logger the process has.
+static PROCESS_LOG_INSTALLED: AtomicBool = AtomicBool::new(false);
+
+/// Send the log to the process's standard error at `level` (the log is process-wide, so this is
+/// the binary's job: an embedding host sets [`Context::host_owns_logging`] and keeps its own). A
+/// later call changes the level, `Off` included. If another logger was installed first, the log
+/// stays with it and its level is left alone.
+fn init_logging(level: Option<LogLevel>) {
+    let filter = level.unwrap_or(LogLevel::Off).filter();
+    PROCESS_LOG.set(filter);
+    if filter != log::LevelFilter::Off && !PROCESS_LOG_INSTALLED.load(Ordering::SeqCst) && log::set_logger(&PROCESS_LOG).is_ok() {
+        PROCESS_LOG_INSTALLED.store(true, Ordering::SeqCst);
+    }
+    if PROCESS_LOG_INSTALLED.load(Ordering::SeqCst) {
+        log::set_max_level(filter);
     }
 }
 
@@ -227,6 +331,17 @@ pub struct Context {
     /// What standard input holds, for the commands that read answers or a key from it; `None`:
     /// the real standard input.
     pub stdin: Option<Stdin>,
+    /// What a search of this computer for AIs (keys, local servers, coding-agent apps) finds; `None`:
+    /// search. A test gives a fixed answer, so what it checks does not depend on what is installed.
+    pub detected: Option<Vec<craft_anything_ai::Detected>>,
+    /// Ctrl-C for this run: the process's own by default, which the binary signals. A host that
+    /// runs several commands gives each its own, so one's interrupt does not end the next.
+    pub interrupt: Interrupt,
+    /// Leave the log to the host. By default `--log` / `CRAFT_ANYTHING_LOG` install a logger that
+    /// writes to the process's standard error, the way the binary always did; an embedding host
+    /// that has its own logger (or wants its diagnostics elsewhere) sets this, and the value is
+    /// still checked but no logger is installed or changed.
+    pub host_owns_logging: bool,
 }
 
 /// A fixed standard input, read once from the front.
@@ -297,6 +412,15 @@ impl Context {
         }
     }
 
+    /// What there is to add: the fixed answer if one was given, else a search of this computer;
+    /// either way without what `hub` already has set up.
+    pub fn detect(&self, hub: &craft_anything_ai::AiHub) -> Vec<craft_anything_ai::Detected> {
+        match &self.detected {
+            Some(found) => craft_anything_ai::leave_out_set_up(found.clone(), &hub.backends()),
+            None => hub.detect(),
+        }
+    }
+
     /// An AI hub over `engine`, with this run's settings file and keys.
     pub fn hub(&self, engine: Arc<Engine>) -> craft_anything_ai::AiHub {
         match &self.config_dir {
@@ -355,47 +479,54 @@ fn caller() -> Caller {
     if std::env::var_os(craft_anything_engine::AGENT_ENV).is_some() { Caller::Agent } else { Caller::Cli }
 }
 
-/// A cancel token that trips on Ctrl-C.
-pub fn interrupt_token() -> CancelToken {
-    let token = CancelToken::default();
-    let t = token.clone();
-    let _ = std::thread::Builder::new().name("ctrl-c-watch".into()).spawn(move || {
-        while !INTERRUPTED.load(Ordering::SeqCst) {
-            std::thread::sleep(std::time::Duration::from_millis(50));
+/// A cancel token that trips on Ctrl-C of this run, and the thread that watches for it. The thread
+/// ends when this is dropped (a command returning, by whatever path), so a host that runs many
+/// commands does not collect watchers.
+pub struct InterruptWatch {
+    token: CancelToken,
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl std::ops::Deref for InterruptWatch {
+    type Target = CancelToken;
+
+    fn deref(&self) -> &CancelToken {
+        &self.token
+    }
+}
+
+impl Drop for InterruptWatch {
+    fn drop(&mut self) {
+        // Dropping the sender wakes the watcher at once.
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
-        t.cancel();
-    });
-    token
+    }
 }
 
-/// The clap command: what `--help`, the completions and the man pages are made of. An empty
-/// variable counts as unset (RFC-0018 rule 1.7), where clap would hand its empty value on.
+pub fn interrupt_token(context: &Context) -> InterruptWatch {
+    let token = CancelToken::default();
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let (t, interrupt) = (token.clone(), context.interrupt.clone());
+    let thread = std::thread::Builder::new()
+        .name("ctrl-c-watch".into())
+        .spawn(move || {
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(std::time::Duration::from_millis(50)) {
+                if interrupt.is_set() {
+                    t.cancel();
+                    break;
+                }
+            }
+        })
+        .ok();
+    InterruptWatch { token, stop: Some(stop), thread }
+}
+
+/// The clap command: what `--help`, the completions and the man pages are made of.
 pub fn command() -> clap::Command {
-    fn blank_envs(command: clap::Command) -> clap::Command {
-        command
-            .mut_args(|arg| {
-                let blank = arg.get_env().and_then(std::env::var_os).is_some_and(|v| v.to_str().is_some_and(|v| v.trim().is_empty()));
-                if blank { arg.env(None::<&str>) } else { arg }
-            })
-            .mut_subcommands(blank_envs)
-    }
-    blank_envs(<Cli as clap::CommandFactory>::command())
-}
-
-/// A bad value that came from `CRAFT_ANYTHING_LOG`, not from the command line, is reported under the
-/// variable's name (RFC-0018 rule 1.7): the person never typed the flag.
-fn env_value_error(e: &clap::Error, args: &[OsString]) -> Option<String> {
-    use clap::error::{ContextKind, ErrorKind};
-    if !matches!(e.kind(), ErrorKind::InvalidValue) {
-        return None;
-    }
-    let arg = e.get(ContextKind::InvalidArg)?.to_string();
-    if !arg.starts_with("--log") || args.iter().any(|a| a.to_str().is_some_and(|a| a == "--log" || a.starts_with("--log="))) {
-        return None;
-    }
-    let value = e.get(ContextKind::InvalidValue)?;
-    let valid = e.get(ContextKind::ValidValue).map(ToString::to_string).unwrap_or_default();
-    Some(format!("CRAFT_ANYTHING_LOG: invalid value '{value}' (expected one of {valid})"))
+    <Cli as clap::CommandFactory>::command()
 }
 
 /// Run the command line `args` (the program name first), writing results to `out` and errors,
@@ -410,41 +541,62 @@ where
 }
 
 /// [`run`] over `context`: the same command line, with state kept where the context says.
+///
+/// `mcp` serves the process's own standard input and output (the binary's), so it is refused when
+/// the context gives a fixed input instead.
 pub fn run_in<I, T>(args: I, out: &mut dyn Write, err: &mut dyn Write, context: Context) -> i32
 where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let mut io = Io { out, err, pretty: true };
+    let mut io = Io::new(out, err);
+    let interrupt = context.interrupt.clone();
     let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
-    let matches = match command().try_get_matches_from(&args) {
+    let code = run_args(&mut io, &args, context);
+    // Output the caller was meant to get is missing: not a success, whatever the command thought.
+    let code = if code == 0 && io.failed() { 1 } else { code };
+    if interrupt.is_set() { 130 } else { code }
+}
+
+fn run_args(io: &mut Io<'_>, args: &[OsString], context: Context) -> i32 {
+    let matches = match command().try_get_matches_from(args) {
         Ok(m) => m,
         Err(e) if !e.use_stderr() => {
             io.raw(&e.render().to_string());
             return 0;
         }
         Err(e) => {
-            match env_value_error(&e, &args) {
-                Some(named) => io.error(named),
-                None => {
-                    let _ = io.err.write_all(e.render().to_string().as_bytes());
-                }
-            }
+            io.err_raw(&e.render().to_string());
             return 2;
         }
     };
     let mut cli = match <Cli as clap::FromArgMatches>::from_arg_matches(&matches) {
         Ok(c) => c,
         Err(e) => {
-            let _ = io.err.write_all(e.render().to_string().as_bytes());
+            io.err_raw(&e.render().to_string());
             return 2;
         }
     };
+    // A bad `CRAFT_ANYTHING_LOG` must not stop what runs unattended: the MCP server and the hook
+    // that runs after every tool call of a builder carry on, with logging off. Everywhere else,
+    // and for a bad `--log`, it is a usage error.
+    let log = match resolve_log(&matches) {
+        Ok(level) => level,
+        Err(message)
+            if matches!(matches.subcommand_name(), Some("mcp" | "builder-notes"))
+                && matches.value_source("log") == Some(clap::parser::ValueSource::EnvVariable) =>
+        {
+            io.warning(format!("{message}; logging stays off"));
+            None
+        }
+        Err(message) => return usage(io, UsageError::Log(message)),
+    };
     cli.context = context;
     io.pretty = !cli.compact;
-    init_logging(cli.log);
-    let code = dispatch(&mut io, cli);
-    if INTERRUPTED.load(Ordering::SeqCst) { 130 } else { code }
+    if !cli.context.host_owns_logging {
+        init_logging(log);
+    }
+    dispatch(io, cli)
 }
 
 #[cfg(test)]
@@ -462,6 +614,11 @@ fn dispatch(io: &mut Io<'_>, cli: Cli) -> i32 {
             0
         }
         Command::Mcp { all_tools, restricted, allow_web, allow_capture, inbox, targets } => {
+            // The server reads the process's standard input and answers on its standard output
+            // (the binary's, protocol only): a given input would be ignored and the real one waited on.
+            if cli.context.stdin.is_some() {
+                return usage(io, UsageError::McpNeedsProcessStdio);
+            }
             let engine = match make_engine_in(&cli.context, cli.project.as_deref(), cli.deep_for_run()) {
                 Ok(e) => e,
                 Err(e) => {
@@ -617,7 +774,7 @@ fn triage(io: &mut Io<'_>, cli: &Cli, path: &str, f: Format) -> i32 {
         Ok(e) => e,
         Err(e) => return fail(io, &e, f),
     };
-    let cancel = interrupt_token();
+    let cancel = interrupt_token(&cli.context);
     let tool = ["core_target_triage", "core_overview_show"].into_iter().find(|t| engine.registry().get(t).is_some());
     let r = with_target(&engine, cli, &cancel, path, &Default::default(), || match tool {
         Some(t) => engine.call(t, json!({}), call_options(cli, &cancel)),
@@ -643,7 +800,7 @@ fn report(io: &mut Io<'_>, cli: &Cli, path: Option<&str>, format: &str, out_file
         Ok(e) => e,
         Err(e) => return fail(io, &e, f),
     };
-    let cancel = interrupt_token();
+    let cancel = interrupt_token(&cli.context);
     // The report tool writes the file itself when given an absolute path; otherwise it returns the
     // text and we print it (raw, so the Markdown/HTML is usable directly).
     let out_abs = match out_file {
@@ -708,7 +865,7 @@ fn tool(io: &mut Io<'_>, cli: &Cli, args: &[String], f: Format) -> i32 {
         deep,
         clean_room,
         compact: cli.compact,
-        log: cli.log,
+        log: cli.log.clone(),
         command: Command::Commands,
         context: cli.context.clone(),
     };
@@ -730,6 +887,11 @@ fn tool(io: &mut Io<'_>, cli: &Cli, args: &[String], f: Format) -> i32 {
             Err(e) => return fail(io, &e, f),
         };
     }
+    // `--compact` after the tool name is the global flag too, unless the tool has an option of that name.
+    if schema.pointer("/properties/compact").is_none() && rest_args.iter().any(|a| a == "--compact") {
+        rest_args.retain(|a| a != "--compact");
+        io.pretty = false;
+    }
     let cli = &cli;
     let rest = rest_args.as_slice();
     let inv = match tool_args::parse(&spec, &schema, rest) {
@@ -746,7 +908,7 @@ fn tool(io: &mut Io<'_>, cli: &Cli, args: &[String], f: Format) -> i32 {
         io.line(&tool_args::help(&spec, &schema));
         return 0;
     }
-    let cancel = interrupt_token();
+    let cancel = interrupt_token(&cli.context);
     let result = match (&inv.open_path, spec.requires) {
         (Some(path), _) => with_target(&engine, cli, &cancel, path, &inv.open_params, || engine.call(spec.id, inv.params.clone(), call_options(cli, &cancel))),
         (None, Requires::Target) => {

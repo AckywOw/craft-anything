@@ -58,9 +58,11 @@ fn usage_errors_exit_2_with_the_message_on_stderr_and_nothing_on_stdout() {
 
 #[test]
 fn a_documented_repeatable_flag_is_accepted_twice() {
-    // `--client` is repeatable: a repeat is not a usage error (the command itself may still fail).
-    let r = invoke(&["doctor", "--help"]);
-    assert!(r.out.contains("repeatable"), "{}", r.out);
+    // `--client` is repeatable: both values reach the command.
+    let matches = super::command().try_get_matches_from(["craft-anything-cli", "doctor", "--client", "claude_code", "--client", "codex"]).unwrap();
+    let cli = <super::Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap();
+    let super::Command::Doctor(args) = cli.command else { panic!("not the doctor command") };
+    assert_eq!(args.clients, ["claude_code", "codex"]);
 }
 
 #[test]
@@ -147,8 +149,13 @@ fn sandbox() -> (tempfile::TempDir, crate::Context) {
     let context = crate::Context {
         config_dir: Some(dir.path().join("config")),
         host: Some(host),
-        mcp_command: Some(vec!["/opt/craft-anything/craft-anything-cli".into(), "mcp".into()]),
+        // Inside the folder of the test and never created, so the program is missing on every computer.
+        mcp_command: Some(vec![dir.path().join("absent/craft-anything-cli").display().to_string(), "mcp".into()]),
         stdin: None,
+        // Nothing installed here, whatever this computer has.
+        detected: Some(Vec::new()),
+        interrupt: crate::Interrupt::new(),
+        host_owns_logging: true,
     };
     (dir, context)
 }
@@ -211,7 +218,9 @@ fn a_backend_is_added_changed_listed_and_removed_in_the_given_folder() {
     assert_eq!(json(&invoke_in(&cx, &["ai", "remove", "srv"]))["removed"], true);
     let again = invoke_in(&cx, &["ai", "remove", "srv"]);
     assert_eq!((again.code, json(&again)["removed"].clone()), (1, false.into()));
-    assert_eq!(invoke_in(&cx, &["ai", "detect"]).code, 0);
+    let detect = invoke_in(&cx, &["ai", "detect"]);
+    assert_eq!(detect.code, 0);
+    assert_eq!(json(&detect), serde_json::json!([]), "the context says nothing is installed");
 }
 
 #[test]
@@ -253,6 +262,7 @@ fn chat_and_rebuild_say_what_is_missing() {
     let chat = invoke_in(&cx, &["chat", "hello"]);
     assert_eq!(chat.code, 1, "{}", chat.err);
     assert!(chat.err.contains("No AI is set up yet"), "{}", chat.err);
+    // No AI and no agent app found (the context says none is installed): nothing can build.
     let rebuild = invoke_in(&cx, &["rebuild", "-", "make a thing", "--unattended"]);
     assert_eq!(rebuild.code, 1, "{}", rebuild.err);
     assert!(rebuild.err.contains("Building needs a coding agent"), "{}", rebuild.err);
@@ -272,16 +282,17 @@ fn chat_and_rebuild_say_what_is_missing() {
 fn setup_doctor_and_uninstall_work_on_the_given_home() {
     let (dir, cx) = sandbox();
     let claude = dir.path().join("home/.claude.json");
+    let program = dir.path().join("absent/craft-anything-cli").display().to_string();
     let planned = invoke_in(&cx, &["setup", "--dry-run", "--client", "claude_code"]);
     assert_eq!(planned.code, 0, "{}", planned.err);
     assert_eq!(json(&planned)["status"], "planned");
     assert!(!claude.exists(), "a dry run writes nothing");
     let text = invoke_in(&cx, &["--format", "text", "setup", "--dry-run", "--client", "claude_code"]);
-    assert!(text.out.contains("Register: /opt/craft-anything/craft-anything-cli mcp"), "{}", text.out);
+    assert!(text.out.contains(&format!("Register: {program} mcp")), "{}", text.out);
     let done = invoke_in(&cx, &["setup", "--yes", "--client", "claude_code"]);
     assert_eq!(done.code, 0, "{}", done.err);
     assert_eq!(json(&done)["status"], "configured");
-    assert!(std::fs::read_to_string(&claude).unwrap_or_default().contains("/opt/craft-anything/craft-anything-cli"));
+    assert!(std::fs::read_to_string(&claude).unwrap_or_default().contains(&program));
     assert_eq!(json(&invoke_in(&cx, &["setup", "--yes", "--client", "claude_code"]))["status"], "unchanged");
     let text = invoke_in(&cx, &["--format", "text", "setup", "--client", "claude_code"]);
     assert!(text.out.contains("status: unchanged"), "{}", text.out);
@@ -381,7 +392,8 @@ fn every_log_level_is_accepted() {
 #[test]
 fn setup_asks_before_it_changes_anything() {
     let (dir, cx) = sandbox();
-    // No terminal to answer on, so it shows the plan and stops.
+    // An input that answers nothing declines, whether or not this process has a terminal.
+    let cx = with_input(&cx, "");
     let text = invoke_in(&cx, &["--format", "text", "setup", "--client", "claude_code"]);
     assert_eq!(text.code, 1, "{}", text.err);
     assert!(text.out.contains("[create] Claude Code"), "{}", text.out);
@@ -412,7 +424,8 @@ fn an_unattended_rebuild_answers_for_the_person() {
         serde_json::from_value(serde_json::json!({"id": "r1", "kind": kind, "title": "Pick one", "choices": choices, "created_ms": 0})).unwrap()
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let mut io = crate::Io { out: &mut out, err: &mut err, pretty: false };
+    let mut io = crate::Io::new(&mut out, &mut err);
+    io.pretty = false;
     let first = crate::rebuild_cmd::auto_answer(&mut io, &ask("question", &["red", "blue"]));
     assert_eq!((first.choice.as_deref(), first.text), (Some("red"), None));
     let open = crate::rebuild_cmd::auto_answer(&mut io, &ask("question", &[]));
@@ -441,15 +454,135 @@ fn a_project_folder_is_created_then_opened_again() {
 }
 
 #[test]
-fn a_bad_log_value_from_the_environment_is_named_by_its_variable() {
-    use clap::CommandFactory as _;
-    let err = crate::Cli::command().try_get_matches_from(["craft-anything-cli", "--log", "bogus", "commands"]).unwrap_err();
-    // Typed on the command line: clap's own message stands.
-    let typed = ["--log", "bogus"].map(std::ffi::OsString::from);
-    assert_eq!(crate::env_value_error(&err, &typed), None);
-    // Not typed there: it came from CRAFT_ANYTHING_LOG.
-    let said = crate::env_value_error(&err, &[]).unwrap_or_default();
-    assert!(said.starts_with("CRAFT_ANYTHING_LOG: invalid value 'bogus' (expected one of"), "{said}");
+fn the_log_value_is_checked_after_parsing_and_the_flag_is_named_when_typed() {
+    let resolve = |args: &[&str]| {
+        let matches = super::command().try_get_matches_from(std::iter::once("craft-anything-cli").chain(args.iter().copied())).unwrap();
+        super::resolve_log(&matches)
+    };
+    assert_eq!(resolve(&["commands"]), Ok(None));
+    assert_eq!(resolve(&["--log", "DEBUG", "commands"]), Ok(Some(super::LogLevel::Debug)));
+    let typed = resolve(&["--log", "bogus", "commands"]).unwrap_err();
+    assert!(typed.starts_with("invalid value 'bogus' for '--log <LEVEL>'"), "{typed}");
+    // The value comes from the flag even when the tool's own arguments say `--log`.
+    let tool = resolve(&["core-target-open", "--path", "--log=off"]).unwrap();
+    assert_eq!(tool, None);
+}
+
+#[test]
+fn the_log_follows_each_run_and_can_be_switched_off_again() {
+    use log::Log as _;
+    let sink = super::ProcessLog::new();
+    let debug = log::Metadata::builder().level(log::Level::Debug).target("t").build();
+    let error = log::Metadata::builder().level(log::Level::Error).target("t").build();
+    assert!(!sink.enabled(&error), "nothing until a level is set");
+    sink.set(super::LogLevel::Debug.filter());
+    assert!(sink.enabled(&debug) && sink.enabled(&error));
+    sink.set(super::LogLevel::Warn.filter());
+    assert!(!sink.enabled(&debug) && sink.enabled(&error));
+    sink.set(super::LogLevel::Off.filter());
+    assert!(!sink.enabled(&error), "a later --log off turns it off again");
+}
+
+#[test]
+fn compact_is_accepted_before_and_after_a_tool_name() {
+    let (_dir, cx) = sandbox();
+    let after = invoke_in(&cx, &["core-session-show", "--compact"]);
+    assert_eq!(after.code, 0, "{}", after.err);
+    let before = invoke_in(&cx, &["--compact", "core-session-show"]);
+    assert_eq!((before.code, before.out.as_str()), (0, after.out.as_str()));
+    assert_eq!(after.out.lines().count(), 1, "{}", after.out);
+    let pretty = invoke_in(&cx, &["core-session-show"]);
+    assert!(pretty.out.lines().count() > 1, "{}", pretty.out);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&pretty.out).unwrap(), serde_json::from_str::<serde_json::Value>(&after.out).unwrap());
+}
+
+/// A destination that is full (or otherwise broken), or closed like `| head`.
+struct Broken(std::io::ErrorKind);
+
+impl std::io::Write for Broken {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(self.0.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(self.0.into())
+    }
+}
+
+#[test]
+fn output_that_cannot_be_written_is_a_failure_except_for_a_closed_pipe() {
+    let (_dir, cx) = sandbox();
+    let args = ["craft-anything-cli", "ai", "list"];
+    let mut err = Vec::new();
+    let full = crate::run_in(args, &mut Broken(std::io::ErrorKind::StorageFull), &mut err, cx.clone());
+    assert_eq!(full, 1, "the caller got nothing: not a success");
+    let mut err = Vec::new();
+    let closed = crate::run_in(args, &mut Broken(std::io::ErrorKind::BrokenPipe), &mut err, cx.clone());
+    assert_eq!(closed, 0, "`| head` is not worth failing over");
+    // The same for what goes to stderr.
+    for (kind, failed) in [(std::io::ErrorKind::StorageFull, true), (std::io::ErrorKind::BrokenPipe, false)] {
+        let (mut out, mut broken) = (Vec::new(), Broken(kind));
+        let mut io = crate::Io::new(&mut out, &mut broken);
+        io.error("something");
+        io.warning("something else");
+        assert_eq!(io.failed(), failed, "{kind:?}");
+    }
+}
+
+#[test]
+fn the_builder_hook_fails_when_it_cannot_hand_over_its_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let notes = dir.path().join("notes");
+    let notes_arg = notes.display().to_string();
+    let (_dir, cx) = sandbox();
+    let args = ["craft-anything-cli", "builder-notes", notes_arg.as_str()];
+    // Nothing waits: nothing to print, success, even if the writer is broken.
+    assert_eq!(crate::run_in(args, &mut Broken(std::io::ErrorKind::StorageFull), &mut Vec::new(), cx.clone()), 0);
+    craft_anything_ai::rebuild::notes::hand_over(&notes, 1, "make it blue", None).unwrap();
+    let code = crate::run_in(args, &mut Broken(std::io::ErrorKind::StorageFull), &mut Vec::new(), cx.clone());
+    assert_eq!(code, 1, "the note was claimed but never delivered");
+    craft_anything_ai::rebuild::notes::hand_over(&notes, 2, "make it red", None).unwrap();
+    let mut out = Vec::new();
+    assert_eq!(crate::run_in(args, &mut out, &mut Vec::new(), cx), 0);
+    assert!(String::from_utf8_lossy(&out).contains("make it red"));
+}
+
+#[test]
+fn one_runs_interrupt_does_not_end_the_next() {
+    let (_dir, cx) = sandbox();
+    cx.interrupt.signal();
+    let interrupted = invoke_in(&cx, &["commands"]);
+    assert_eq!(interrupted.code, 130);
+    let (_other_dir, other) = sandbox();
+    let next = invoke_in(&other, &["commands"]);
+    assert_eq!(next.code, 0, "{}", next.err);
+}
+
+#[test]
+fn the_interrupt_watcher_trips_the_token_and_ends_with_its_command() {
+    let (_dir, cx) = sandbox();
+    let watch = crate::interrupt_token(&cx);
+    assert!(!watch.is_cancelled());
+    cx.interrupt.signal();
+    let start = std::time::Instant::now();
+    while !watch.is_cancelled() && start.elapsed() < std::time::Duration::from_secs(10) {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(watch.is_cancelled());
+    // A command that ends first leaves no watcher behind: its thread has finished and let go of the flag.
+    let (_dir, quiet) = sandbox();
+    let watch = crate::interrupt_token(&quiet);
+    assert!(std::sync::Arc::strong_count(&quiet.interrupt.0) > 1);
+    drop(watch);
+    assert_eq!(std::sync::Arc::strong_count(&quiet.interrupt.0), 1, "the watcher is gone once the command returns");
+}
+
+#[test]
+fn mcp_is_refused_over_a_given_input() {
+    let (_dir, cx) = sandbox();
+    let r = invoke_in(&with_input(&cx, ""), &["mcp"]);
+    assert_eq!((r.code, r.out.as_str()), (2, ""));
+    assert!(r.err.contains("standard input and output"), "{}", r.err);
 }
 
 #[test]
@@ -551,7 +684,8 @@ fn a_rebuild_asks_the_person_through_the_given_input() {
         .unwrap()
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let mut io = crate::Io { out: &mut out, err: &mut err, pretty: false };
+    let mut io = crate::Io::new(&mut out, &mut err);
+    io.pretty = false;
     let answer = |text: &str, io: &mut crate::Io<'_>, r| crate::rebuild_cmd::prompt_answer(io, &with_input(&cx, text), &r);
     let by_number = answer("2\n", &mut io, ask("question", &["red", "blue"]));
     assert_eq!(by_number.choice.as_deref(), Some("blue"));

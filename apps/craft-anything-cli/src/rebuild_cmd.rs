@@ -2,7 +2,7 @@
 //! answered on the terminal, or automatically with `--unattended` (first choice; approvals are
 //! refused, so nothing outside the project happens without a person).
 
-use crate::{Cli, INTERRUPTED, Io, make_engine_in};
+use crate::{Cli, Io, make_engine_in};
 use clap::Args;
 use craft_anything_ai::rebuild::{self, RebuildRun, RunEvent, RunOptions};
 use craft_anything_ai::{AgentEvent, AiHub, BackendKind};
@@ -10,7 +10,6 @@ use craft_anything_engine::inbox::{Answer, Request, RequestKind};
 use craft_anything_engine::workspace::Workspace;
 use craft_anything_evidence::ToolError;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 #[derive(Debug, Args)]
@@ -75,7 +74,7 @@ pub fn rebuild(io: &mut Io<'_>, cli: &Cli, a: &RebuildArgs) -> i32 {
 }
 
 /// Add the agent app this run asks for, or the first one found when no enabled AI can build.
-fn ensure_agent(io: &mut Io<'_>, hub: &AiHub, requested: Option<&str>) -> Result<(), ToolError> {
+fn ensure_agent(io: &mut Io<'_>, context: &crate::Context, hub: &AiHub, requested: Option<&str>) -> Result<(), ToolError> {
     let configured = hub.backends();
     // An enabled backend can build, so a run that names none needs no agent app.
     if requested.is_none() && configured.iter().any(|b| b.enabled) {
@@ -88,7 +87,9 @@ fn ensure_agent(io: &mut Io<'_>, hub: &AiHub, requested: Option<&str>) -> Result
     }
     // An explicit name may be an installed agent that isn't added yet: add only that one. With no
     // name, add the first agent found.
-    if let Some(d) = hub.detect().into_iter().find(|d| d.suggestion.kind == BackendKind::AgentCli && requested.is_none_or(|name| d.suggestion.name == name)) {
+    if let Some(d) =
+        context.detect(hub).into_iter().find(|d| d.suggestion.kind == BackendKind::AgentCli && requested.is_none_or(|name| d.suggestion.name == name))
+    {
         errln!(io, "Using {} ({}).", d.suggestion.name, d.reason);
         hub.add_backend(d.suggestion, None)?;
     }
@@ -110,7 +111,7 @@ fn run(io: &mut Io<'_>, cli: &Cli, a: &RebuildArgs) -> Result<bool, ToolError> {
     if a.generate_assets && a.continue_in.is_some() {
         return Err(ToolError::invalid("--generate-assets is for new projects.").with_remediation("Use project-assets-allow for an existing project."));
     }
-    ensure_agent(io, &hub, a.backend.as_deref())?;
+    ensure_agent(io, &cli.context, &hub, a.backend.as_deref())?;
     // Refuse an unknown or switched-off name before opening or making a project: a command that
     // can't build must not leave a new folder behind.
     if let Some(name) = a.backend.as_deref() {
@@ -176,7 +177,7 @@ fn run(io: &mut Io<'_>, cli: &Cli, a: &RebuildArgs) -> Result<bool, ToolError> {
     let mut ok = false;
     let mut line_open = false;
     loop {
-        if INTERRUPTED.load(Ordering::SeqCst) {
+        if cli.context.interrupt.is_set() {
             run.stop();
         }
         for e in run.poll() {
