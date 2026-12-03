@@ -18,14 +18,16 @@ use std::time::Duration;
 #[cfg(windows)]
 const READY_WITHIN: Duration = Duration::from_secs(15);
 
-/// How starting the helper went.
+/// How starting the helper went. Elsewhere than Windows it's always `Unavailable`.
 pub(crate) enum Started {
     /// Ready for the program's process id.
+    #[cfg(windows)]
     Ready(KeepBehind),
     /// Not on Windows, or the helper couldn't start (logged): the program opens as it would have
     /// anyway, which never fails a run.
     Unavailable,
     /// The run was cancelled while the helper started, so the program shouldn't start at all.
+    #[cfg(windows)]
     Cancelled,
 }
 

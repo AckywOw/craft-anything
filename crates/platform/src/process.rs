@@ -288,11 +288,13 @@ impl Process {
         // Ready before the program starts, so its first window is lowered as it shows. The wait
         // is part of the run: it ends at a cancel and comes off the wall-clock limit.
         let warmup = Instant::now();
-        let mut behind = None;
+        let mut behind: Option<Box<crate::behind::KeepBehind>> = None;
         if self.behind {
             match crate::behind::KeepBehind::start(self.wall, self.cancel.as_ref()) {
+                #[cfg(windows)]
                 crate::behind::Started::Ready(b) => behind = Some(Box::new(b)),
                 crate::behind::Started::Unavailable => {}
+                #[cfg(windows)]
                 crate::behind::Started::Cancelled => return Err(ToolError::cancelled()),
             }
         }
@@ -1645,6 +1647,17 @@ mod error_tests {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    /// A run kept behind other windows still runs where there's no helper, and its time limit is
+    /// still reported as the one set, not what was left of it once the helper had its turn.
+    #[test]
+    fn a_run_kept_behind_reports_its_limit_as_set() {
+        let out = Process::new("sh").args(["-c", "echo hi"]).behind_other_windows().run().unwrap();
+        assert!(out.success && out.stdout_text().contains("hi"));
+        let err = Process::new("sleep").arg("30").timeout(Duration::from_secs(1)).behind_other_windows().run().unwrap_err();
+        assert_eq!(err.code, ErrorCode::TimedOut);
+        assert_eq!(err.details.unwrap()["timeout_ms"], 1000);
+    }
 
     /// #152, #95: a program that is there but can't start (an npm script whose `node` is missing)
     /// said "isn't installed or isn't on your PATH". It names the file and what to look at; a
