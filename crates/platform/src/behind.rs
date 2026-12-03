@@ -8,12 +8,14 @@
 //! it from outside, the way [`crate::keep_awake`] holds the computer awake: it lowers each window
 //! of the program's process tree to the bottom without activating it, as soon as it shows.
 
-use crate::process::{Process, RunningProcess, StdinMode};
+use crate::process::{Cancel, RunningProcess};
 use std::process::ChildStdin;
 use std::time::Duration;
 
 /// How long the helper may take to be ready (PowerShell compiles its Windows calls first, about
-/// a second); the program waits for it, so a helper that hasn't started by then is given up on.
+/// a second, longer when antivirus scans it); the program waits for it, so a helper that hasn't
+/// started by then is given up on.
+#[cfg(windows)]
 const READY_WITHIN: Duration = Duration::from_secs(15);
 
 /// The helper, ready for the program's process id. It ends by itself when that program or this
@@ -24,14 +26,15 @@ pub(crate) struct KeepBehind {
 }
 
 impl KeepBehind {
-    /// Start the helper for a program that may run for `limit`, and wait until it's ready. `None`
-    /// off Windows, or when the helper couldn't start (logged): the program then opens as it
-    /// would have anyway, which never fails a run.
-    pub(crate) fn start(limit: Duration) -> Option<KeepBehind> {
+    /// Start the helper for a program that may run for `limit`, and wait until it's ready, at most
+    /// `limit` and while `cancel` stays false. `None` off Windows, when the run was cancelled
+    /// meanwhile, or when the helper couldn't start (logged): the program then opens as it would
+    /// have anyway, which never fails a run.
+    pub(crate) fn start(limit: Duration, cancel: Option<&Cancel>) -> Option<KeepBehind> {
         if !cfg!(windows) {
             return None;
         }
-        start_for(std::process::id(), limit)
+        start_for(std::process::id(), limit, cancel)
     }
 
     /// Keep process `pid`'s windows (and its descendants') behind from now on.
@@ -48,8 +51,10 @@ impl KeepBehind {
 }
 
 #[cfg(windows)]
-fn start_for(owner: u32, limit: Duration) -> Option<KeepBehind> {
+fn start_for(owner: u32, limit: Duration, cancel: Option<&Cancel>) -> Option<KeepBehind> {
+    use crate::process::{Process, StdinMode};
     use base64::Engine as _;
+    use std::sync::mpsc::RecvTimeoutError;
     const SCRIPT: &str = include_str!("behind_windows.ps1");
     let script = SCRIPT.replace("OWNER_PID", &owner.to_string());
     // -EncodedCommand takes the script as base64 of UTF-16LE, so nothing in it needs quoting.
@@ -76,11 +81,20 @@ fn start_for(owner: u32, limit: Duration) -> Option<KeepBehind> {
             return None;
         }
     };
-    if is_ready.recv_timeout(READY_WITHIN).is_err() {
+    // Waited in slices, so a Pause or a cancel during the wait isn't held up by it.
+    let deadline = std::time::Instant::now() + READY_WITHIN.min(limit);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match is_ready.recv_timeout(left.min(Duration::from_millis(50))) {
+            Ok(()) => break,
+            Err(RecvTimeoutError::Timeout) if !left.is_zero() && !cancel.is_some_and(|c| c()) => continue,
+            Err(_) if cancel.is_some_and(|c| c()) => return None,
+            Err(_) => {}
+        }
         let why = match helper.wait_timeout(Duration::ZERO) {
             Some(Ok(out)) => format!("it ended: {}", crate::process::output_excerpt(&out.stderr_text())),
             Some(Err(e)) => e.message.clone(),
-            None => format!("not ready after {} s", READY_WITHIN.as_secs()),
+            None => format!("not ready after {} s", READY_WITHIN.min(limit).as_secs()),
         };
         log::warn!("the helper that keeps a check's window behind didn't start, so the window may open on top: {why}");
         return None;
@@ -90,7 +104,7 @@ fn start_for(owner: u32, limit: Duration) -> Option<KeepBehind> {
 }
 
 #[cfg(not(windows))]
-fn start_for(_owner: u32, _limit: Duration) -> Option<KeepBehind> {
+fn start_for(_owner: u32, _limit: Duration, _cancel: Option<&Cancel>) -> Option<KeepBehind> {
     None
 }
 
@@ -103,6 +117,7 @@ impl std::fmt::Debug for KeepBehind {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    use crate::process::Process;
 
     /// The helper's Windows calls compile and it says it's ready; it ends by itself when the
     /// program it watches ends, and when its owner ends before handing it one. No window is
@@ -112,14 +127,14 @@ mod tests {
         let sleeper =
             || Process::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60"]).timeout(Duration::from_secs(90));
         let mut program = sleeper().spawn().expect("the stand-in program starts");
-        let mut behind = KeepBehind::start(Duration::from_secs(60)).expect("the helper is ready");
+        let mut behind = KeepBehind::start(Duration::from_secs(60), None).expect("the helper is ready");
         behind.watch(program.pid());
         assert!(behind.helper.wait_timeout(Duration::from_secs(2)).is_none(), "watching while the program runs");
         assert!(program.kill_and_wait(Duration::from_secs(5)), "the stand-in program stops");
         assert!(behind.helper.wait_timeout(Duration::from_secs(10)).is_some(), "the helper ends with the program");
 
         let mut owner = sleeper().spawn().expect("the stand-in owner starts");
-        let mut orphan = start_for(owner.pid(), Duration::from_secs(60)).expect("the helper is ready");
+        let mut orphan = start_for(owner.pid(), Duration::from_secs(60), None).expect("the helper is ready");
         assert!(owner.kill_and_wait(Duration::from_secs(5)), "the stand-in owner stops");
         assert!(orphan.helper.wait_timeout(Duration::from_secs(10)).is_some(), "the helper ends with its owner");
     }

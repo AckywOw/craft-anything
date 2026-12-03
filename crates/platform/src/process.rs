@@ -199,8 +199,10 @@ impl Process {
 
     /// Keep the program's windows behind every other window, without activating them, for as long
     /// as it runs (Windows; elsewhere it opens as usual): for a run we picture while the person
-    /// works, so its window never lands on top of what they're doing. Starting it waits for a
-    /// helper (about a second); a helper that can't start leaves the program to open as usual.
+    /// works, so its window rarely lands on top of what they're doing (a program that takes focus
+    /// keeps it). Starting it waits for a helper, usually about a second and at most 15 s; the
+    /// wait counts against the run's time limit and ends at a cancel, and a helper that can't
+    /// start leaves the program to open as usual.
     pub fn behind_other_windows(mut self) -> Self {
         self.behind = true;
         self
@@ -283,8 +285,14 @@ impl Process {
     /// Start the child and supervise it on a background thread.
     pub fn spawn(self) -> Result<RunningProcess, ToolError> {
         let name = self.display();
-        // Ready before the program starts, so its first window is lowered as it shows.
-        let mut behind = if self.behind { crate::behind::KeepBehind::start(self.wall).map(Box::new) } else { None };
+        // Ready before the program starts, so its first window is lowered as it shows. The wait
+        // is part of the run: it ends at a cancel and comes off the wall-clock limit.
+        let warmup = Instant::now();
+        let mut behind = if self.behind { crate::behind::KeepBehind::start(self.wall, self.cancel.as_ref()).map(Box::new) } else { None };
+        if self.behind && self.cancel.as_ref().is_some_and(|c| c()) {
+            return Err(ToolError::cancelled());
+        }
+        let wall = self.wall.saturating_sub(warmup.elapsed());
         let (program, lead) = crate::which::launch_target(&self.program);
         let mut wrap = CommandWrap::with_new(&program, |cmd| {
             cmd.args(&lead).args(&self.args);
@@ -356,7 +364,7 @@ impl Process {
             child,
             name: name.clone(),
             start,
-            wall: self.wall,
+            wall,
             idle: self.idle,
             hands_off: self.hands_off,
             cancel: self.cancel.clone(),
