@@ -8,8 +8,7 @@
 //! it from outside, the way [`crate::keep_awake`] holds the computer awake: it lowers each window
 //! of the program's process tree to the bottom without activating it, as soon as it shows.
 
-use crate::process::{Cancel, RunningProcess};
-use std::process::ChildStdin;
+use crate::process::Cancel;
 use std::time::Duration;
 
 /// How long the helper may take to be ready (PowerShell compiles its Windows calls first, about
@@ -33,30 +32,33 @@ pub(crate) enum Started {
 
 /// The helper, ready for the program's process id. It ends by itself when that program or this
 /// process ends; dropping it stops it at once.
+#[cfg(windows)]
 pub(crate) struct KeepBehind {
-    helper: RunningProcess,
-    stdin: Option<ChildStdin>,
+    helper: crate::process::RunningProcess,
+    stdin: Option<std::process::ChildStdin>,
 }
 
-impl KeepBehind {
-    /// Start the helper for a program that may run for `limit`, and wait until it's ready, at most
-    /// `limit` and until `cancel` says so.
-    pub(crate) fn start(limit: Duration, cancel: Option<&Cancel>) -> Started {
-        if !cfg!(windows) {
-            return Started::Unavailable;
-        }
-        start_for(std::process::id(), limit, cancel)
-    }
+/// There's no helper elsewhere than Windows.
+#[cfg(not(windows))]
+#[derive(Debug)]
+pub(crate) enum KeepBehind {}
 
+/// Start the helper for a program that may run for `limit`, and wait until it's ready, at most
+/// `limit` and until `cancel` says so.
+pub(crate) fn start(limit: Duration, cancel: Option<&Cancel>) -> Started {
+    start_for(std::process::id(), limit, cancel)
+}
+
+#[cfg(windows)]
+impl KeepBehind {
     /// Keep process `pid`'s windows (and its descendants') behind from now on.
-    pub(crate) fn watch(&mut self, pid: u32) {
+    pub(crate) fn watch(&self, pid: u32) {
         use std::io::Write as _;
-        if let Some(mut stdin) = self.stdin.take() {
-            if let Err(e) = writeln!(stdin, "{pid}").and_then(|()| stdin.flush()) {
-                log::warn!("couldn't hand process {pid} to the keep-behind helper: {e}");
-            }
-            // Kept open: the helper reads one line, and an early end of input would stop it.
-            self.stdin = Some(stdin);
+        // Kept open after: the helper reads one line, and an early end of input would stop it.
+        if let Some(mut stdin) = self.stdin.as_ref()
+            && let Err(e) = writeln!(stdin, "{pid}").and_then(|()| stdin.flush())
+        {
+            log::warn!("couldn't hand process {pid} to the keep-behind helper: {e}");
         }
     }
 }
@@ -124,6 +126,7 @@ fn start_for(_owner: u32, _limit: Duration, _cancel: Option<&Cancel>) -> Started
     Started::Unavailable
 }
 
+#[cfg(windows)]
 impl std::fmt::Debug for KeepBehind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("KeepBehind").field("helper", &self.helper.pid()).finish()
@@ -143,7 +146,7 @@ mod tests {
         let sleeper =
             || Process::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60"]).timeout(Duration::from_secs(90));
         let mut program = sleeper().spawn().expect("the stand-in program starts");
-        let Started::Ready(mut behind) = KeepBehind::start(Duration::from_secs(60), None) else { panic!("the helper is ready") };
+        let Started::Ready(mut behind) = start(Duration::from_secs(60), None) else { panic!("the helper is ready") };
         behind.watch(program.pid());
         assert!(behind.helper.wait_timeout(Duration::from_secs(2)).is_none(), "watching while the program runs");
         assert!(program.kill_and_wait(Duration::from_secs(5)), "the stand-in program stops");

@@ -288,16 +288,17 @@ impl Process {
         // Ready before the program starts, so its first window is lowered as it shows. The wait
         // is part of the run: it ends at a cancel and comes off the wall-clock limit.
         let warmup = Instant::now();
-        let mut behind: Option<Box<crate::behind::KeepBehind>> = None;
-        if self.behind {
-            match crate::behind::KeepBehind::start(self.wall, self.cancel.as_ref()) {
+        let behind: Option<Box<crate::behind::KeepBehind>> = if self.behind {
+            match crate::behind::start(self.wall, self.cancel.as_ref()) {
                 #[cfg(windows)]
-                crate::behind::Started::Ready(b) => behind = Some(Box::new(b)),
-                crate::behind::Started::Unavailable => {}
+                crate::behind::Started::Ready(b) => Some(Box::new(b)),
+                crate::behind::Started::Unavailable => None,
                 #[cfg(windows)]
                 crate::behind::Started::Cancelled => return Err(ToolError::cancelled()),
             }
-        }
+        } else {
+            None
+        };
         // What's left of the limit to enforce; messages still name the limit as configured.
         let budget = if self.behind { self.wall.saturating_sub(warmup.elapsed()) } else { self.wall };
         let (program, lead) = crate::which::launch_target(&self.program);
@@ -332,7 +333,8 @@ impl Process {
         wrap.wrap(process_wrap::std::JobObject).wrap(process_wrap::std::CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));
         let mut child = spawn_retrying(|| wrap.spawn()).map_err(|e| spawn_error(&name, &self.program, self.cwd.as_deref(), e, self.remediation.as_deref()))?;
         let pid = child.id();
-        if let Some(b) = &mut behind {
+        #[cfg(windows)]
+        if let Some(b) = &behind {
             b.watch(pid);
         }
         let start = Instant::now();
