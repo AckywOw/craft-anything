@@ -288,11 +288,16 @@ impl Process {
         // Ready before the program starts, so its first window is lowered as it shows. The wait
         // is part of the run: it ends at a cancel and comes off the wall-clock limit.
         let warmup = Instant::now();
-        let mut behind = if self.behind { crate::behind::KeepBehind::start(self.wall, self.cancel.as_ref()).map(Box::new) } else { None };
-        if self.behind && self.cancel.as_ref().is_some_and(|c| c()) {
-            return Err(ToolError::cancelled());
+        let mut behind = None;
+        if self.behind {
+            match crate::behind::KeepBehind::start(self.wall, self.cancel.as_ref()) {
+                crate::behind::Started::Ready(b) => behind = Some(Box::new(b)),
+                crate::behind::Started::Unavailable => {}
+                crate::behind::Started::Cancelled => return Err(ToolError::cancelled()),
+            }
         }
-        let wall = self.wall.saturating_sub(warmup.elapsed());
+        // What's left of the limit to enforce; messages still name the limit as configured.
+        let budget = if self.behind { self.wall.saturating_sub(warmup.elapsed()) } else { self.wall };
         let (program, lead) = crate::which::launch_target(&self.program);
         let mut wrap = CommandWrap::with_new(&program, |cmd| {
             cmd.args(&lead).args(&self.args);
@@ -364,7 +369,8 @@ impl Process {
             child,
             name: name.clone(),
             start,
-            wall,
+            wall: self.wall,
+            budget,
             idle: self.idle,
             hands_off: self.hands_off,
             cancel: self.cancel.clone(),
@@ -781,7 +787,10 @@ struct Supervisor {
     child: Box<dyn ChildWrapper>,
     name: String,
     start: Instant,
+    /// The wall-clock limit as configured, for messages.
     wall: Duration,
+    /// What's left of it once the program starts (less a keep-behind helper's start), enforced.
+    budget: Duration,
     idle: Option<Duration>,
     hands_off: bool,
     cancel: Option<Cancel>,
@@ -855,7 +864,7 @@ impl Supervisor {
                 return handed_off.map_or(Stop::Cancelled, Stop::Exited);
             }
             let elapsed = self.start.elapsed();
-            if elapsed >= self.wall {
+            if elapsed >= self.budget {
                 return Stop::Wall;
             }
             if let Some(idle) = self.idle {
