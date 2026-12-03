@@ -1189,10 +1189,15 @@ fn names_a_shell(word: &str) -> bool {
 
 /// Whether a word names a delete command, with quotes and Unix escapes taken out, so `r\m`,
 /// `"rm"` and `r""m` are seen as `rm`. Only a bare name counts: `./rm` or `app/rm` is the
-/// project's own program, and the guard can't know what it does.
+/// project's own program, and the guard can't know what it does. On Windows a bare `rm.exe` or
+/// `del.cmd` runs the same program as `rm` or `del`, so a Windows executable suffix doesn't make it
+/// anything else.
 fn names_a_delete(word: &str) -> bool {
     let plain: String = word.chars().filter(|ch| !matches!(ch, '\\' | '^')).collect();
-    matches!(plain.trim_matches(['"', '\'']).to_ascii_lowercase().as_str(), "rm" | "rmdir" | "rd" | "del" | "erase" | "remove-item" | "ri" | "unlink")
+    let name = plain.trim_matches(['"', '\'']).to_ascii_lowercase();
+    let name = name.as_str();
+    let name = name.rsplit_once('.').filter(|&(_, ext)| matches!(ext, "exe" | "com" | "bat" | "cmd")).map_or(name, |(stem, _)| stem);
+    matches!(name, "rm" | "rmdir" | "rd" | "del" | "erase" | "remove-item" | "ri" | "unlink")
 }
 
 /// A Windows drive or UNC path on a host that can't open it (the tests read Windows paths on
@@ -2710,6 +2715,28 @@ mod tests {
         }
         assert!(command_deletes_outside("rm -rf rootlink/", &w, &w.app_dir()), "the root through a link");
         assert!(command_deletes_outside("rm -rf rootlink", &w, &w.app_dir()), "a link to the root is refused even bare");
+    }
+
+    /// Windows runs `rm.exe` or `del.cmd` as the bare command, so a delete spelled with an
+    /// executable suffix is the same delete: outside the project it is refused, inside it is not.
+    #[test]
+    fn a_delete_with_a_windows_executable_suffix_is_still_a_delete() {
+        let (_d, w) = ws();
+        for cmd in [
+            "rm.exe -rf ../../victim",
+            "RM.EXE -rf ../../victim",
+            "\"rm.exe\" -rf ../../victim",
+            "rmdir.exe ../../victim",
+            "unlink.exe ../../victim",
+            "del.cmd ../../victim",
+            "cd app && rm.com -rf ../../victim",
+        ] {
+            assert!(command_deletes_outside(cmd, &w, &w.app_dir()), "{cmd}");
+            assert!(kinds_of(Some(&w), "Bash", &json!({"command": cmd})).contains(&ActionKind::DeleteOutside), "{cmd}");
+        }
+        for cmd in ["rm.exe -rf reports", "del.exe reports"] {
+            assert!(!command_deletes_outside(cmd, &w, &w.app_dir()), "{cmd} stays inside the project");
+        }
     }
 
     /// A wrapper can move where a later delete runs, and a shell construct can move the shell
