@@ -84,6 +84,7 @@ Issues are ranked by people affected and how badly, after leaving out what's alr
 | 3 | R2.4 Runtime study, R2.5 Behaviour checks | scripted input (R2.4) before R2.5's sheet check | Makes "ready" mean more for apps and games |
 | 3 | R2.7, R2.8 | — | Small gaps left in finished work |
 | 3 | R2.9 Everyday use, R2.10 Pinned builds | — | Open to anyone at any time; most lines stand alone |
+| 3 | R2.11 Project goals, R2.12 More asset providers | R2.9's build lock (R2.11); R5.3's spending decision (R2.12's limits) | Goals from two wide PRs (#416, #503), taken on a line at a time |
 | 3 | R1.5 | — | Small leftovers |
 | Any | M3: R3.3, R3.9, R3.11 | — | Open lane |
 | Later | R4.1 macOS CLI, R4.2 Managed tier | **decision** | Not before M5 |
@@ -251,9 +252,11 @@ only when it's green and a maintainer has fully reviewed it, code as well as wor
       change the repository's approval setting
 - [ ] #193 changes the language list that #486 (merged) changed too: it needs a rebase. #468 looks
       redundant with #500: ask its author
-- [ ] **decision** Wide PRs with no roadmap line: #416 (project goals, 34 files, cites an R2.11 that
-      doesn't exist; that id stays free for it) and #503 (two asset providers and spending controls,
-      37 files, cites the finished R1.4). Decide whether we want them before more is built on them
+- [x] **decision** Wide PRs with no roadmap line: #416 (project goals) and #503 (asset providers).
+      Neither is merged as it is; their goals are now R2.11 and R2.12, a line per PR, and each PR
+      got a review saying what would make it mergeable. When a line is picked up, a commit from
+      them that reviews clean may be cherry-picked, its author credited (`Co-authored-by`). Later
+      wide PRs: CONTRIBUTING.md, "Wide pull requests"
 - [ ] **decision** Replies don't reach people who file through the ticket relay (each such ticket
       says so), yet the bot asks them for details. About half the open issues came that way. Get
       replies back to them, or stop asking
@@ -514,7 +517,7 @@ Every round spends the person's money or quota. One that can't do anything shoul
       a limit the person sets. That price is an estimate, so a limit that holds reserves each
       turn's input and output allowance, counts calls in flight, in parallel and retried, and
       settles against what the turn used; a turn whose use isn't known doesn't count as money
-      left. #503's spending controls wait on R5.2's wide-PR decision too
+      left. R2.12's limits per asset type (from #503) wait on this
 - [ ] Check live that the stop fires on a real API-backend build and the message reads well. It
       fired on a local Ollama build (the same built-in loop) after two turns that changed nothing
       in `app/` ("The build stopped after two builder turns changed no files in app/…"); an
@@ -2742,6 +2745,9 @@ Gaps found while using the app for real projects.
       - claimed: ilijachrchev, branch feature/57-browse-deep-findings
 - [ ] Ask about one row inside a saved record (one function of a saved functions list, one
       string), not only the whole record (#57)
+- [ ] The local builder's core tool list (`LOCAL_BUILDER_CORE`, `crates/ai/src/agent.rs`) names
+      `rebuild_words`, `assets_spent` and `assets_note`, which are functions, not tools. Drop them,
+      and test that every name in the list is a registered tool (found reviewing #503)
 
 ### R2.10 Pinned builds
 Owner: maintainers · Status: in progress
@@ -2795,6 +2801,50 @@ to the project next.
       macOS 14.8 gives other apps' windows without names, so the pin says "It's already open")
 - [x] How much space pins take in Settings
       — claimed: Afloat16, branch feature/r2.10-pinned-copy-storage
+
+### R2.11 Project goals
+Owner: open · Status: todo
+Give a project a goal that outlasts one build: an objective, constraints and ordered milestones,
+each with the checks that accept it, kept across rebuilds and restarts and checked again when
+work resumes. The goals come from #416, which isn't merged as it is; its review says what in it
+can be reused. A line per PR.
+- [ ] The goal file (`goal.json`, with its own version and schema, in docs/file-formats.md) and
+      the `project_goal_set`, `project_goal_show` and `project_goal_pause` tools, with their
+      headless parity rows. Engine only, no worker. A milestone is accepted by a named check
+      (optionally with a similarity bar) or by an unknown resolved with evidence
+- [ ] Resume: the rebuild worker drives the goal's turns, each check round checks the earlier
+      milestones again, and a fresh baseline can't skip a milestone not yet tried. It holds the
+      project's one build lock (R2.9) for the whole run and lets go only after the builder's last
+      transcript write (the P1 in #416's review)
+- [ ] A request after a goal is complete marks it paused, so it's checked again before it counts
+      as done
+- [ ] Goal stops: a number of cycles, and cycles that make no progress (R5.3's stops). A time
+      limit counts active time, not time waiting for the person's answer; a spending limit
+      follows R5.3's decision
+- [ ] A goal a crash left active doesn't refuse ordinary builds: it shows as interrupted and can
+      be resumed or paused
+- [ ] The CLI `goal` command, then the desktop panel (English only; translations in
+      storytold/craft-i18n)
+
+### R2.12 More asset providers and asset types
+Owner: open · Status: todo
+Let a build make speech, sound effects and music as well as pictures and 3D models, from more
+providers, with the provider and model chosen for each asset type in each project. The goals
+come from #503, which isn't merged as it is; its review says what in it can be reused. A line
+per PR.
+- [ ] Choose the provider and model for each asset type in a project, from each provider's live
+      model list, fal and ComfyUI included. The model list is cached per account, not only per
+      provider and type
+- [ ] Speech, sound-effect and music tools, each result saved with its receipt before the file is
+      published, and never over a file that's already there
+- [ ] A Scenario provider (pictures), its dry run checked against Scenario's documented responses
+- [ ] An ElevenLabs provider (speech, sound effects, music), its credit rates taken from its
+      published prices
+- [ ] Limits for each asset type, in the unit the provider bills (dollars or credits), after
+      R5.3's spending decision. `project_assets_budget` keeps working: it maps onto the new limits,
+      or is deprecated in a step of its own
+- [ ] A failed paid call to Scenario or ElevenLabs is still counted, as fal's is (#2725)
+- [ ] A live run of each provider with a real key (R5.7)
 
 ---
 
