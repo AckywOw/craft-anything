@@ -611,8 +611,9 @@ Every round spends the person's money or quota. One that can't do anything shoul
       the first-run screens get a Limits step after "Who builds" (the spending limit only for an
       API-key builder), which sets the Settings defaults. A new project shows a card before its
       first build with the limits it will use, **Start** and **Change**, on every new project
-      until "Use these for every new project" is ticked; under Auto mode a feed line names them
-      instead. An existing project gets a one-time card on its first build after the update
+      until "Use these for every new project" is ticked; Settings › Builds has the same choice
+      ("Show the limits before a new project's first build"), so ticking it can be undone. Under
+      Auto mode a feed line names them instead. An existing project gets a one-time card on its first build after the update
       (**$10**, **Another amount**, **No limit**; API-key builders only), which also says the
       command ceiling is now 2 hours and where to raise it. Both limits show on the project page.
       English strings only
