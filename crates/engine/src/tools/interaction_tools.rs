@@ -2723,13 +2723,13 @@ mod tests {
     fn a_delete_with_a_windows_executable_suffix_is_still_a_delete() {
         let (_d, w) = ws();
         for cmd in [
-            "rm.exe -rf ../../victim",
-            "RM.EXE -rf ../../victim",
-            "\"rm.exe\" -rf ../../victim",
-            "rmdir.exe ../../victim",
-            "unlink.exe ../../victim",
-            "del.cmd ../../victim",
-            "cd app && rm.com -rf ../../victim",
+            "rm.exe -rf C:/Users/me/Documents",
+            "RM.EXE -rf C:/Users/me/Documents",
+            "\"rm.exe\" -rf C:/Users/me/Documents",
+            "rmdir.exe C:/Users/me/Documents",
+            "unlink.exe C:/Users/me/Documents",
+            "del.cmd C:/Users/me/Documents",
+            "cd app && rm.com -rf C:/Users/me/Documents",
         ] {
             assert!(command_deletes_outside(cmd, &w, &w.app_dir()), "{cmd}");
             assert!(kinds_of(Some(&w), "Bash", &json!({"command": cmd})).contains(&ActionKind::DeleteOutside), "{cmd}");
