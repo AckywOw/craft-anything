@@ -95,18 +95,18 @@ fn start_for(owner: u32, limit: Duration, cancel: Option<&Cancel>) -> Started {
         }
     };
     // Waited in slices, so a Pause or a cancel during the wait isn't held up by it. The cancel is
-    // asked once per slice and its answer kept: a check that resets as it's read says so once.
+    // asked once after every slice, whatever it brought, and its answer kept: a check that resets
+    // as it's read says so once, and a cancel that comes with "ready" still stops the program.
     let deadline = std::time::Instant::now() + READY_WITHIN.min(limit);
     loop {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
-        match is_ready.recv_timeout(left.min(Duration::from_millis(50))) {
+        let got = is_ready.recv_timeout(left.min(Duration::from_millis(50)));
+        if cancel.is_some_and(|c| c()) {
+            return Started::Cancelled;
+        }
+        match got {
             Ok(()) => break,
-            Err(RecvTimeoutError::Timeout) if !left.is_zero() => {
-                if cancel.is_some_and(|c| c()) {
-                    return Started::Cancelled;
-                }
-                continue;
-            }
+            Err(RecvTimeoutError::Timeout) if !left.is_zero() => continue,
             Err(_) => {}
         }
         let why = match helper.wait_timeout(Duration::ZERO) {
