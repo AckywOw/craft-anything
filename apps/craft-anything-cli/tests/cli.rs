@@ -230,7 +230,7 @@ fn allow_run_does_nothing_for_the_cli_inside_an_agent() {
     for args in [["--allow-run", "project-play", "--project", project], ["project-play", "--project", project, "--allow-run"]] {
         let run = |agent: bool| {
             let p = Process::new(env!("CARGO_BIN_EXE_craft-anything-cli")).args(args).env("CRAFT_ANYTHING_CONFIG_DIR", cfg.path());
-            let p = if agent { p.env(craft_anything_engine::AGENT_ENV, "1") } else { p };
+            let p = if agent { p.env(craft_anything_engine::AGENT_ENV, "1") } else { p.env_remove(craft_anything_engine::AGENT_ENV) };
             p.timeout(Duration::from_secs(60)).run().unwrap()
         };
         let code = |out: &Output| serde_json::from_slice::<Value>(&out.stdout).unwrap()["error"]["code"].clone();

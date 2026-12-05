@@ -309,11 +309,15 @@ fn project_assets_budget(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput,
         if !b.is_finite() || !(0.0..=10_000.0).contains(&b) {
             return Err(ToolError::invalid("budget_usd must be between 0 and 10000."));
         }
-        if agent(ctx) && b > ws.manifest.asset_budget_usd {
-            return Err(ToolError::new(ErrorCode::NoPermission, "An agent can't raise what this project may spend on generated assets.")
-                .with_remediation("Ask the person to change it in the app (the project's asset budget) or with the CLI. An agent may lower it."));
-        }
-        ws.set_person(|m| m.asset_budget_usd = b)?;
+        let agent = agent(ctx);
+        ws.try_set_person(|m| {
+            if agent && b > m.asset_budget_usd {
+                return Err(ToolError::new(ErrorCode::NoPermission, "An agent can't raise what this project may spend on generated assets.")
+                    .with_remediation("Ask the person to change it in the app (the project's asset budget) or with the CLI. An agent may lower it."));
+            }
+            m.asset_budget_usd = b;
+            Ok(())
+        })?;
     }
     Ok(ToolOutput::Value(json!({"budget_usd": ws.manifest.asset_budget_usd, "spent_usd": ws.assets_spent()})))
 }
@@ -332,11 +336,15 @@ fn project_assets_allow(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, 
     let p: AllowAssetsParams = parse_params(params)?;
     let mut ws = open(&p.project)?;
     if let Some(allow) = p.allow {
-        if agent(ctx) && allow && !ws.manifest.generate_assets {
-            return Err(ToolError::new(ErrorCode::NoPermission, "An agent can't turn on generated assets for this project.")
-                .with_remediation("Ask the person to turn it on in the app (the project's assets) or with the CLI. An agent may turn it off."));
-        }
-        ws.set_person(|m| m.generate_assets = allow)?;
+        let agent = agent(ctx);
+        ws.try_set_person(|m| {
+            if agent && allow && !m.generate_assets {
+                return Err(ToolError::new(ErrorCode::NoPermission, "An agent can't turn on generated assets for this project.")
+                    .with_remediation("Ask the person to turn it on in the app (the project's assets) or with the CLI. An agent may turn it off."));
+            }
+            m.generate_assets = allow;
+            Ok(())
+        })?;
     }
     Ok(ToolOutput::Value(json!({"generate_assets": ws.manifest.generate_assets})))
 }
@@ -479,20 +487,24 @@ fn project_approvals_set(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput,
             // to loosen, from the app or the CLI. Checked with Auto mode on and off, so switching it
             // later doesn't hand over what the agent changed (an unchosen kind set to its default
             // now, or a refusal given back to a default that asks).
-            let looser = [true, false]
-                .into_iter()
-                .any(|auto| chosen.unwrap_or_else(|| kind.default_in(auto)).strictness() < ws.manifest.approval(kind, auto).strictness());
-            if agent(ctx) && looser {
-                return Err(ToolError::new(ErrorCode::NoPermission, format!("An agent can't loosen what \"{}\" gets in this project.", kind.name()))
-                    .with_remediation("Ask the person to change it in the app (the project's approvals) or with the CLI."));
-            }
-            ws.set_person(|m| match chosen {
-                Some(a) => {
-                    m.approvals.insert(kind, a);
+            // Compared with the approvals as saved now, in the save itself.
+            let agent = agent(ctx);
+            ws.try_set_person(|m| {
+                let looser =
+                    [true, false].into_iter().any(|auto| chosen.unwrap_or_else(|| kind.default_in(auto)).strictness() < m.approval(kind, auto).strictness());
+                if agent && looser {
+                    return Err(ToolError::new(ErrorCode::NoPermission, format!("An agent can't loosen what \"{}\" gets in this project.", kind.name()))
+                        .with_remediation("Ask the person to change it in the app (the project's approvals) or with the CLI."));
                 }
-                None => {
-                    m.approvals.remove(&kind);
+                match chosen {
+                    Some(a) => {
+                        m.approvals.insert(kind, a);
+                    }
+                    None => {
+                        m.approvals.remove(&kind);
+                    }
                 }
+                Ok(())
             })?;
         }
         (Some(_), None) => return Err(ToolError::invalid("mode is needed with kind: allow, ask, refuse or default")),
