@@ -613,10 +613,11 @@ Every round spends the person's money or quota. One that can't do anything shoul
       first build with the limits it will use, **Start** and **Change**, on every new project
       until "Use these for every new project" is ticked; Settings › Builds has the same choice
       ("Show the limits before a new project's first build"), so ticking it can be undone. Under
-      Auto mode a feed line names them instead. An existing project gets a one-time card on its first build after the update
-      (**$10**, **Another amount**, **No limit**; API-key builders only), which also says the
-      command ceiling is now 2 hours and where to raise it. Both limits show on the project page.
-      English strings only
+      Auto mode a feed line names them instead. An existing project gets a one-time card on its
+      first build after the update: whatever pays for the builder, it says the command ceiling is
+      now 2 hours and where to raise it; for an API-key builder it also offers the spending limit
+      (**$10**, **Another amount**, **No limit**). Both limits show on the project page. English
+      strings only
 - [ ] Notes on changes people will notice: a `docs/changes/` fragment per behaviour change (what
       changed, why, how to change it back), `cargo xtask changes` to gather them into a "Changes
       you'll notice" section at the top of a release's notes, and a check that fails a PR
