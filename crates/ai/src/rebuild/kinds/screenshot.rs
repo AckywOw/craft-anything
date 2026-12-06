@@ -304,7 +304,7 @@ pub(super) fn run_with(cx: &CheckCx, option: &str, file: &Path) -> Result<OwnRun
     let app = cx.ws.app_dir();
     let file = craft_anything_engine::workspace::absolute(file);
     let godot = cx.godot();
-    let Some((program, args)) = launch(&app, godot.as_deref()) else { return Ok(OwnRun::NoProgram) };
+    let Some((program, args)) = craft_anything_engine::outputs::launch_now(&app, godot.as_deref()) else { return Ok(OwnRun::NoProgram) };
     let program = craft_anything_engine::outputs::absolute_program(&program);
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| ToolError::io(dir.display(), e))?;
@@ -318,7 +318,9 @@ pub(super) fn run_with(cx: &CheckCx, option: &str, file: &Path) -> Result<OwnRun
     let stop = cx.stop();
     let timeout = stop.time_left().map_or(RUN_LIMIT, |left| RUN_LIMIT.min(left));
     stop.check()?;
-    let out = Process::new(&program).args(&with).cwd(&app).timeout(timeout).stdout_cap(256 * 1024).cancel_when(move || stop.paused()).run();
+    // Behind the person's work: a build made before the contract asked for that opens on top.
+    let out =
+        Process::new(&program).args(&with).cwd(&app).timeout(timeout).stdout_cap(256 * 1024).cancel_when(move || stop.paused()).behind_other_windows().run();
     let Ok(bytes) = std::fs::read(file) else {
         let why = match &out {
             Ok(o) if !o.success => {

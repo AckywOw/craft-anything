@@ -18,7 +18,9 @@ struct Sb {
     inode_table: u64,
     dir_table: u64,
     frag_table: u64,
+    export_table: u64,
     id_table: u64,
+    xattr_table: u64,
     root_ref: u64,
     frag_count: u32,
 }
@@ -41,7 +43,9 @@ fn superblock(data: &[u8]) -> Option<Sb> {
         inode_table: r.u64_le(64)?,
         dir_table: r.u64_le(72)?,
         frag_table: r.u64_le(80)?,
+        export_table: r.u64_le(88)?,
         id_table: r.u64_le(48)?,
+        xattr_table: r.u64_le(56)?,
     })
 }
 
@@ -142,10 +146,11 @@ pub fn read(data: &[u8], limits: &Limits) -> FsImage {
         img.warn("squashfs uses lzo compression, which is not supported");
         img.complete = false;
     }
-    // Directory table ends at the first following table.
-    let dir_end = [sb.frag_table, sb.id_table].into_iter().filter(|&t| t > sb.dir_table && t != u64::MAX).min().unwrap_or(sb.dir_table);
-    let inodes = Meta::read(data, sb.inode_table, sb.dir_table, sb.compression, &mut img);
-    let dirs = Meta::read(data, sb.dir_table, dir_end, sb.compression, &mut img);
+    // Each metadata table ends at the nearest following table header (or `used` when last).
+    let tables = [sb.inode_table, sb.dir_table, sb.frag_table, sb.export_table, sb.id_table, sb.xattr_table];
+    let table_end = |start: u64| tables.into_iter().filter(|&t| t > start && t != u64::MAX).min().unwrap_or(used).min(used);
+    let inodes = Meta::read(data, sb.inode_table, table_end(sb.inode_table), sb.compression, &mut img);
+    let dirs = Meta::read(data, sb.dir_table, table_end(sb.dir_table), sb.compression, &mut img);
     let mut seen = BTreeSet::new();
     walk(data, &sb, &inodes, &dirs, sb.root_ref, "", limits, &mut img, 0, &mut seen);
     img
@@ -242,13 +247,23 @@ fn parse_dir(
                     walk(data, sb, inodes, dirs, child_ref, &path, limits, img, depth + 1, seen);
                 }
                 2 | 9 => {
+                    let declared = inodes.at(child_ref).and_then(|p| inode_file_size(&inodes.data, p));
                     let bytes = inodes.at(child_ref).and_then(|p| file_bytes(data, sb, &inodes.data, p, limits, img));
-                    let size = bytes.as_ref().map(|b| b.len() as u64).unwrap_or(0);
+                    let size = declared.unwrap_or_else(|| bytes.as_ref().map(|b| b.len() as u64).unwrap_or(0));
                     img.entries.push(FsEntry::file(path, size, bytes));
                 }
                 3 | 10 => {
-                    let target = inodes.at(child_ref).and_then(|p| symlink_target(&inodes.data, p)).unwrap_or_default();
-                    img.entries.push(FsEntry::symlink(path, target));
+                    let (target, size) = match inodes.at(child_ref) {
+                        Some(p) => {
+                            let declared_len = Reader::new(&inodes.data).u32_le(p + 20).map(u64::from).unwrap_or(0);
+                            let target = symlink_target(&inodes.data, p).unwrap_or_default();
+                            let size = if target.is_empty() && declared_len > 0 { declared_len } else { target.len() as u64 };
+                            (target, size)
+                        }
+                        None => (String::new(), 0),
+                    };
+                    let symlink_target = if target.is_empty() { None } else { Some(target) };
+                    img.entries.push(FsEntry { path, kind: FsKind::Symlink, size, symlink_target, data: None });
                 }
                 _ => img.entries.push(FsEntry { path, kind: FsKind::Other, size: 0, symlink_target: None, data: None }),
             }
@@ -260,6 +275,15 @@ fn symlink_target(idata: &[u8], pos: usize) -> Option<String> {
     let r = Reader::new(idata);
     let len = r.u32_le(pos + 20)? as usize;
     idata.get(pos + 24..pos + 24 + len.min(4096)).map(|b| String::from_utf8_lossy(b).into_owned())
+}
+
+fn inode_file_size(idata: &[u8], pos: usize) -> Option<u64> {
+    let r = Reader::new(idata);
+    match r.u16_le(pos)? {
+        2 => r.u32_le(pos + 28).map(u64::from),
+        9 => r.u64_le(pos + 24),
+        _ => None,
+    }
 }
 
 /// Read a regular file's bytes: its data blocks (from the archive body) plus any tail fragment.
@@ -436,7 +460,18 @@ mod tests {
 
     #[test]
     fn reads_extended_regular_file_inodes() {
-        let sb = Sb { block_size: 4096, compression: 1, inode_table: 0, dir_table: 0, frag_table: 0, id_table: 0, root_ref: 0, frag_count: 0 };
+        let sb = Sb {
+            block_size: 4096,
+            compression: 1,
+            inode_table: 0,
+            dir_table: 0,
+            frag_table: 0,
+            export_table: u64::MAX,
+            id_table: 0,
+            xattr_table: u64::MAX,
+            root_ref: 0,
+            frag_count: 0,
+        };
         let body = b"extended file payload";
         let mut data = vec![0u8; 96];
         data.extend_from_slice(body);

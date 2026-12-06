@@ -20,6 +20,7 @@ use craft_anything_evidence::{Environment, EvidenceBuilder, ToolError};
 
 pub mod investigation_tools;
 // Readable Markdown/HTML investigation reports from findings + evidence.
+pub mod evidence_groups;
 pub mod native_annotate;
 pub mod native_common;
 pub mod native_formats;
@@ -47,6 +48,8 @@ pub mod sbpf_tools;
 // Firmware images (built-in signature scan, entropy, carving).
 pub mod firmware_tools;
 pub mod game_archive_tools;
+// Unreal sounds out of cooked packages.
+pub mod game_unreal_sound;
 // Unity IL2CPP global-metadata.dat: images, types, methods and string literals.
 pub mod il2cpp_tools;
 // What an installed app of unknown make is built on, from its folder alone.
@@ -66,6 +69,8 @@ pub mod web_common;
 pub mod browser_tools;
 // Websites as targets: a browser this session starts, page capture for rebuilding.
 pub mod website_tools;
+// Saved sign-ins for websites, made by the person in a visible window.
+pub mod site_sign_in;
 // A stand-in backend answering a rebuilt front end from a network recording.
 pub mod standin_tools;
 pub mod window_tools;
@@ -118,11 +123,13 @@ pub mod rizin_session_tools;
 pub fn all() -> Vec<crate::ToolSpec> {
     let mut v = Vec::new();
     v.extend(session_tools::specs());
+    v.extend(evidence_groups::specs());
     v.extend(artifact_tools::specs());
     v.extend(js_tools::specs());
     v.extend(web_tools::specs());
     v.extend(browser_tools::specs());
     v.extend(website_tools::specs());
+    v.extend(site_sign_in::specs());
     v.extend(standin_tools::specs());
     v.extend(interaction_tools::specs());
     v.extend(project_tools::specs());
@@ -154,6 +161,7 @@ pub fn all() -> Vec<crate::ToolSpec> {
     v.extend(python_tools::specs());
     v.extend(text_tools::specs());
     v.extend(game_archive_tools::specs());
+    v.extend(game_unreal_sound::specs());
     v.extend(il2cpp_tools::specs());
     v.extend(install_tools::specs());
     v.extend(managed_tools::specs());

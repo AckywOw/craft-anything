@@ -8,6 +8,7 @@ use super::web_common::{Image, encode_png};
 use crate::tool::{CancelToken, Ctx, Effects, Requires, ToolOutput, ToolSpec, Toolset, parse_params, schema_of};
 use craft_anything_evidence::{Confidence, Coverage, CoverageStatus, ErrorCode, Limitation, Location, Subject, ToolError};
 use craft_anything_formats::godot_pck;
+use craft_anything_formats::unity_audio;
 use craft_anything_formats::unity_bundle;
 use craft_anything_formats::unity_serialized;
 use craft_anything_formats::unity_texture;
@@ -87,8 +88,8 @@ pub fn specs() -> Vec<ToolSpec> {
         spec(
             "game_unity_asset_export",
             "Take an asset out of a Unity game",
-            "Save one object of a Unity serialized file (absolute path of a .assets or level file, or of a bundle: then `file` picks the serialized file inside, the first by default) as a file anyone can open: a texture (Texture2D, by its path_id from game_unity_list) becomes a PNG at `output` (an absolute path that doesn't exist yet). Pixels are read inside the object or from the .resS file it streams from. Formats: Alpha8, R8, RGB24, RGBA32, ARGB32, BGRA32, RGB565, RGBA4444, ARGB4444, RHalf, RGHalf, RGBAHalf, RFloat, RGFloat, RGBAFloat, DXT1, DXT5, BC4, BC5, BC6H and BC7. Floating-point colours are shown in 8-bit sRGB and clip at white. Other formats (crunched, ASTC, ETC…) are refused with their name. Unity 2017.3 and later.",
-            "Save a picture from a Unity game as a PNG.",
+            "Save one object of a Unity serialized file (absolute path of a .assets or level file, or of a bundle: then `file` picks the serialized file inside, the first by default) as a file anyone can open, at `output` (an absolute path that doesn't exist yet), by its path_id from game_unity_list. A texture (Texture2D) becomes a PNG. A sound (AudioClip, Unity 5 and later) is read from the .resource file it's stored in: one in 16-bit PCM (Unity's uncompressed sound), mono or stereo, becomes a WAV, others (Vorbis, ADPCM…) are saved as the FMOD sound bank (FSB5) they're stored in; `output`'s extension is set to .wav or .fsb to match, and `saved_as` says which. Pixels are read inside the object or from the .resS file it streams from. Formats: Alpha8, R8, RGB24, RGBA32, ARGB32, BGRA32, RGB565, RGBA4444, ARGB4444, RHalf, RGHalf, RGBAHalf, RFloat, RGFloat, RGBAFloat, DXT1, DXT5, BC4, BC5, BC6H, BC7, DXT1Crunched and DXT5Crunched. Floating-point colours are shown in 8-bit sRGB and clip at white. Other formats (ASTC, ETC…) are refused with their name. Textures from Unity 2017.3 on.",
+            "Save a picture or a sound from a Unity game.",
             Toolset::Formats,
             Effects::EVIDENCE.union(Effects::WRITES_FILESYSTEM),
             Requires::Nothing,
@@ -186,7 +187,7 @@ fn read_at(file: &mut File, path: &Path, at: u64, len: u64) -> Result<Vec<u8>, T
 }
 
 /// An opened pak: its footer and the files its index lists.
-struct Pak {
+pub(super) struct Pak {
     file: File,
     path: PathBuf,
     len: u64,
@@ -895,19 +896,23 @@ fn game_unity_asset_export(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutpu
         ToolError::new(ErrorCode::NotFound, format!("There's no object with path id {}.", p.path_id))
             .with_remediation("game_unity_list (or game_unity_bundle_list for a bundle) shows the objects and their path ids.")
     })?;
-    if object.class_id != 28 {
+    if object.class_id != 28 && object.class_id != 83 {
         return Err(ToolError::unsupported(format!(
-            "{} objects can't be taken out yet; textures (Texture2D) can.",
+            "{} objects can't be taken out yet; textures (Texture2D) and sounds (AudioClip) can.",
             unity_serialized::class_name(object.class_id)
         )));
     }
-    ctx.report(None, format!("Reading texture {}", p.path_id));
+    let what = if object.class_id == 83 { "sound" } else { "texture" };
+    ctx.report(None, format!("Reading {what} {}", p.path_id));
     let version = known_version(&m.unity_version, Path::new(&p.path));
     if stripped(&version) {
-        return Err(ToolError::unsupported("This file doesn't say which Unity version wrote it, so its textures' layout isn't known.")
+        return Err(ToolError::unsupported(format!("This file doesn't say which Unity version wrote it, so its {what}s' layout isn't known."))
             .with_remediation("Pass a bundle that's inside the game's <Game>_Data folder, beside its globalgamemanagers file."));
     }
     let bytes = src.read(object.offset, u64::from(object.size))?;
+    if object.class_id == 83 {
+        return unity_sound_export(ctx, &p, &out, &mut src, &bytes, &version, h.big_endian);
+    }
     let t = unity_texture::parse(&bytes, &version, h.big_endian).map_err(|e| format_err(e, "a Unity texture"))?;
     let format = unity_texture::format_name(t.format);
     if u64::from(t.width) * u64::from(t.height) > MAX_PIXELS {
@@ -946,6 +951,110 @@ fn game_unity_asset_export(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutpu
     Ok(ToolOutput::evidence(b.build()?))
 }
 
+/// The largest sound taken out (256 MiB).
+const MAX_SOUND_BYTES: u64 = 256 * 1024 * 1024;
+
+/// `out` ending in `.extension`: a `.wav`, `.fsb` or `.ogg` it has is swapped, any other dot in its name kept.
+pub(super) fn with_sound_extension(out: &Path, extension: &str) -> PathBuf {
+    match out.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("wav" | "fsb" | "ogg") => out.with_extension(extension),
+        _ => {
+            let mut name = out.as_os_str().to_owned();
+            name.push(".");
+            name.push(extension);
+            PathBuf::from(name)
+        }
+    }
+}
+
+/// Save an AudioClip: a WAV when its FSB5 bank holds one plain PCM sound, else the stored bytes.
+fn unity_sound_export(
+    ctx: &mut Ctx<'_>,
+    p: &ExportParams,
+    out: &Path,
+    src: &mut Serialized,
+    bytes: &[u8],
+    version: &str,
+    big_endian: bool,
+) -> Result<ToolOutput, ToolError> {
+    let clip = unity_audio::parse(bytes, version, big_endian).map_err(|e| format_err(e, "a Unity sound"))?;
+    let compression = unity_audio::compression_name(clip.compression);
+    if clip.stream.size > MAX_SOUND_BYTES {
+        return Err(ToolError::new(ErrorCode::OverLimit, format!("{} is {} bytes; the limit is 256 MiB", clip.name, clip.stream.size)));
+    }
+    let stored = src.stream(&clip.stream.path, clip.stream.offset, clip.stream.size)?;
+    let mut lims = Vec::new();
+    let (saved, codec, wav) = if stored.starts_with(unity_audio::FSB5) {
+        match unity_audio::bank(&stored) {
+            Ok(bank) => {
+                let codec = unity_audio::codec_name(bank.codec);
+                let wav = match bank.samples.as_slice() {
+                    [one] => unity_audio::wav(&bank, one, &stored),
+                    _ => None,
+                };
+                if wav.is_none() {
+                    lims.push(Limitation::new(
+                        "stored_as_is",
+                        format!(
+                            "{} is stored as {codec} in an FMOD sound bank (FSB5) of {} sample(s); it's saved as that bank, which tools that read FSB files can convert.",
+                            clip.name,
+                            bank.samples.len()
+                        ),
+                    ));
+                }
+                (if wav.is_some() { "wav" } else { "fsb5" }, Some(codec), wav)
+            }
+            Err(e) => {
+                lims.push(Limitation::new("stored_as_is", format!("{}'s FMOD sound bank isn't one that's read here ({e}); it's saved as it is.", clip.name)));
+                ("fsb5", None, None)
+            }
+        }
+    } else {
+        lims.push(Limitation::new("stored_as_is", format!("{}'s stored sound isn't an FMOD sound bank; its bytes are saved as they are.", clip.name)));
+        ("stored", None, None)
+    };
+    // What's saved isn't known before the sound is read, so the file gets the extension it needs.
+    let out = match saved {
+        "wav" => with_sound_extension(out, "wav"),
+        "fsb5" => with_sound_extension(out, "fsb"),
+        _ => out.to_path_buf(),
+    };
+    if out.exists() {
+        return Err(ToolError::invalid(format!("{} already exists", out.display())).with_remediation("Pick a new file name; nothing is overwritten."));
+    }
+    let file = wav.unwrap_or(stored);
+    crate::project::write_atomic(&out, &file)?;
+    let result = json!({
+        "path_id": p.path_id,
+        "name": clip.name,
+        "class": "AudioClip",
+        "channels": clip.channels,
+        "frequency": clip.frequency,
+        "seconds": clip.length,
+        "compression": compression,
+        "codec": codec,
+        "saved_as": saved,
+        "streamed_from": clip.stream.path,
+        "output": out.display().to_string(),
+        "size": file.len(),
+        "sha256": craft_anything_evidence::sha256_hex(&file),
+    });
+    let shown = match saved {
+        "wav" => "a WAV file".to_string(),
+        "fsb5" => "its FMOD sound bank".to_string(),
+        _ => "its stored bytes".to_string(),
+    };
+    let name = Path::new(&p.path).file_name().map(|n| n.to_string_lossy().into_owned());
+    let b = builder(ctx, "game_unity_asset_export", Subject { kind: "archive".into(), sha256: None, name }, params_json(p))
+        .result(result)
+        .summary(format!("Saved sound \"{}\" ({:.2} s, {compression}) as {shown} at {}.", clip.name, clip.length, out.display()))
+        .confidence(Confidence::Observed)
+        .coverage(Coverage::complete(1))
+        .limitations(lims)
+        .location(Location::new("path", out.display().to_string()));
+    Ok(ToolOutput::evidence(b.build()?))
+}
+
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UnrealTextureParams {
@@ -962,7 +1071,7 @@ pub struct UnrealTextureParams {
 }
 
 /// Where a package's files come from.
-enum PackageSource {
+pub(super) enum PackageSource {
     /// Inside a pak: the entries named `<stem>.<extension>` (`stem` lower case, as shown).
     Pak { pak: Box<Pak>, stem: String },
     /// Loose files: `<stem>.<extension>` on disk.
@@ -971,7 +1080,7 @@ enum PackageSource {
 
 impl PackageSource {
     /// One of the package's files, or None when it has none with that extension.
-    fn part(&mut self, extension: &str, cancel: &CancelToken) -> Result<Option<Vec<u8>>, ToolError> {
+    pub(super) fn part(&mut self, extension: &str, cancel: &CancelToken) -> Result<Option<Vec<u8>>, ToolError> {
         match self {
             PackageSource::Pak { pak, stem } => {
                 let want = format!("{stem}.{extension}");
@@ -991,19 +1100,35 @@ impl PackageSource {
     }
 }
 
-fn game_unreal_texture_export(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
-    let p: UnrealTextureParams = parse_params(params)?;
-    if !p.permission {
-        return Err(ToolError::new(
-            ErrorCode::ConsentRequired,
-            "Unpacking a game's files needs your confirmation that you may: you made the game, or its rights holder allows it.",
-        )
-        .with_remediation("If that's so, ask again with permission set to true."));
+/// Unpacking a game's files needs the person's word that they may.
+pub(super) fn unpack_permission(permission: bool) -> Result<(), ToolError> {
+    if permission {
+        return Ok(());
     }
-    let out = new_output(&p.output)?;
-    let raw = PathBuf::from(&p.path);
+    Err(ToolError::new(
+        ErrorCode::ConsentRequired,
+        "Unpacking a game's files needs your confirmation that you may: you made the game, or its rights holder allows it.",
+    )
+    .with_remediation("If that's so, ask again with permission set to true."))
+}
+
+/// A cooked package's first export of one class, with where its other files are.
+pub(super) struct UnrealExport {
+    pub(super) source: PackageSource,
+    /// The package as the person named it.
+    pub(super) shown_name: String,
+    pub(super) names: Vec<String>,
+    pub(super) export: unreal_texture::Export,
+    /// The export's data, from the .uexp.
+    pub(super) data: Vec<u8>,
+}
+
+/// Open `path` (a .pak with the package's .uasset `file` inside, or a loose .uasset) and read its
+/// first export of `class`, a `what` (texture, sound) to the person.
+pub(super) fn unreal_export(ctx: &mut Ctx<'_>, path: &str, file: Option<&str>, class: &str, what: &str) -> Result<UnrealExport, ToolError> {
+    let raw = PathBuf::from(path);
     if !raw.is_absolute() {
-        return Err(ToolError::invalid(format!("{:?} is not an absolute path", p.path)).with_remediation("Pass the full path of the .pak or .uasset file."));
+        return Err(ToolError::invalid(format!("{path:?} is not an absolute path")).with_remediation("Pass the full path of the .pak or .uasset file."));
     }
     let cancel = ctx.cancel.clone();
     let loose = raw.extension().is_some_and(|x| x.eq_ignore_ascii_case("uasset"));
@@ -1011,12 +1136,12 @@ fn game_unreal_texture_export(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOu
         let name = raw.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         (PackageSource::Loose { stem: raw.with_extension("") }, name)
     } else {
-        let pak = open_pak(ctx, &p.path)?;
+        let pak = open_pak(ctx, path)?;
         if pak.footer.encrypted_index {
             return Err(ToolError::unsupported(format!("{}'s index is encrypted, so its files can't be found without the game's AES key.", pak.name)));
         }
-        let file = p.file.as_deref().map(str::trim).filter(|f| !f.is_empty()).ok_or_else(|| {
-            ToolError::invalid("file is needed for a pak: the texture's .uasset path inside it")
+        let file = file.map(str::trim).filter(|f| !f.is_empty()).ok_or_else(|| {
+            ToolError::invalid(format!("file is needed for a pak: the {what}'s .uasset path inside it"))
                 .with_remediation("game_pak_list shows the paths; filter it by .uasset.")
         })?;
         let lower = file.trim_start_matches("../").to_lowercase();
@@ -1026,21 +1151,31 @@ fn game_unreal_texture_export(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOu
     ctx.report(None, format!("Reading {shown_name}"));
     let missing = |ext: &str| {
         ToolError::new(ErrorCode::NotFound, format!("There's no .{ext} for {shown_name}."))
-            .with_remediation("A cooked texture is a .uasset with a .uexp beside it; game_pak_list shows what the pak holds.")
+            .with_remediation(format!("A cooked {what} is a .uasset with a .uexp beside it; game_pak_list shows what the pak holds."))
     };
     let uasset = source.part("uasset", &cancel)?.ok_or_else(|| missing("uasset"))?;
     let uexp = source.part("uexp", &cancel)?.ok_or_else(|| missing("uexp"))?;
     let package = unreal_texture::package(&uasset).map_err(|e| format_err(e, "an Unreal package"))?;
-    let export = package.exports.iter().find(|e| e.class == "Texture2D").ok_or_else(|| {
+    let export = package.exports.iter().find(|e| e.class == class).cloned().ok_or_else(|| {
         let classes: Vec<&str> = package.exports.iter().map(|e| e.class.as_str()).collect();
-        ToolError::unsupported(format!("{shown_name} isn't a texture (it holds {}).", classes.join(", ")))
+        ToolError::unsupported(format!("{shown_name} isn't a {what} (it holds {}).", classes.join(", ")))
     })?;
-    let start = export.serial_offset.checked_sub(package.header_size).ok_or_else(|| damaged("a texture's data lies before its .uexp"))?;
+    let start = export.serial_offset.checked_sub(package.header_size).ok_or_else(|| damaged(format!("a {what}'s data lies before its .uexp")))?;
     let data = usize::try_from(start)
         .ok()
         .and_then(|s| uexp.get(s..s.checked_add(usize::try_from(export.serial_size).ok()?)?))
-        .ok_or_else(|| damaged("a texture's data lies outside its .uexp"))?;
-    let texture = unreal_texture::texture(data, &package.names).map_err(|e| format_err(e, "an Unreal texture"))?;
+        .ok_or_else(|| damaged(format!("a {what}'s data lies outside its .uexp")))?
+        .to_vec();
+    Ok(UnrealExport { source, shown_name, names: package.names, export, data })
+}
+
+fn game_unreal_texture_export(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
+    let p: UnrealTextureParams = parse_params(params)?;
+    unpack_permission(p.permission)?;
+    let out = new_output(&p.output)?;
+    let UnrealExport { mut source, shown_name, names, export, data } = unreal_export(ctx, &p.path, p.file.as_deref(), "Texture2D", "texture")?;
+    let cancel = ctx.cancel.clone();
+    let texture = unreal_texture::texture(&data, &names).map_err(|e| format_err(e, "an Unreal texture"))?;
     let layout = unreal_texture::layout(&texture.pixel_format)
         .ok_or_else(|| ToolError::unsupported(format!("{} is a {} texture, which isn't decoded here.", export.name, texture.pixel_format)))?;
     // The largest mip whose pixels the game ships (bigger ones can be stripped or kept elsewhere).
@@ -1242,13 +1377,13 @@ fn game_archives_list(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, To
     Ok(ToolOutput::evidence(b.build()?))
 }
 
-fn damaged(what: impl Into<String>) -> ToolError {
+pub(super) fn damaged(what: impl Into<String>) -> ToolError {
     ToolError::new(ErrorCode::NotSupported, format!("The pak looks damaged: {}", what.into()))
         .with_remediation("Check the game's files (Steam: Verify integrity).")
 }
 
 /// A new output file's path: absolute, not there yet, in a folder that is.
-fn new_output(raw: &str) -> Result<PathBuf, ToolError> {
+pub(super) fn new_output(raw: &str) -> Result<PathBuf, ToolError> {
     let out = PathBuf::from(raw);
     if !out.is_absolute() {
         return Err(ToolError::invalid("output must be an absolute path"));
@@ -1982,18 +2117,23 @@ mod tests {
 
     #[test]
     fn saves_unity_textures_as_png() {
-        use craft_anything_testkit::games::{unity_bundle_with, unity_serialized_file, unity_texture2d};
+        use craft_anything_testkit::games::{unity_bundle_with, unity_crunched_512, unity_serialized_file, unity_texture2d};
         let e = Engine::new(crate::testing::session());
         let dir = tempfile::tempdir().unwrap();
         // 2×1 RGBA32 inline (stored bottom row first), and a 4×4 DXT1 block streamed from the .resS.
         let inline = unity_texture2d("2022.3.62f1", "Pair", 2, 1, 4, Some(&[255, 0, 0, 255, 0, 0, 255, 255]), None);
         let block = [0x00, 0xf8, 0x1f, 0x00, 0, 0, 0, 0]; // all red
         let streamed = unity_texture2d("2022.3.62f1", "Block", 4, 4, 10, None, Some(("sharedassets0.assets.resS", 16, 8)));
-        let crunched = unity_texture2d("2022.3.62f1", "Fancy", 4, 4, 28, Some(&[0; 16]), None);
-        let assets = unity_serialized_file("2022.3.62f1", &[(28, inline), (28, streamed), (1, vec![0; 16]), (28, crunched)]);
+        let crunched = unity_texture2d("2022.3.62f1", "Fancy", 512, 512, 28, Some(unity_crunched_512(false)), None);
+        let dxt5 = unity_crunched_512(true);
+        let crunched_streamed = unity_texture2d("2022.3.62f1", "Faded", 512, 512, 29, None, Some(("sharedassets0.assets.resS", 24, dxt5.len() as u32)));
+        let broken = unity_texture2d("2022.3.62f1", "Broken", 512, 512, 28, Some(&unity_crunched_512(false)[..100]), None);
+        let assets =
+            unity_serialized_file("2022.3.62f1", &[(28, inline), (28, streamed), (1, vec![0; 16]), (28, crunched), (28, crunched_streamed), (28, broken)]);
         std::fs::write(dir.path().join("sharedassets0.assets"), &assets).unwrap();
         let mut ress = vec![0u8; 16];
         ress.extend_from_slice(&block);
+        ress.extend_from_slice(dxt5);
         std::fs::write(dir.path().join("sharedassets0.assets.resS"), &ress).unwrap();
         let call = |path: &std::path::Path, id: i64, out: &str| {
             e.call("game_unity_asset_export", json!({"path": path, "path_id": id, "output": dir.path().join(out)}), CallOptions::new(Caller::Mcp))
@@ -2007,7 +2147,13 @@ mod tests {
         assert_eq!(v["result"]["streamed_from"].as_str(), Some("sharedassets0.assets.resS"));
         assert!(decode("block.png").rgba.as_chunks::<4>().0.iter().all(|p| *p == [255, 0, 0, 255]));
         assert!(call(&file, 3, "x.png").unwrap_err().message.contains("GameObject objects can't be taken out yet"));
-        assert!(call(&file, 4, "x.png").unwrap_err().message.contains("DXT1Crunched"));
+        for (id, out, format) in [(4, "fancy.png", "DXT1Crunched"), (5, "faded.png", "DXT5Crunched")] {
+            let v = call(&file, id, out).unwrap().to_json();
+            assert_eq!((v["result"]["format"].as_str(), v["result"]["width"].as_u64()), (Some(format), Some(512)), "{v}");
+            let png = decode(out);
+            assert!(png.rgba.as_chunks::<4>().0.iter().any(|p| p[..3] != png.rgba[..3]), "{out} is a picture, not a fill");
+        }
+        assert!(call(&file, 6, "x.png").unwrap_err().message.contains("crunched pixels"));
         assert!(call(&file, 9, "x.png").unwrap_err().message.contains("no object with path id 9"));
         assert!(call(&file, 1, "pair.png").unwrap_err().message.contains("already exists"));
         assert!(!dir.path().join("x.png").exists(), "nothing written on a refusal");
@@ -2020,6 +2166,80 @@ mod tests {
         let v = call(&b, 2, "from-bundle.png").unwrap().to_json();
         assert_eq!(v["result"]["width"].as_u64(), Some(4), "{v}");
         assert!(decode("from-bundle.png").rgba.as_chunks::<4>().0.iter().all(|p| *p == [255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn saves_unity_sounds_as_wav_or_as_their_bank() {
+        use craft_anything_testkit::games::{fsb5_bank, unity_audioclip, unity_bundle_files, unity_serialized_file};
+        let e = Engine::new(crate::testing::session());
+        let dir = tempfile::tempdir().unwrap();
+        // A PCM16 mono bank and a Vorbis one, one after the other in the .resource file.
+        let pcm: Vec<u8> = (1..=8).collect();
+        let wav_bank = fsb5_bank(2, &[(8, 1, 4, &pcm)]);
+        let vorbis_bank = fsb5_bank(15, &[(9, 2, 960, &[5; 40])]);
+        let mut resource = wav_bank.clone();
+        resource.extend_from_slice(&vorbis_bank);
+        let at = wav_bank.len() as u64;
+        let mut broken = fsb5_bank(2, &[(8, 1, 4, &pcm)]);
+        broken[4] = 9; // a version that isn't read
+        let broken_at = resource.len() as u64;
+        resource.extend_from_slice(&broken);
+        let resource_name = "sharedassets0.resource";
+        let objects = [
+            (83, unity_audioclip("2019.4.19f1", "Click", 1, 44100, 0.0001, 0, (resource_name, 0, at))),
+            (83, unity_audioclip("2019.4.19f1", "Theme", 2, 48000, 0.02, 1, (resource_name, at, vorbis_bank.len() as u64))),
+            (83, unity_audioclip("2019.4.19f1", "Raw", 1, 8000, 0.1, 0, (resource_name, 2, 6))),
+            (83, unity_audioclip("2019.4.19f1", "Huge", 1, 8000, 0.1, 0, (resource_name, 0, 1 << 40))),
+            (83, unity_audioclip("2019.4.19f1", "Odd", 1, 44100, 0.0001, 0, (resource_name, broken_at, broken.len() as u64))),
+        ];
+        std::fs::write(dir.path().join("sharedassets0.assets"), unity_serialized_file("2019.4.19f1", &objects)).unwrap();
+        std::fs::write(dir.path().join(resource_name), &resource).unwrap();
+        let file = dir.path().join("sharedassets0.assets");
+        let call = |path: &std::path::Path, id: i64, out: &str| {
+            e.call("game_unity_asset_export", json!({"path": path, "path_id": id, "output": dir.path().join(out)}), CallOptions::new(Caller::Mcp))
+        };
+        let v = call(&file, 1, "click.wav").unwrap().to_json();
+        let r = &v["result"];
+        assert_eq!(
+            (r["class"].as_str(), r["compression"].as_str(), r["codec"].as_str(), r["saved_as"].as_str()),
+            (Some("AudioClip"), Some("PCM"), Some("PCM16"), Some("wav")),
+            "{v}"
+        );
+        assert!(v["limitations"].as_array().unwrap().is_empty(), "{v}");
+        let wav = std::fs::read(dir.path().join("click.wav")).unwrap();
+        assert_eq!((&wav[..4], &wav[44..]), (b"RIFF".as_slice(), pcm.as_slice()));
+        assert_eq!(r["sha256"].as_str(), Some(craft_anything_evidence::sha256_hex(&wav).as_str()));
+        // Vorbis is saved as the bank it's stored in, and says so.
+        let v = call(&file, 2, "theme.fsb").unwrap().to_json();
+        assert_eq!((v["result"]["codec"].as_str(), v["result"]["saved_as"].as_str()), (Some("Vorbis"), Some("fsb5")));
+        assert_eq!(v["limitations"][0]["code"].as_str(), Some("stored_as_is"));
+        assert_eq!(std::fs::read(dir.path().join("theme.fsb")).unwrap(), vorbis_bank);
+        // Asked for a WAV, a bank gets the extension it needs; a bank that isn't read is still saved.
+        let v = call(&file, 2, "theme-again.wav").unwrap().to_json();
+        assert_eq!(v["result"]["output"].as_str(), Some(dir.path().join("theme-again.fsb").to_str().unwrap()));
+        assert!(!dir.path().join("theme-again.wav").exists());
+        assert!(call(&file, 2, "theme.wav").unwrap_err().message.contains("already exists"), "theme.fsb is there");
+        let v = call(&file, 5, "odd.sharedassets0-5").unwrap().to_json();
+        assert_eq!((v["result"]["saved_as"].as_str(), v["result"]["codec"].as_str()), (Some("fsb5"), None));
+        assert!(v["limitations"][0]["message"].as_str().unwrap().contains("FSB5 version 9"), "{v}");
+        assert_eq!(std::fs::read(dir.path().join("odd.sharedassets0-5.fsb")).unwrap(), broken, "a dot in the name is kept");
+        // Stored bytes that aren't a bank are saved as they are; a size past the limit isn't read.
+        let v = call(&file, 3, "raw.bin").unwrap().to_json();
+        assert_eq!((v["result"]["saved_as"].as_str(), v["result"]["codec"].as_str()), (Some("stored"), None));
+        assert_eq!(std::fs::read(dir.path().join("raw.bin")).unwrap(), &resource[2..8]);
+        let err = call(&file, 4, "huge.wav").unwrap_err();
+        assert_eq!(err.code, craft_anything_evidence::ErrorCode::OverLimit, "{err:?}");
+        assert!(!dir.path().join("huge.wav").exists());
+
+        // Inside a bundle, the sound is in the bundle's .resource.
+        let clip = unity_audioclip("2022.3.43f1", "Click", 1, 44100, 0.0001, 0, ("archive:/CAB-0123456789abcdef/CAB-0123456789abcdef.resource", 0, at));
+        let assets = unity_serialized_file("2022.3.43f1", &[(83, clip)]);
+        let bundle = unity_bundle_files(&[("CAB-0123456789abcdef", &assets, true), ("CAB-0123456789abcdef.resource", &resource, false)]);
+        let b = dir.path().join("sounds.bundle");
+        std::fs::write(&b, bundle).unwrap();
+        let v = call(&b, 1, "from-bundle.wav").unwrap().to_json();
+        assert_eq!(v["result"]["saved_as"].as_str(), Some("wav"), "{v}");
+        assert_eq!(std::fs::read(dir.path().join("from-bundle.wav")).unwrap(), wav);
     }
 
     #[test]
