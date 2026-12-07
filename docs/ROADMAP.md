@@ -2001,6 +2001,12 @@ Owner: maintainers · Status: in progress
       gives it another. Claude Code and Codex builds over SSH now check the host has
       `craft-anything-cli` before starting, as OpenCode's did — PR #1211; claimed: rmsff, branch
       test/r2.8-remote-cli-flags
+- [x] An agent's own CLI keeps its run's Clean room. The app sets `CRAFT_ANYTHING_AGENT` to the
+      run's mode (`deep` or `clean-room`), and a CLI an agent runs takes that mode: `--deep`
+      (before or after the tool name, or to `mcp`) and saved Deep mode are ignored in a Clean
+      room run, with a note on stderr; any other value (an older app's `1`) counts as Clean room.
+      An MCP client or agent that starts a new project with `generate_assets` (or an agent's
+      `rebuild --generate-assets`) gets it off, and is told so
 - [ ] A remote builder's `craft-anything-cli` should know `CRAFT_ANYTHING_AGENT` (#1022), which no
       release up to 0.5.0 reads: there, a CLI the builder starts calls tools as the person. Today
       that loosens nothing of the build's (the remote tool server has no project or inbox). Check

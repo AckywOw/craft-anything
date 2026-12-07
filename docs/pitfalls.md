@@ -1313,6 +1313,13 @@ any session lock is held (`AiHub::ensure_session_id`), and test a restart keeps 
 **Shared CLI efforts reached Claude unchanged.** Keep CLI-only levels available for agents, but
 normalize at the provider boundary; test serialized requests for known and unknown model families.
 
+**A coding agent's own CLI could leave its run's Clean room.** The app gave an agent's tool server
+the run's mode, but `CRAFT_ANYTHING_AGENT` only said "an agent", so the agent could run
+`craft-anything-cli --deep` itself (or `mcp --deep`) and read the original. A mode the person
+chose must travel with everything the agent can start: the variable carries the run's mode, the
+CLI decides it in one place (`cli_run_mode`), and an unknown value takes the strict side. Test
+the flag before and after the tool name, `mcp`, and an older app's value.
+
 **A sender could exceed its MCP receiver's target limit.** Bound the handoff to the receiver's
 accepted count and retain the active target; test the boundary, truncation order and remote mode.
 
