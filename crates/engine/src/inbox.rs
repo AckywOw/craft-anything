@@ -327,6 +327,10 @@ impl Inbox {
             Err(error) if error.code == ErrorCode::NotFound && matches!(self.request_withdrawn(id), Ok(true)) => return Ok(None),
             Err(error) => return Err(error),
         };
+        // Withdrawn between the two looks: a withdrawal leaves the file empty.
+        if bytes.is_empty() {
+            return Ok(None);
+        }
         let request: Request = serde_json::from_slice(&bytes).map_err(|_| ToolError::new(ErrorCode::GarbledOutput, "This question could not be read."))?;
         Ok(Some(request.kind))
     }
