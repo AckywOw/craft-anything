@@ -34,8 +34,8 @@ here. `cargo xtask ci` runs it on pull requests, against the commit the pull req
 into.
 
 It can't know what people notice, so it looks for changed values in these places only: each
-field of an `impl Default` body, a function whose name starts with `default`, the `#[default]`
-variant of an enum, a field's `#[serde(default)]` or `#[serde(default = "...")]`, and the
+field of an `impl Default` body and any statements before them, a function whose name starts
+with `default`, the `#[default]` variant of an enum, a field's `#[serde(default)]` or `#[serde(default = "...")]`, and the
 constants those use. Comments and layout don't count, and neither does a new or removed setting
 (only a value that changes). To satisfy it, add a note as above. A pull request that doesn't
 touch those two files never needs a note. The check also reads every note here and fails on one

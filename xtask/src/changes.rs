@@ -301,12 +301,12 @@ fn serde_default(attrs: &[syn::Attribute]) -> Option<String> {
 }
 
 /// An `impl Default` body: one entry per field when it ends in a struct literal (so a new field
-/// isn't a changed default), plus one for any statements before it; else the whole body.
+/// isn't a changed default), plus one for the statements before it (none is a value too); else the
+/// whole body.
 fn default_body(key: &str, block: &syn::Block, out: &mut BTreeMap<String, String>) {
     if let [setup @ .., syn::Stmt::Expr(syn::Expr::Struct(lit), None)] = block.stmts.as_slice() {
-        if !setup.is_empty() {
-            out.insert(format!("{key} setup"), setup.iter().map(|s| s.to_token_stream().to_string()).collect::<Vec<_>>().join(" "));
-        }
+        // Recorded even when empty, so adding or removing setup counts as a change.
+        out.insert(format!("{key} setup"), setup.iter().map(|s| s.to_token_stream().to_string()).collect::<Vec<_>>().join(" "));
         for field in &lit.fields {
             let member = field.member.to_token_stream().to_string();
             out.insert(format!("{key}.{member}"), field.expr.to_token_stream().to_string());
@@ -347,6 +347,8 @@ mod tests {
         // ... also when the body first works it out.
         let worked_out = OLD.replace("Self { Build { rounds: 6,", "Self { let rounds = 8; Build { rounds,");
         assert!(changed_defaults(OLD, &worked_out).contains(&"Build::default().rounds".to_string()));
+        let setup = OLD.replace("Self { Build {", "Self { let widths = 2; Build {");
+        assert_eq!(changed_defaults(OLD, &setup), vec!["Build::default() setup".to_string()]);
         // A constant a default reads is a default too, as is one that constant reads.
         let budget = OLD.replace("5.0", "10.0");
         assert_eq!(changed_defaults(OLD, &budget), vec!["const BASE".to_string()]);
