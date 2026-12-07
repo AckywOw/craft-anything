@@ -5,8 +5,8 @@
 //! - `changes --check <base>` fails when the change since `<base>` changes a default in
 //!   [`WATCHED`] and adds or edits no fragment. It compares the defaults of each file at `<base>`
 //!   and in the working tree: the fields of `impl Default` bodies, `fn default*` functions, the
-//!   `#[default]` variant of an enum, `#[serde(default = "...")]` on a field, and the constants
-//!   those use. A value that changes counts; a new or removed one doesn't.
+//!   `#[default]` variant of an enum, `#[serde(default)]` on a field, and the constants those
+//!   use. A value that changes counts; a new or removed one doesn't.
 //! - `changes --clear` deletes the fragments once a release has shipped them.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -125,14 +125,15 @@ fn clear(root: &Path) -> bool {
 
 /// The check as `cargo xtask ci` runs it: on a pull request only, against the commit the pull
 /// request is merged into (the first parent of the merge commit CI checks out, fetched if the
-/// checkout is shallow; else the tip of the target branch).
+/// checkout is shallow; else the tip of the target branch). The parents come from the raw commit
+/// object: a shallow checkout's log shows the commit with none.
 pub fn ci(root: &Path) -> bool {
     if std::env::var("GITHUB_EVENT_NAME").as_deref() != Ok("pull_request") {
         println!("changes: not a pull request, so no base to compare with (run `cargo xtask changes --check origin/main` by hand)");
         return true;
     }
-    let base = git(root, &["show", "-s", "--format=%P", "HEAD"]).and_then(|parents| {
-        let parents: Vec<&str> = parents.split_whitespace().collect();
+    let base = git(root, &["cat-file", "-p", "HEAD"]).and_then(|commit| {
+        let parents: Vec<&str> = commit.lines().take_while(|l| !l.is_empty()).filter_map(|l| l.strip_prefix("parent ")).collect();
         if let [first, _] = parents.as_slice() {
             if git(root, &["cat-file", "-e", &format!("{first}^{{commit}}")]).is_err() {
                 git(root, &["fetch", "--no-tags", "--depth=1", "origin", first])?;
@@ -201,7 +202,7 @@ fn verdict(defaults: &[String], changed: &[&str]) -> Result<(), String> {
         "this change changes a default people will notice, and adds no note in {DIR}/:\n  {}\n\
          Add {DIR}/<your-branch-name>.md saying what changed, why, and how to change it back \
          (see {DIR}/README.md). This check compares the values in `impl Default` bodies, \
-         `fn default*` functions, `#[default]` enum variants, `#[serde(default = ...)]` fields and \
+         `fn default*` functions, `#[default]` enum variants, `#[serde(default)]` fields and \
          the constants they use, in {}.",
         defaults.join("\n  "),
         WATCHED.join(" and ")
@@ -246,11 +247,8 @@ fn defaults(src: &str) -> BTreeMap<String, String> {
             syn::Item::Struct(s) => {
                 for field in &s.fields {
                     let Some(name) = &field.ident else { continue };
-                    for attr in field.attrs.iter().filter(|a| a.path().is_ident("serde")) {
-                        let tokens = attr.meta.to_token_stream().to_string();
-                        if tokens.contains("default =") {
-                            out.insert(format!("{}.{name} serde default", s.ident), tokens);
-                        }
+                    if let Some(default) = serde_default(&field.attrs) {
+                        out.insert(format!("{}.{name} serde default", s.ident), default);
                     }
                 }
             }
@@ -260,17 +258,55 @@ fn defaults(src: &str) -> BTreeMap<String, String> {
             _ => {}
         }
     }
-    // The constants a default uses (by name; one level deep).
-    let used: BTreeSet<String> =
-        out.values().flat_map(|v| v.split(|c: char| !(c.is_alphanumeric() || c == '_')).map(str::to_string).collect::<Vec<_>>()).collect();
-    out.extend(consts.into_iter().filter(|(k, _)| used.contains(k)).map(|(k, v)| (format!("const {k}"), v)));
+    // The constants a default uses, and the ones those use (by name).
+    let words = |v: &str| v.split(|c: char| !(c.is_alphanumeric() || c == '_')).map(str::to_string).collect::<Vec<_>>();
+    let mut todo: Vec<String> = out.values().flat_map(|v| words(v)).collect();
+    let mut seen = BTreeSet::new();
+    while let Some(word) = todo.pop() {
+        if seen.insert(word.clone())
+            && let Some(value) = consts.get(&word)
+        {
+            todo.extend(words(value));
+            out.insert(format!("const {word}"), value.clone());
+        }
+    }
     out
 }
 
+/// What a field's `#[serde(default)]` fills it with when missing: the function a
+/// `default = "..."` names, or the field type's own default for a bare `default`.
+fn serde_default(attrs: &[syn::Attribute]) -> Option<String> {
+    let mut found = None;
+    for attr in attrs.iter().filter(|a| a.path().is_ident("serde")) {
+        let _ = attr.parse_nested_meta(|meta| {
+            if meta.input.peek(syn::Token![=]) {
+                let value: syn::Expr = meta.value()?.parse()?;
+                if meta.path.is_ident("default") {
+                    found = Some(value.to_token_stream().to_string());
+                }
+            } else if meta.input.peek(syn::token::Paren) {
+                meta.parse_nested_meta(|inner| {
+                    if inner.input.peek(syn::Token![=]) {
+                        inner.value()?.parse::<syn::Expr>()?;
+                    }
+                    Ok(())
+                })?;
+            } else if meta.path.is_ident("default") {
+                found = Some("the type's own default".to_string());
+            }
+            Ok(())
+        });
+    }
+    found
+}
+
 /// An `impl Default` body: one entry per field when it ends in a struct literal (so a new field
-/// isn't a changed default), else the whole body.
+/// isn't a changed default), plus one for any statements before it; else the whole body.
 fn default_body(key: &str, block: &syn::Block, out: &mut BTreeMap<String, String>) {
-    if let [syn::Stmt::Expr(syn::Expr::Struct(lit), None)] = block.stmts.as_slice() {
+    if let [setup @ .., syn::Stmt::Expr(syn::Expr::Struct(lit), None)] = block.stmts.as_slice() {
+        if !setup.is_empty() {
+            out.insert(format!("{key} setup"), setup.iter().map(|s| s.to_token_stream().to_string()).collect::<Vec<_>>().join(" "));
+        }
         for field in &lit.fields {
             let member = field.member.to_token_stream().to_string();
             out.insert(format!("{key}.{member}"), field.expr.to_token_stream().to_string());
@@ -288,8 +324,10 @@ mod tests {
     use super::*;
 
     const OLD: &str = r#"
-        pub const BUDGET: f64 = 5.0;
+        const BASE: f64 = 5.0;
+        pub const BUDGET: f64 = BASE;
         fn default_budget() -> f64 { BUDGET }
+        struct Manifest { #[serde(default, skip_serializing_if = "is_zero")] budget: f64 }
         impl Default for Build {
             fn default() -> Self { Build { rounds: 6, widths: vec![1440, 768] } }
         }
@@ -297,13 +335,24 @@ mod tests {
 
     #[test]
     fn a_changed_value_counts_but_a_new_field_or_a_comment_does_not() {
-        let new_field = OLD.replace("widths: vec![1440, 768] }", "widths: vec![1440, 768], parallel: 2 }").replace("6,", "6, // rounds");
+        let new_field = OLD.replace("widths: vec![1440, 768] }", "widths: vec![1440, 768], parallel: 2 }").replace(
+            "6,",
+            "6, // rounds
+",
+        );
+        assert!(defaults(&new_field).contains_key("Build::default().parallel"));
         assert!(changed_defaults(OLD, &new_field).is_empty());
         let rounds = OLD.replace("rounds: 6", "rounds: 8");
         assert_eq!(changed_defaults(OLD, &rounds), vec!["Build::default().rounds".to_string()]);
-        // A constant a default reads is a default too.
+        // ... also when the body first works it out.
+        let worked_out = OLD.replace("Self { Build { rounds: 6,", "Self { let rounds = 8; Build { rounds,");
+        assert!(changed_defaults(OLD, &worked_out).contains(&"Build::default().rounds".to_string()));
+        // A constant a default reads is a default too, as is one that constant reads.
         let budget = OLD.replace("5.0", "10.0");
-        assert_eq!(changed_defaults(OLD, &budget), vec!["const BUDGET".to_string()]);
+        assert_eq!(changed_defaults(OLD, &budget), vec!["const BASE".to_string()]);
+        // A missing field filled by a named function instead of its type's own default.
+        let named = OLD.replace("serde(default,", "serde(default = \"default_budget\",");
+        assert_eq!(changed_defaults(OLD, &named), vec!["Manifest.budget serde default".to_string()]);
     }
 
     #[test]

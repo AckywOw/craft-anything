@@ -35,12 +35,16 @@ into.
 
 It can't know what people notice, so it looks for changed values in these places only: each
 field of an `impl Default` body, a function whose name starts with `default`, the `#[default]`
-variant of an enum, a field's `#[serde(default = "...")]`, and constants those use. Comments
-and layout don't count, and neither does a new or removed setting (only a value that changes).
-To satisfy it, add a note as above. A pull request that doesn't touch those two files never
-fails it.
+variant of an enum, a field's `#[serde(default)]` or `#[serde(default = "...")]`, and the
+constants those use. Comments and layout don't count, and neither does a new or removed setting
+(only a value that changes). To satisfy it, add a note as above. A pull request that doesn't
+touch those two files never needs a note. The check also reads every note here and fails on one
+that lacks a title or one of the three parts.
 
 ## After a release
 
-Once the release notes are published, `cargo xtask changes --clear` deletes every note (not this
-README); commit that in its own pull request so the next release starts empty.
+Once the release notes are published, clear the notes they used, so the next release starts
+empty: make a branch from the published release's commit (not today's `main`), run
+`cargo xtask changes --clear` there (it deletes every note but this README), commit, and open a
+pull request into `main`. Notes added to `main` after the release are not on that branch, so the
+pull request deletes only the notes the release used and keeps the rest.

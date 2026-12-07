@@ -625,7 +625,7 @@ Every round spends the person's money or quota. One that can't do anything shoul
       format in `docs/changes/README.md`, `cargo xtask changes` (`--clear` after a release) and
       `cargo xtask changes --check <base>`, which `cargo xtask ci` runs on pull requests; it
       compares `impl Default` fields, `default*` functions, `#[default]` variants,
-      `#[serde(default = ...)]` and the constants they use
+      `#[serde(default)]` and the constants they use
 - [ ] Both limits ship with a `docs/changes/` note
 - [ ] Watch a real long build step (a Claude Code subagent's `find /` on Windows, as in #2429) and
       check the note appears once, names the command, and stops after Pause
