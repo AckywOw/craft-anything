@@ -1338,6 +1338,13 @@ chose must travel with everything the agent can start: the variable carries the 
 CLI decides it in one place (`cli_run_mode`), and an unknown value takes the strict side. Test
 the flag before and after the tool name, `mcp`, and an older app's value.
 
+**Two worktrees sharing one `CARGO_TARGET_DIR` gave a false compile error.** Both checkouts build
+the same crates under the same names, so the one that built last leaves its copy, and the other
+sees it as fresh: an import that exists in the source was "unresolved". Give each worktree its own
+target folder, or touch the crate's `lib.rs` after switching. A piped test run can also wait
+forever on Windows when the test leaves a helper process holding the pipe: send the output to a
+file and read that.
+
 **A sender could exceed its MCP receiver's target limit.** Bound the handoff to the receiver's
 accepted count and retain the active target; test the boundary, truncation order and remote mode.
 
