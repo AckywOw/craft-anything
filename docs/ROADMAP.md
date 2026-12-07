@@ -618,11 +618,15 @@ Every round spends the person's money or quota. One that can't do anything shoul
       now 2 hours and where to raise it; for an API-key builder it also offers the spending limit
       (**$10**, **Another amount**, **No limit**). Both limits show on the project page. English
       strings only
-- [ ] Notes on changes people will notice: a `docs/changes/` fragment per behaviour change (what
+- [x] Notes on changes people will notice: a `docs/changes/` fragment per behaviour change (what
       changed, why, how to change it back), `cargo xtask changes` to gather them into a "Changes
       you'll notice" section at the top of a release's notes, and a check that fails a PR
-      changing a default in `settings.rs` or the manifest without a fragment. Both limits ship
-      with one
+      changing a default in `settings.rs` or the manifest without a fragment. Shipped: the
+      format in `docs/changes/README.md`, `cargo xtask changes` (`--clear` after a release) and
+      `cargo xtask changes --check <base>`, which `cargo xtask ci` runs on pull requests; it
+      compares `impl Default` fields, `default*` functions, `#[default]` variants,
+      `#[serde(default = ...)]` and the constants they use
+- [ ] Both limits ship with a `docs/changes/` note
 - [ ] Watch a real long build step (a Claude Code subagent's `find /` on Windows, as in #2429) and
       check the note appears once, names the command, and stops after Pause
 
