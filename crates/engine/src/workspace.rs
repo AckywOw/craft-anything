@@ -1138,19 +1138,20 @@ impl Workspace {
     /// actions always allowed): start from what's on disk, apply `f` and save. This is the only
     /// way they change.
     pub fn set_person(&mut self, f: impl FnOnce(&mut Manifest)) -> Result<(), ToolError> {
-        self.try_set_person(|m| {
-            f(m);
-            Ok(())
-        })
+        if let Ok(disk) = Workspace::open(&self.root) {
+            self.manifest.take_person_fields(&disk.manifest);
+        }
+        f(&mut self.manifest);
+        self.write_manifest(&self.manifest)
     }
 
     /// As [`Workspace::set_person`], but `f` sees the person's fields as saved now and may refuse
     /// the change (nothing is written then). A check of what may change belongs here, not on an
-    /// earlier read: the person may have saved since.
+    /// earlier read: the person may have saved since. A project file that can't be read now is an
+    /// error here, so `f` never decides on this copy's older values.
     pub fn try_set_person(&mut self, f: impl FnOnce(&mut Manifest) -> Result<(), ToolError>) -> Result<(), ToolError> {
-        if let Ok(disk) = Workspace::open(&self.root) {
-            self.manifest.take_person_fields(&disk.manifest);
-        }
+        let disk = Workspace::open(&self.root)?;
+        self.manifest.take_person_fields(&disk.manifest);
         f(&mut self.manifest)?;
         self.write_manifest(&self.manifest)
     }
@@ -2444,6 +2445,16 @@ mod tests {
         assert!(refused.is_err());
         assert!(seen.get() < 25.0, "the check saw the old copy's budget: {}", seen.get());
         assert!(Workspace::open(&run.root).unwrap().manifest.asset_budget_usd < 25.0, "nothing was written");
+        // With the project file unreadable there is nothing current to check against: no decision, no write.
+        let unreadable = b"not a project file";
+        std::fs::write(run.root.join(MANIFEST), unreadable).unwrap();
+        let asked = std::cell::Cell::new(false);
+        let outcome = run.try_set_person(|_| {
+            asked.set(true);
+            Ok(())
+        });
+        assert!(outcome.is_err() && !asked.get());
+        assert_eq!(std::fs::read(run.root.join(MANIFEST)).unwrap(), unreadable);
     }
 
     #[test]
