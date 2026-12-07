@@ -2067,6 +2067,10 @@ Owner: maintainers · Status: in progress
       room run, with a note on stderr; any other value (an older app's `1`) counts as Clean room.
       An MCP client or agent that starts a new project with `generate_assets` (or an agent's
       `rebuild --generate-assets`) gets it off, and is told so
+- [ ] One lock for every save of `craft.json`. A save of the person's fields re-reads the file
+      and then writes it, and a save from another process between the two is lost: an agent
+      lowering the asset budget could replace a still lower one the person saved in that moment.
+      Every writer takes one project file lock for the read and the write (review of #2773)
 
 ### R2.9 Everyday use: typing, projects, settings
 Owner: maintainers · Status: in progress
