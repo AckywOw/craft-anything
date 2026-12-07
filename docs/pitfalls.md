@@ -916,6 +916,16 @@ the empty string (macOS, for one), and `target_abi` names the ABI (`""` on most 
 or `eabi` on embedded ones, `macabi` for Mac Catalyst); read both as known keys so an ABI-gated
 library counts.
 
+**A Cargo binary layout the program picker didn't read.** The picker knew `[[bin]]` and
+`src/main.rs` but not Cargo's `src/bin/*.rs` or `src/bin/*/main.rs` discovery. With a shared
+target directory the unnamed fallback only looks inside the app, so a `src/bin`-only app had no
+program to start. Read the layout Cargo does, and stop at `autobins = false`; a manifest field
+that turns discovery off must turn it off in the picker too, while an explicit `[[bin]]` still
+counts. A bounded `src/bin` read must report when it stopped early or an entry failed: when none
+of the names it read has a build, the project's own target folder may hold the program whose name
+it didn't read. A workspace member glob or member manifest must report a failed read too: an
+unread member list leaves the names incomplete, so the own-target fallback still applies.
+
 **More than one way to build the engine.** The CLI's `commands` listing built its own engine
 from default settings, so it missed the plugins (and the person's settings) every other command
 had. Build the engine through one function per app (`make_engine` in the CLI) and add new layers'
@@ -1309,6 +1319,14 @@ run is a workaround, not a fix: give each saved provider backend its id once, at
 any session lock is held (`AiHub::ensure_session_id`), and test a restart keeps the same id.
 
 ## Agent tooling
+
+**A tool that loosens what the person allows took any caller's word.** `project_approvals_set`
+refused an agent's loosening, but `project_inbox_answer`, `project_assets_budget` and
+`project_assets_allow` didn't, and a CLI a builder ran honoured `--allow-run`: a builder could
+approve its own publish, spend past its budget or run code without the person. A tool that
+changes what the person allows must check `ctx.caller` and let `Mcp` and `Agent` only tighten
+it; a CLI flag that grants consent must do nothing under `CRAFT_ANYTHING_AGENT`. Test both
+callers and the person.
 
 **Shared CLI efforts reached Claude unchanged.** Keep CLI-only levels available for agents, but
 normalize at the provider boundary; test serialized requests for known and unknown model families.

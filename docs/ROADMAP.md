@@ -510,14 +510,24 @@ Every round spends the person's money or quota. One that can't do anything shoul
       own; otherwise tokens only, saying why — PR #2236
 - [ ] The Try again line is kept in memory only: after a restart the error card has no line, and
       the CLI and MCP see each turn's `TurnDone` but no run total
-- [ ] **decision** Whether a build gets a token or cost limit of its own, beyond rounds and that
-      stop (#399): a model that changes code without ever running a build isn't caught by it.
-      One shape: price each builder turn before it runs, as asset calls already are
-      (`AssetProvider::estimate` against the project's asset budget, $5 by default), and stop at
-      a limit the person sets. That price is an estimate, so a limit that holds reserves each
-      turn's input and output allowance, counts calls in flight, in parallel and retried, and
-      settles against what the turn used; a turn whose use isn't known doesn't count as money
-      left. R2.12's limits per asset type (from #503) wait on this
+- [x] **decision** A spending limit on builds (#399): a model that changes code without ever
+      running a build isn't caught by the stops above. Decided: each project gets a spending
+      limit for builds billed to an API key, on by default at $10. Subscription and local-model
+      builds don't count against it (their estimates still show in the usage line). It stays
+      separate from the asset budget. Nobody's limit changes unseen: see "Choosing the limits"
+      below. R2.12's limits per asset type (from #503) now go ahead on this basis
+- [ ] The spending limit: `build_budget_usd` on the project (a manifest version step), a ToolSpec
+      to read and set it (an agent may only lower it, as with the asset budget), and a check
+      before each turn against what API keys were billed. At the limit, a card asks to raise it
+      or stop; under Auto mode the build stops and says why. With a limit set, a turn whose price
+      can't be known, or a key-billed turn that reported no use, stops and asks: it never counts
+      as money left
+- [ ] Hold the limit in each backend: the built-in API loop reserves each request's worst case
+      (estimated input plus `max_tokens`, compaction and retries included) in a per-project
+      ledger under a file lock (builds run in their own process, #1972), and settles it against
+      the real cost. Claude Code on an API key gets the rest of the budget as
+      `--max-budget-usd`. Other agents are checked between turns, and the app says one turn may
+      go over
 - [ ] Check live that the stop fires on a real API-backend build and the message reads well. It
       fired on a local Ollama build (the same built-in loop) after two turns that changed nothing
       in `app/` ("The build stopped after two builder turns changed no files in app/…"); an
@@ -584,10 +594,35 @@ Every round spends the person's money or quota. One that can't do anything shoul
       with nothing new in the feed) is named in the feed after 10 minutes, with how long it has run
       and that Pause or Stop ends it, then every 30 minutes while it runs (`rebuild/long_step.rs`).
       Nothing is stopped - claimed: ilijachrchev, branch bugfix/2429-long-command-notice
-- [ ] **decision**: a time limit on the builder's own shell commands (#2429). Claude Code's Bash
-      tool has its own; other agents and the API loop's `build_command_run` differ, and a real
-      build or import can be long. Decide whether there is one, how long, whether the person can
-      change it, and what the builder is told when it fires
+- [x] **decision**: a time limit on the builder's own shell commands (#2429). Decided: one limit
+      wherever we run or set up the shell, 20 minutes when a command names none, and a ceiling
+      the person sets (default 2 hours, at most 8), per project with a default in Settings.
+      Claude Code's ceiling drops from 8 hours to 2, which is announced (see "Choosing the
+      limits" below). Agents whose shell we don't run get the feed notice only, and the app says
+      so
+- [ ] The command limit: the ceiling feeds `build_command_run`'s clamp (default 10 min becomes
+      20) and Claude Code's `BASH_DEFAULT_TIMEOUT_MS` / `BASH_MAX_TIMEOUT_MS`. A command that
+      times out tells the builder how long it ran, that it may ask for up to the ceiling if the
+      work is real, and that a search of the whole disk, a watcher or a server never ends.
+      `grants.rs` records, for each agent, whether its shell is limited by us, by itself, or not
+      at all
+- [ ] **Choosing the limits** (both limits, a default each changes for people already using
+      the app):
+      the first-run screens get a Limits step after "Who builds" (the spending limit only for an
+      API-key builder), which sets the Settings defaults. A new project shows a card before its
+      first build with the limits it will use, **Start** and **Change**, on every new project
+      until "Use these for every new project" is ticked; Settings › Builds has the same choice
+      ("Show the limits before a new project's first build"), so ticking it can be undone. Under
+      Auto mode a feed line names them instead. An existing project gets a one-time card on its
+      first build after the update: whatever pays for the builder, it says the command ceiling is
+      now 2 hours and where to raise it; for an API-key builder it also offers the spending limit
+      (**$10**, **Another amount**, **No limit**). Both limits show on the project page. English
+      strings only
+- [ ] Notes on changes people will notice: a `docs/changes/` fragment per behaviour change (what
+      changed, why, how to change it back), `cargo xtask changes` to gather them into a "Changes
+      you'll notice" section at the top of a release's notes, and a check that fails a PR
+      changing a default in `settings.rs` or the manifest without a fragment. Both limits ship
+      with one
 - [ ] Watch a real long build step (a Claude Code subagent's `find /` on Windows, as in #2429) and
       check the note appears once, names the command, and stops after Pause
 
@@ -752,6 +787,11 @@ been run live.
 - [x] Say in the feed when a build is waiting for its turn (#668)
       — claimed: justinjohn0306, branch feature/r5.4-say-when-a-request-waits
 - [ ] A tokens-per-minute limit isn't covered by the request pacing (#668)
+- [x] Show the request rate of an API backend and where the time of each request goes: a title bar
+      label, a list of recent requests, records in the project journal and `project_ai_requests_show`.
+      It measures only (`project_ai_requests_show` reads a project's records; tests against
+      stand-in servers, not run live against a provider)
+      — claimed: KenRylo-One, branch `feature/r5.4-request-timing`; implementation: `a8a27e10`, `454160a7`, `9b0bd4fb`
 - [x] Find LM Studio on another port (#73): the port in its settings file (when it is there) and
       the ports 1235-1239 are probed like the usual servers; OpenCode's own `baseURL`s were already
       read (#83)
@@ -1992,6 +2032,13 @@ Owner: open · Status: in progress
       `risc0`, `openwrt`, `ibm` and `amd`. Read every value rustc reports for those keys, as
       `target_abi` now does, and cover the active and inactive cases.
       — claimed: Agapenordev, branch bugfix/r2.7-cargo-target-values
+- [x] The program picker reads `[[bin]]` and `src/main.rs` but not Cargo's auto-discovered
+      `src/bin/<name>.rs` or `src/bin/<name>/main.rs` binaries, and infers a `src/main.rs` binary
+      even when `package.autobins = false`. With a shared or external target directory the
+      fallback only searches inside `app`, so Play, pins and checks find no program for a
+      `src/bin`-only app. Read those binaries, respect `autobins`, and cover the external-target
+      and autobins cases; PR #2717
+      — claimed: AlexJoaquimPereira, branch bugfix/r2.7-cargo-src-bin-programs
 
 ### R2.8 Clean room means clean room
 Owner: maintainers · Status: in progress
@@ -2001,17 +2048,25 @@ Owner: maintainers · Status: in progress
       gives it another. Claude Code and Codex builds over SSH now check the host has
       `craft-anything-cli` before starting, as OpenCode's did — PR #1211; claimed: rmsff, branch
       test/r2.8-remote-cli-flags
+- [ ] A remote builder's `craft-anything-cli` should know `CRAFT_ANYTHING_AGENT` (#1022), which no
+      release up to 0.5.0 reads: there, a CLI the builder starts calls tools as the person. Today
+      that loosens nothing of the build's (the remote tool server has no project or inbox). Check
+      it before a build once a release has it: version numbers can't tell (`main` says 0.4.0), so
+      ask the CLI itself
+- [x] Only the person gives what a build may do. An agent (an MCP client, or a CLI a builder
+      runs with the agent marker `CRAFT_ANYTHING_AGENT` set) can't answer an approval card,
+      though it may still answer the builder's questions; it may read, lower or turn off an
+      existing project's asset spending, never raise the budget or turn generation on; and the
+      CLI ignores `--allow-run` while the marker is set, saying so on stderr. The person answers
+      and loosens these in the app or with the CLI, as before; the idea came from PR #503. Not
+      covered: a builder that clears the marker in its own shell (the open R2.9 item on
+      "commands: allow"), and starting a new project with generation on (the next item)
 - [x] An agent's own CLI keeps its run's Clean room. The app sets `CRAFT_ANYTHING_AGENT` to the
       run's mode (`deep` or `clean-room`), and a CLI an agent runs takes that mode: `--deep`
       (before or after the tool name, or to `mcp`) and saved Deep mode are ignored in a Clean
       room run, with a note on stderr; any other value (an older app's `1`) counts as Clean room.
       An MCP client or agent that starts a new project with `generate_assets` (or an agent's
       `rebuild --generate-assets`) gets it off, and is told so
-- [ ] A remote builder's `craft-anything-cli` should know `CRAFT_ANYTHING_AGENT` (#1022), which no
-      release up to 0.5.0 reads: there, a CLI the builder starts calls tools as the person. Today
-      that loosens nothing of the build's (the remote tool server has no project or inbox). Check
-      it before a build once a release has it: version numbers can't tell (`main` says 0.4.0), so
-      ask the CLI itself
 
 ### R2.9 Everyday use: typing, projects, settings
 Owner: maintainers · Status: in progress

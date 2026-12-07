@@ -861,7 +861,8 @@ Other graphics cards draw as before.
 
 Rebuild runs save the project's conversation in the versioned `feed.json`, including runs from
 the CLI. `project_show` reads it with `offset`/`limit` paging, and `project_inbox_answer` answers
-waiting questions and approvals. These tools are available through the engine, CLI and MCP.
+waiting questions and approvals; only the person answers an approval (an MCP client or a CLI a
+builder runs gets `no_permission`). These tools are available through the engine, CLI and MCP.
 
 `engines_list` reports external and game-engine readiness; `engines_install` installs Ghidra,
 Godot and pinned engines. Unity and Unreal still need their vendor's installer and account:
@@ -876,6 +877,20 @@ the omitted marker is absent on the former renderer.
 
 Checked against the registered tool implementations and rebuild feed writer; no live install,
 launch or preview was run for this documentation correction.
+
+### API request rate and timing (R5.4)
+
+Craft Anything records each HTTP call that it sends to an API backend you set up, and each call
+of a connection test. This includes failed calls, resends, summaries, model lists and context size
+lookups. Searches for local servers, and the model lists in the dialog that adds an AI, get no
+record. A request of a project goes to the project journal, and `project_ai_requests_show` reads
+it. A record holds no prompt text, reply text, header, key, address or error message.
+
+The title bar shows the backend of the newest request, its requests in the last 60 seconds and the
+current delay. The label opens the last 50 finished requests. These figures belong to one window.
+They do not include other apps or other Craft Anything processes, and coding agents send their own
+requests. Tests use stand-in servers and the app without a screen. No live provider run and no
+screen reader test was made.
 
 ## Known limits
 
