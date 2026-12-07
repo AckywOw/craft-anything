@@ -1336,7 +1336,9 @@ the run's mode, but `CRAFT_ANYTHING_AGENT` only said "an agent", so the agent co
 `craft-anything-cli --deep` itself (or `mcp --deep`) and read the original. A mode the person
 chose must travel with everything the agent can start: the variable carries the run's mode, the
 CLI decides it in one place (`cli_run_mode`), and an unknown value takes the strict side. Test
-the flag before and after the tool name, `mcp`, and an older app's value.
+the flag before and after the tool name, `mcp`, and an older app's value. This holds only for a
+CLI that reads the variable: an agent on another computer may find an older CLI there (releases
+up to 0.5.0 don't read it), and that one still takes `--deep`.
 
 **Two worktrees sharing one `CARGO_TARGET_DIR` gave a false compile error.** Both checkouts build
 the same crates under the same names, so the one that built last leaves its copy, and the other
