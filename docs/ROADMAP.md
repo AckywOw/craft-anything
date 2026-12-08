@@ -53,7 +53,7 @@ The project should be easy to fork and bend. New features land behind a seam, no
 | M1 Extensibility | Seams for target kinds, checks, builders, asset providers, engines, plugins | maintainers | Done, except engine pins (R1.5) |
 | M2 Product completeness | Every kind of target gets study → build → check → refine with a real check | maintainers | Websites complete; apps and games build and run; API-key builds have never run live (R5.5); agents other than Claude Code are only partly wired (R2.2) |
 | M3 Engine depth | More tools, and the known partial ones | open | 314 tools; the open lane |
-| M4 Release | Packaging, signing, a managed tier | maintainers | v0.3.0 released, signed, on every platform; a macOS CLI question and the managed tier remain |
+| M4 Release | Packaging and signing | maintainers | v0.3.0 released, signed, on every platform; a macOS CLI question remains |
 | M5 Works for real people | What people hit now that the project is public | maintainers | Comes first |
 
 ## Open work
@@ -87,7 +87,7 @@ Issues are ranked by people affected and how badly, after leaving out what's alr
 | 3 | R2.11 Project goals, R2.12 More asset providers | R2.9's build lock (R2.11); R5.3's spending decision (R2.12's limits) | Goals from two wide PRs (#416, #503), taken on a line at a time |
 | 3 | R1.5 | — | Small leftovers |
 | Any | M3: R3.3, R3.9, R3.11 | — | Open lane |
-| Later | R4.1 macOS CLI, R4.2 Managed tier | **decision** | Not before M5 |
+| Later | R4.1 macOS CLI | **decision** | Not before M5 |
 
 ---
 
@@ -4631,18 +4631,16 @@ Owner: maintainers · Status: todo
 - [ ] **decision** A standalone macOS CLI that can carry its ticket, such as a stapled `.pkg`; that
       needs a Developer ID Installer certificate in the release secrets
 
-### R4.2 Managed tier
-Owner: maintainers · Status: todo
-- [ ] **decision** Managed tier: account backend, usage metering (Claude API under our own key only)
-- [ ] Before the managed tier or any paid offering: confirm the Claude Code orchestration question
-      with Anthropic (claude-code.md)
-
 ---
 
 ## Parked
 
 Looked at and not committed to; none of this is open work. Say in the issue if you want one.
 
+- A managed tier (was R4.2): accounts and builds paid through us, under our own API key. It was
+  on the roadmap from the first draft without a definition or a request for it. Whether we want
+  it, and what it would take, is discussed in #2837. Before it or any paid offering, the Claude
+  Code orchestration question needs Anthropic's answer (claude-code.md)
 - From the tool survey: firmware image kinds (ESP32, U-Boot, device trees, Intel HEX), Erlang BEAM,
   GPU code objects, kernel modules, GameCube DOL, Mac crash reports, SAZ and qlog captures, protobuf
   bodies, R8 mappings, JNI links, MCP over HTTP
