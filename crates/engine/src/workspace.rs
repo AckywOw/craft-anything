@@ -996,6 +996,12 @@ pub fn suggest_name(request: &str, target: &TargetRef) -> String {
 impl Workspace {
     /// Create a new workspace folder under `projects_dir` (a fresh, unique folder).
     pub fn create(projects_dir: &Path, name: &str, request: &str, target: TargetRef) -> Result<Workspace, ToolError> {
+        Workspace::create_with(projects_dir, name, request, target, |_| {})
+    }
+
+    /// [`Workspace::create`], with `init` filling in what the project starts with before its first
+    /// save, so a project on disk never lacks them (a second save could fail and leave it without).
+    pub fn create_with(projects_dir: &Path, name: &str, request: &str, target: TargetRef, init: impl FnOnce(&mut Manifest)) -> Result<Workspace, ToolError> {
         std::fs::create_dir_all(projects_dir).map_err(|e| ToolError::io(projects_dir.display(), e))?;
         let base = slug(name);
         let mut root = projects_dir.join(&base);
@@ -1008,7 +1014,9 @@ impl Workspace {
             root = projects_dir.join(format!("{base}-{n}"));
             n += 1;
         }
-        let ws = Workspace { root, manifest: Manifest::new(name, request, target) };
+        let mut manifest = Manifest::new(name, request, target);
+        init(&mut manifest);
+        let ws = Workspace { root, manifest };
         ws.save()?;
         Ok(ws)
     }
@@ -1098,7 +1106,20 @@ impl Workspace {
     /// them. A folder that's already a project, or that has something named like a file Craft
     /// Anything keeps there, is refused, so nothing of theirs is ever replaced.
     pub fn create_at(folder: &Path, name: &str, request: &str, target: TargetRef, existing: Option<ExistingFiles>) -> Result<Workspace, ToolError> {
+        Workspace::create_at_with(folder, name, request, target, existing, |_| {})
+    }
+
+    /// [`Workspace::create_at`], with `init` as in [`Workspace::create_with`].
+    pub fn create_at_with(
+        folder: &Path,
+        name: &str,
+        request: &str,
+        target: TargetRef,
+        existing: Option<ExistingFiles>,
+        init: impl FnOnce(&mut Manifest),
+    ) -> Result<Workspace, ToolError> {
         let mut manifest = Manifest::new(name, request, target);
+        init(&mut manifest);
         match folder_state(folder)? {
             FolderState::Empty => std::fs::create_dir_all(folder).map_err(|e| ToolError::io(folder.display(), e))?,
             FolderState::Project => {

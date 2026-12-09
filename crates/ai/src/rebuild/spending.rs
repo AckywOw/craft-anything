@@ -27,12 +27,17 @@ pub(super) fn key_billed(config: &BackendConfig) -> bool {
     billing_of(config) == Billing::ApiKey
 }
 
-/// A finished turn whose report leaves what a key was billed unknown: no price, a price that is
-/// only an estimate, tokens it couldn't count, or no use at all.
-pub(super) fn turn_unaccounted(e: &AgentEvent) -> bool {
+/// A finished turn whose cost a key was billed isn't in usage.json: its report has no price, a
+/// price that is only an estimate, tokens it couldn't count or no use at all, or the record of it
+/// couldn't be saved (`recorded` false), which leaves usage.json at the figure before it.
+pub(super) fn turn_unaccounted(e: &AgentEvent, recorded: bool) -> bool {
     match e {
         AgentEvent::TurnDone { input_tokens, output_tokens, tokens_unknown, cost_usd, cost_is_estimate, .. } => {
-            *tokens_unknown || *cost_is_estimate || !cost_usd.is_some_and(|c| c.is_finite() && c >= 0.0) || (*input_tokens == 0 && *output_tokens == 0)
+            !recorded
+                || *tokens_unknown
+                || *cost_is_estimate
+                || !cost_usd.is_some_and(|c| c.is_finite() && c >= 0.0)
+                || (*input_tokens == 0 && *output_tokens == 0)
         }
         _ => false,
     }
@@ -78,10 +83,12 @@ pub(super) fn before_turn(limit: Option<f64>, usage: UsageRead, watch: &SpendWat
 const MAX_LIMIT: f64 = 10_000.0;
 
 /// What raising the limit from the card sets it to: what was billed plus as much again as the
-/// limit (at least $5), in whole cents.
-pub(super) fn raised(limit: f64, billed: f64) -> f64 {
+/// limit (at least $5), in whole cents. None when the most the tool takes leaves no room past what
+/// was billed: a raise there would change nothing.
+pub(super) fn raised(limit: f64, billed: f64) -> Option<f64> {
     let next = billed.max(limit) + limit.max(5.0);
-    ((next * 100.0).ceil() / 100.0).min(MAX_LIMIT)
+    let to = ((next * 100.0).ceil() / 100.0).min(MAX_LIMIT);
+    (to > billed && to > limit).then_some(to)
 }
 
 fn usd(x: f64) -> String {
@@ -95,11 +102,17 @@ impl Spend {
             Spend::Go => (String::new(), String::new()),
             Spend::Reached { limit, billed } => (
                 format!("Keep building past this project's {} spending limit", usd(limit)),
-                format!(
-                    "API keys have been billed {} for this project's builds. Allow to raise the limit to {} and carry on; don't allow to stop the build here.",
-                    usd(billed),
-                    usd(raised(limit, billed))
-                ),
+                match raised(limit, billed) {
+                    Some(to) => format!(
+                        "API keys have been billed {} for this project's builds. Allow to raise the limit to {} and carry on; don't allow to stop the build here.",
+                        usd(billed),
+                        usd(to)
+                    ),
+                    None => format!(
+                        "API keys have been billed {} for this project's builds, and the limit can't be raised further. Allow to carry on for one more turn, with the limit as it is; don't allow to stop the build here.",
+                        usd(billed)
+                    ),
+                },
             ),
             Spend::UnknownTurn { limit } => (
                 "Keep building though the last turn's cost isn't known".to_string(),
@@ -121,12 +134,16 @@ impl Spend {
     /// Why the build stopped (under Auto mode, or when the person didn't allow it), and how to
     /// carry on.
     pub(super) fn stopped(&self, project: &Path) -> ToolError {
-        let raise = |to: f64| {
-            format!(
-                "To raise the limit: craft-anything-cli {} --project \"{}\" --budget-usd {to}, then press Try again. Builds on a subscription or a model on your own computer don't count against it.",
-                BUILD_BUDGET_TOOL.replace('_', "-"),
+        let cli = BUILD_BUDGET_TOOL.replace('_', "-");
+        let raise = |to: Option<f64>| match to {
+            Some(to) => format!(
+                "To raise the limit: craft-anything-cli {cli} --project \"{}\" --budget-usd {to}, then press Try again. Builds on a subscription or a model on your own computer don't count against it.",
                 project.display()
-            )
+            ),
+            None => format!(
+                "The limit can't be raised further. To remove it: craft-anything-cli {cli} --project \"{}\" --no-limit, then press Try again. Builds on a subscription or a model on your own computer don't count against it.",
+                project.display()
+            ),
         };
         match *self {
             Spend::Go => ToolError::internal("the spending limit stopped a build it allowed"),
@@ -195,8 +212,9 @@ mod tests {
             cost_usd: cost,
             cost_is_estimate: false,
         };
-        assert!(!turn_unaccounted(&done(100, Some(0.01))), "a priced turn counts");
-        assert!(turn_unaccounted(&done(100, None)), "no price");
+        assert!(!turn_unaccounted(&done(100, Some(0.01)), true), "a priced turn counts");
+        assert!(turn_unaccounted(&done(100, None), true), "no price");
+        assert!(turn_unaccounted(&done(100, Some(2.0)), false), "a priced turn whose record couldn't be saved isn't counted");
         let silent = AgentEvent::TurnDone {
             backend: "x".into(),
             input_tokens: 0,
@@ -205,15 +223,22 @@ mod tests {
             cost_usd: Some(0.0),
             cost_is_estimate: false,
         };
-        assert!(turn_unaccounted(&silent), "no use reported");
+        assert!(turn_unaccounted(&silent, true), "no use reported");
     }
 
-    /// A raise from the card clears what was billed, so the next turn isn't stopped at once.
+    /// A raise from the card clears what was billed, so the next turn isn't stopped at once. At
+    /// the most the tool takes, no raise is promised, and the stop says how to remove the limit.
     #[test]
     fn a_raise_from_the_card_leaves_room() {
         for (limit, spent) in [(10.0, 10.0), (10.0, 31.5), (0.0, 0.0)] {
-            let to = raised(limit, spent);
+            let to = raised(limit, spent).unwrap();
             assert!(to > spent && to > limit, "{limit} {spent} → {to}");
         }
+        let capped = Spend::Reached { limit: MAX_LIMIT, billed: MAX_LIMIT };
+        assert_eq!(raised(MAX_LIMIT, MAX_LIMIT), None);
+        let (_, detail) = capped.card();
+        assert!(detail.contains("one more turn") && !detail.contains("raise the limit to"), "{detail}");
+        let fix = capped.stopped(Path::new("p")).remediation.unwrap_or_default();
+        assert!(fix.contains("--no-limit") && !fix.contains("--budget-usd"), "{fix}");
     }
 }

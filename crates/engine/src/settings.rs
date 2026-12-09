@@ -188,9 +188,12 @@ mod limit_or_none {
         Nothing(()),
     }
 
+    /// A damaged amount (negative, or not a number) is saved as the default limit: JSON has no
+    /// NaN, and the null it would become reads as no limit.
     pub fn serialize<S: Serializer>(limit: &Option<f64>, s: S) -> Result<S::Ok, S::Error> {
         match limit {
-            Some(amount) => s.serialize_f64(*amount),
+            Some(amount) if amount.is_finite() && *amount >= 0.0 => s.serialize_f64(*amount),
+            Some(_) => s.serialize_f64(crate::workspace::BUILD_BUDGET_USD),
             None => s.serialize_str("none"),
         }
     }
@@ -1378,6 +1381,10 @@ default = "Claude Code"
         assert_eq!(Settings::load_from(&path).build.spending_limit(), Some(25.0));
         let odd: Settings = toml::from_str("[build]\nspending_limit_usd = -3.0\n").unwrap();
         assert!(odd.build.spending_limit().is_some_and(|l| l >= 0.0), "a damaged amount is never no limit");
+        // Changing any setting goes through JSON, which has no NaN: a damaged amount stays a limit.
+        let nan: Settings = toml::from_str("[build]\nspending_limit_usd = nan\n").unwrap();
+        let changed = crate::tools::setup_tools::with_setting(&nan, "auto_mode", serde_json::json!(false)).unwrap();
+        assert!(changed.build.spending_limit().is_some_and(|l| l >= 0.0), "{:?}", changed.build.spending_limit_usd);
     }
 
     #[test]

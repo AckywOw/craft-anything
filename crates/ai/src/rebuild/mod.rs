@@ -757,9 +757,10 @@ fn refuse_deep_session_reuse_in_clean_room(ws: &Workspace, model: &str, args: &[
 impl Worker {
     /// Add the time worked since the last record (and an agent turn's tokens and reported cost)
     /// to the project's usage.json. A question can add its own cost at the same time; a failure is
-    /// logged and the build carries on.
-    fn record_usage(&mut self, turn: Option<&AgentEvent>) {
-        let Some(clock) = self.usage.as_mut() else { return };
+    /// logged and the build carries on. Returns whether it was saved (true when the run keeps no
+    /// record, as in tests).
+    fn record_usage(&mut self, turn: Option<&AgentEvent>) -> bool {
+        let Some(clock) = self.usage.as_mut() else { return true };
         let ms = u64::try_from(clock.since.elapsed().as_millis()).unwrap_or(u64::MAX);
         clock.since = Instant::now();
         let saved = ProjectUsage::update(&clock.root, |u| {
@@ -769,9 +770,10 @@ impl Worker {
                 u.add_turn(*input_tokens, *output_tokens, *cost_usd, *cost_is_estimate);
             }
         });
-        if let Err(e) = saved {
+        if let Err(e) = &saved {
             log::warn!("Couldn't save the project's usage in {}: {}", clock.root.display(), e.message);
         }
+        saved.is_ok()
     }
 
     /// Recorded and sent under one lock, so [`RebuildRun::feed_now`] sees each event once.
@@ -1487,7 +1489,12 @@ impl Worker {
             return Err(spend.stopped(&ws.root));
         }
         match spend {
-            spending::Spend::Reached { limit, billed } => ws.set_person(|m| m.build_budget_usd = Some(spending::raised(limit, billed)))?,
+            // At the most the tool takes, the person allowed one more turn with the limit as it is.
+            spending::Spend::Reached { limit, billed } => {
+                if let Some(to) = spending::raised(limit, billed) {
+                    ws.set_person(|m| m.build_budget_usd = Some(to))?;
+                }
+            }
             spending::Spend::UnknownTurn { .. } => self.spend.unaccounted = false,
             spending::Spend::Unreadable { .. } | spending::Spend::Go => {}
         }
@@ -1690,8 +1697,8 @@ impl Worker {
                 }
                 let done = matches!(e, AgentEvent::TurnDone { .. });
                 if done {
-                    self.record_usage(Some(&e));
-                    self.spend.last_turn_unaccounted = spending::turn_unaccounted(&e);
+                    let recorded = self.record_usage(Some(&e));
+                    self.spend.last_turn_unaccounted = spending::turn_unaccounted(&e, recorded);
                 }
                 // A saved session that isn't on this computer isn't the build failing: the turn
                 // starts a new one (or, with nothing to start it from, the run's error says why).
