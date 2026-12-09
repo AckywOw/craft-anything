@@ -55,6 +55,7 @@ pub mod runs;
 pub mod self_check;
 #[cfg(test)]
 mod snapshot_tests;
+mod spending;
 pub mod stacks;
 pub mod stand_in;
 mod study;
@@ -424,6 +425,7 @@ impl RebuildRun {
             keys: hub.keys.clone(),
             kept_checks: Mutex::default(),
             long_step: Default::default(),
+            spend: Default::default(),
         };
         let r2 = running.clone();
         let key_store = hub.keys.clone();
@@ -667,6 +669,8 @@ struct Worker {
     kept_checks: Mutex<kept_check::KeptChecks>,
     /// When a builder step that is still running is named in the feed (#2429).
     long_step: long_step::LongStepLimits,
+    /// What the spending limit needs to know beside usage.json (#399).
+    spend: spending::SpendWatch,
 }
 
 /// The project a run records its usage in, and when it last did.
@@ -680,6 +684,9 @@ const USAGE_FLUSH: Duration = Duration::from_secs(60);
 
 /// How long a turn that ends early waits for the session to show what its finished tools wrote.
 const LEAVING_REFRESH_WAIT: Duration = Duration::from_secs(2);
+
+/// How long a card about the spending limit waits for the person before the build stops.
+const SPENDING_WAIT: Duration = Duration::from_secs(30 * 60);
 
 /// How often one turn is tried again at a rate limit before the build stops (#2379). Each try of a
 /// coding agent can cost tokens, so it ends even when the service never says the limit can't lift.
@@ -1012,6 +1019,7 @@ impl Worker {
         if !study::tools_run_remotely(remote, api.is_some()) && stacks::toolchain_in(&ws.app_dir()).is_none() {
             missing_program_stop(&ws.manifest.stack, |p| craft_anything_platform::which(p).is_some(), craft_anything_platform::in_flatpak())?;
         }
+        self.spend.key_billed = spending::key_billed(&entry.config);
         let api_resumed = api.as_ref().is_some_and(crate::agent::ApiConversation::resumed);
         let kept = KeptHistory { in_mode: kept_without_api.in_mode || api_resumed, elsewhere: kept_without_api.elsewhere };
         let carrying_on = is_carrying_on(opts, kept.in_mode);
@@ -1129,6 +1137,7 @@ impl Worker {
                     }
                     progress.save(&ws.root)?;
                 }
+                self.hold_spending_limit(ws)?;
                 let doing = match (round, carrying_on) {
                     (0, false) => "Building the first version…",
                     (0, true) => "Carrying on with the build…",
@@ -1452,6 +1461,7 @@ impl Worker {
             let before = fingerprints.scan(ws, &self.stop).ok();
             // The empty turn never reached the agent, so the retry carries the same fresh context.
             let reply = self.turn(ws, agent, prompt, deep, fresh.clone())?;
+            self.spend.unaccounted |= self.spend.key_billed && self.spend.last_turn_unaccounted;
             if !agent.last_turn_empty() || before.is_none() || fingerprints.scan(ws, &self.stop).ok() != before {
                 return Ok(reply);
             }
@@ -1460,6 +1470,42 @@ impl Worker {
             }
         }
         Err(ToolError::new(ErrorCode::ProgramFailed, EMPTY_TURN).with_remediation(EMPTY_TURN_FIX))
+    }
+
+    /// The spending limit on builds billed to an API key, before a builder turn (#399). A build at
+    /// its limit, or whose spending isn't known, stops and says why under Auto mode; otherwise a
+    /// card asks the person to let it go on (raising a limit that was reached) or stop.
+    fn hold_spending_limit(&mut self, ws: &mut Workspace) -> Result<(), ToolError> {
+        // The person may have changed the limit since the run started.
+        let limit = Workspace::open(&ws.root).map_or_else(|_| ws.manifest.build_budget(), |now| now.manifest.build_budget());
+        let spend = spending::before_turn(limit, ProjectUsage::read(&ws.root), &self.spend);
+        if spend == spending::Spend::Go {
+            return Ok(());
+        }
+        let auto_mode = self.engine.session().settings.auto_mode;
+        if auto_mode || !self.allowed_to_keep_spending(&spend)? {
+            return Err(spend.stopped(&ws.root));
+        }
+        match spend {
+            spending::Spend::Reached { limit, billed } => ws.set_person(|m| m.build_budget_usd = Some(spending::raised(limit, billed)))?,
+            spending::Spend::UnknownTurn { .. } => self.spend.unaccounted = false,
+            spending::Spend::Unreadable { .. } | spending::Spend::Go => {}
+        }
+        Ok(())
+    }
+
+    /// Ask the person, on an approval card, whether the build may go on spending. Only the person
+    /// answers an approval (an agent is refused). The card has no kind to remember, so "always" isn't
+    /// offered; an answer that says it anyway allows this once, as the card says.
+    fn allowed_to_keep_spending(&mut self, spend: &spending::Spend) -> Result<bool, ToolError> {
+        let (title, detail) = spend.card();
+        self.emit(RunEvent::Agent(AgentEvent::Status { text: "Waiting for your OK to keep spending…".into() }));
+        let id = self.inbox.post(craft_anything_engine::inbox::RequestKind::Approval, &title, &detail, Vec::new(), false, None)?;
+        self.relay_inbox();
+        let stop = self.stop.clone();
+        let answer = self.inbox.try_wait(&id, SPENDING_WAIT, &|| stop.is_cancelled())?;
+        self.stop.check()?;
+        Ok(answer.is_some_and(|a| a.allow == Some(true)))
     }
 
     /// Keep the session the agent reported, with the mode it ran in; a lost one leaves neither.
@@ -1645,6 +1691,7 @@ impl Worker {
                 let done = matches!(e, AgentEvent::TurnDone { .. });
                 if done {
                     self.record_usage(Some(&e));
+                    self.spend.last_turn_unaccounted = spending::turn_unaccounted(&e);
                 }
                 // A saved session that isn't on this computer isn't the build failing: the turn
                 // starts a new one (or, with nothing to start it from, the run's error says why).

@@ -45,14 +45,15 @@ pub fn attached_request(attached: bool, request: &str) -> Option<String> {
     attached.then(|| request.to_string())
 }
 
-/// What a created project starts with: its stack, the asset budget from settings, whether its
-/// pictures and models may be generated, and its builder. A folder that already held a project
-/// keeps all of them; attaching never rewrites what the person set.
+/// What a created project starts with: its stack, the asset budget and build spending limit from
+/// settings, whether its pictures and models may be generated, and its builder. A folder that
+/// already held a project keeps all of them; attaching never rewrites what the person set.
 pub fn apply_new_project_fields(
     ws: &mut Workspace,
     attached: bool,
     stack: Option<&str>,
     budget: f64,
+    build_budget: Option<f64>,
     generate_assets: bool,
     builder: Option<&str>,
 ) -> Result<(), ToolError> {
@@ -64,6 +65,7 @@ pub fn apply_new_project_fields(
     }
     ws.set_person(|m| {
         m.asset_budget_usd = budget;
+        m.build_budget_usd = build_budget;
         m.generate_assets = generate_assets;
         m.builder = builder.map(str::to_string);
     })
@@ -103,6 +105,7 @@ pub fn new_project(
             }
         }
     };
-    apply_new_project_fields(&mut ws, attached, stack.map(|s| s.name.as_str()), settings.assets.budget(), generate_assets, builder)?;
+    let (budget, build_budget) = (settings.assets.budget(), settings.build.spending_limit());
+    apply_new_project_fields(&mut ws, attached, stack.map(|s| s.name.as_str()), budget, build_budget, generate_assets, builder)?;
     Ok(ws)
 }

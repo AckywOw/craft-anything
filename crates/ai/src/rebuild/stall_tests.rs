@@ -614,3 +614,50 @@ fn the_check_retry_returns_cancellation_unchanged_on_either_attempt() {
         assert_eq!(kind.errors.lock().unwrap().len(), 1, "cancellation must stop any remaining retry");
     }
 }
+
+/// #399: a build billed to an API key whose project has reached its spending limit stops before
+/// the next builder turn is paid for, and says why; Auto mode asks nobody.
+#[test]
+fn a_build_at_its_spending_limit_stops_before_the_next_turn_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::create(dir.path(), "Paid build", "Build an app", TargetRef::None).unwrap();
+    ws.manifest.stack = "Scripted stack".into();
+    ws.save().unwrap();
+    ws.set_person(|m| m.build_budget_usd = Some(1.0)).unwrap();
+    ProjectUsage::update(&ws.root, |u| u.add_turn(1000, 1000, Some(1.5), false)).unwrap();
+    let mut worker = check_worker(&ws, false);
+    worker.engine.session().settings.auto_mode = true;
+    let seen = Arc::default();
+    let turns = (0..4).map(|_| turn(vec![Block::Text { text: "Built it.".into() }], StopReason::EndTurn)).collect();
+    let slot = ModelSlot {
+        name: "Paid".into(),
+        model: Box::new(Scripted { turns, seen: Arc::clone(&seen) }),
+        local: false,
+        effort: None,
+        max_turns: 10,
+        context_tokens: 0,
+        tools: Default::default(),
+    };
+    let api = ApiConversation::start(Arc::new(EngineHost(worker.engine.clone())), vec![slot], LoopConfig::default()).unwrap();
+    let entry = crate::BackendEntry {
+        config: crate::BackendConfig {
+            name: "Paid".into(),
+            kind: BackendKind::Openai,
+            model: "scripted".into(),
+            base_url: None,
+            ssh_host: None,
+            enabled: true,
+        },
+        options: Default::default(),
+    };
+    let mut kinds = KindRegistry::built_in();
+    kinds.register(Arc::new(NeverBuilt));
+    let opts = RunOptions { message: Some("Build the app".into()), kinds, max_rounds: 6, ..RunOptions::default() };
+    let error = worker.run(&mut ws, entry, Some(api), None, super::super::KeptHistory::default(), &opts).unwrap_err();
+    assert!(error.message.contains("spending limit"), "{error:?}");
+    assert!(
+        error.remediation.as_deref().unwrap_or_default().contains(craft_anything_engine::tools::project_tools::BUILD_BUDGET_TOOL.replace('_', "-").as_str()),
+        "{error:?}"
+    );
+    assert!(seen.lock().unwrap().is_empty(), "no builder turn was sent");
+}
