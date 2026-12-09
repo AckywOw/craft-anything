@@ -398,6 +398,9 @@ fn assets_model_generate(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput,
         picture_maker = Some((image_model, picture_provider, picture_key, picture_estimate));
     }
     let source = if from_prompt { None } else { Some(image_source(&j.ws, image)?) };
+    // Where the picture goes is checked before it is paid for, not after.
+    let picture_place =
+        if from_prompt { Some(save_path(&j.ws, &format!("{}.png", rel.trim_end_matches(".glb").trim_end_matches(".GLB")), "png")?) } else { None };
     within_budget(ctx, &j.inbox, &mut j.ws, estimate)?;
     let mut cost = 0.0;
     let mut picture = Value::Null;
@@ -415,7 +418,7 @@ fn assets_model_generate(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput,
             let g = picture_provider
                 .generate(&picture_key, &AssetRequest::Image { model: image_model, prompt: &described, shape: Shape::Square })
                 .map_err(|e| charge_if_billed(&j.ws, "image", prompt, picture_estimate, e))?;
-            let (pic_path, pic_rel) = save_path(&j.ws, &format!("{}.png", rel.trim_end_matches(".glb").trim_end_matches(".GLB")), "png")?;
+            let (pic_path, pic_rel) = picture_place.ok_or_else(|| ToolError::internal("no place was chosen for the picture"))?;
             keep(&j.ws, &pic_path, &pic_rel, "image", prompt, &g)?;
             cost += g.cost_usd;
             picture = Value::String(pic_rel);
