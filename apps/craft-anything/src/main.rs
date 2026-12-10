@@ -143,12 +143,13 @@ fn main() -> eframe::Result {
     if last_failed {
         log::warn!("the last start never opened its window");
     }
+    // Read before the renderer is picked: it may be the person's choice (R5.2).
+    let settings = Settings::load();
     // Windows: the way to draw this time, the next one when the last start failed (#794).
     #[cfg(windows)]
-    let renderer = pick_renderer(&config, last_failed);
+    let pick = pick_renderer(&config, last_failed, settings.renderer);
     start_guard::begin(&config);
 
-    let settings = Settings::load();
     let mut session = Session::new(settings);
     let plugins = craft_anything_engine::plugins::install(&mut session);
     let mut layer_tools = craft_anything_ai::tools();
@@ -234,7 +235,7 @@ fn main() -> eframe::Result {
         // Intel drivers crash in it (ig9icd64.dll, #196), so the window never opens. Similarly,
         // starting Vulkan loads Intel's Vulkan driver (igvk64.dll, #394) and crashes before any
         // window. DX12 (with WARP) covers all Windows systems; `WGPU_BACKEND` still asks for others.
-        setup.instance_descriptor.backends = windows_backends(eframe::wgpu::Backends::from_env(), renderer);
+        setup.instance_descriptor.backends = windows_backends(eframe::wgpu::Backends::from_env(), pick.renderer());
         setup.instance_descriptor.backend_options.dx12.shader_compiler = dx12_compiler(eframe::wgpu::Dx12Compiler::from_env());
         setup.native_adapter_selector = Some(Arc::new(pick_adapter));
     }
@@ -255,6 +256,10 @@ fn main() -> eframe::Result {
                 // `setup_context` installs the font stack.
                 let mut app = CraftApp::new(engine, hub);
                 CraftApp::setup_context(&cc.egui_ctx);
+                #[cfg(windows)]
+                if let renderer::Pick::Chain { set_aside: Some(s), .. } = pick {
+                    app.renderer_choice_set_aside(s.chosen.choice(), s.just_now);
+                }
                 if !is_nightly {
                     app.show_update_outcome_on_start();
                 }
@@ -283,7 +288,7 @@ fn main() -> eframe::Result {
             // can't loop.
             #[cfg(windows)]
             if !shown.load(std::sync::atomic::Ordering::Relaxed)
-                && let Some(next) = renderer.and_then(|r| renderer::relaunch_with(r, &e.to_string()))
+                && let Some(next) = pick.relaunch_with(&e.to_string())
                 && {
                     start_guard::release();
                     relaunch(&raw_args)
@@ -295,7 +300,7 @@ fn main() -> eframe::Result {
             // Without a window the app would just vanish (#166): say why, and where the log is.
             let log = craft_anything_engine::settings::config_dir().join("desktop.log");
             #[cfg(windows)]
-            let retry = next_start_note(renderer, shown.load(std::sync::atomic::Ordering::Relaxed));
+            let retry = next_start_note(pick, shown.load(std::sync::atomic::Ordering::Relaxed));
             #[cfg(not(windows))]
             let retry = String::new();
             let _ = rfd::MessageDialog::new()
@@ -339,12 +344,19 @@ fn wants_software(setting: Option<&str>) -> bool {
 
 /// What the error dialog says the next start will do. Only a start whose window was never shown
 /// leaves its mark, so only then does the next start move on to another renderer; after the window
-/// was shown the next start draws as this one did, and the dialog says nothing about it.
+/// was shown the next start draws as this one did, and the dialog says nothing about it. A renderer
+/// chosen in Settings that failed is named, as the next start sets it aside.
 #[cfg(windows)]
-fn next_start_note(renderer: Option<renderer::Renderer>, shown: bool) -> String {
-    match renderer {
-        Some(r) if !shown => format!(" The next start will draw with {}.", renderer::choose(Some(r), true).title()),
-        _ => String::new(),
+fn next_start_note(pick: renderer::Pick, shown: bool) -> String {
+    match (pick, pick.after_failure()) {
+        (_, Some(_)) if shown => String::new(),
+        (renderer::Pick::Chosen { renderer: chosen, .. }, Some(next)) => format!(
+            " The window couldn't open with {}, the renderer chosen in Settings, so the next start will draw with {}, as Automatic would.",
+            chosen.title(),
+            next.title()
+        ),
+        (_, Some(next)) => format!(" The next start will draw with {}.", next.title()),
+        (_, None) => String::new(),
     }
 }
 
@@ -419,31 +431,56 @@ fn windows_backends(from_env: Option<eframe::wgpu::Backends>, renderer: Option<r
     from_env.or(renderer.map(renderer::Renderer::backends)).unwrap_or(eframe::wgpu::Backends::DX12)
 }
 
-/// Windows: the renderer for this start (see [`renderer`]), remembered before the window is asked
-/// for, so a start that dies makes the next one try the next renderer. `None` when
-/// `WGPU_BACKEND` or `CRAFT_ANYTHING_RENDERER` decides; then a failed start only brings WARP, as
-/// before.
+/// Windows: the renderer for this start (see [`renderer`]): the environment's, then the one chosen
+/// in Settings (`choice`), then the chain's, which is remembered before the window is asked for so
+/// a start that dies makes the next one try the next renderer. What a start does with the choice is
+/// kept too, so one that dies hands the next start to the chain. With `WGPU_BACKEND` or
+/// `CRAFT_ANYTHING_RENDERER` set, a failed start only brings WARP, as before.
 #[cfg(windows)]
-fn pick_renderer(config: &std::path::Path, last_failed: bool) -> Option<renderer::Renderer> {
+fn pick_renderer(config: &std::path::Path, last_failed: bool, choice: craft_anything_engine::settings::RendererChoice) -> renderer::Pick {
+    use renderer::{Mark, Pick};
     use std::sync::atomic::Ordering;
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-    if set("WGPU_BACKEND") || set("CRAFT_ANYTHING_RENDERER") {
-        if last_failed {
-            log::warn!("drawing without the graphics card this time");
-            RETRY_IN_SOFTWARE.store(true, Ordering::Relaxed);
-        }
-        return None;
-    }
     let version = env!("CARGO_PKG_VERSION");
-    let chosen = renderer::choose(renderer::remembered(config, version), last_failed);
-    renderer::remember(config, version, chosen);
-    RETRY_IN_SOFTWARE.store(chosen.software(), Ordering::Relaxed);
-    if last_failed {
-        log::warn!("drawing with {} ({}), after a start that never opened its window", chosen.title(), chosen.name());
-    } else if chosen != renderer::Renderer::Dx12 {
-        log::info!("drawing with {} ({}), which opened the window last time", chosen.title(), chosen.name());
+    let mark = renderer::mark(config, version);
+    let environment = set("WGPU_BACKEND") || set("CRAFT_ANYTHING_RENDERER");
+    let pick = renderer::decide(environment, renderer::Renderer::chosen(choice), mark, renderer::remembered(config, version), last_failed);
+    match pick {
+        Pick::Environment => {
+            // This start isn't the choice's: if it dies, the choice isn't to blame.
+            if matches!(mark, Mark::Trying(_)) {
+                renderer::set_mark(config, version, Mark::None);
+            }
+            if last_failed {
+                log::warn!("drawing without the graphics card this time");
+                RETRY_IN_SOFTWARE.store(true, Ordering::Relaxed);
+            }
+        }
+        Pick::Chosen { renderer: chosen, .. } => {
+            renderer::set_mark(config, version, Mark::Trying(chosen));
+            RETRY_IN_SOFTWARE.store(chosen.software(), Ordering::Relaxed);
+            log::info!("drawing with {} ({}), as chosen in Settings", chosen.title(), chosen.name());
+        }
+        Pick::Chain { renderer: current, set_aside } => {
+            renderer::set_mark(config, version, set_aside.map_or(Mark::None, |s| Mark::Failed(s.chosen)));
+            renderer::remember(config, version, current);
+            RETRY_IN_SOFTWARE.store(current.software(), Ordering::Relaxed);
+            if let Some(s) = set_aside {
+                log::warn!(
+                    "drawing with {} ({}): {} ({}), chosen in Settings, never opened the window",
+                    current.title(),
+                    current.name(),
+                    s.chosen.title(),
+                    s.chosen.name()
+                );
+            } else if last_failed {
+                log::warn!("drawing with {} ({}), after a start that never opened its window", current.title(), current.name());
+            } else if current != renderer::Renderer::Dx12 {
+                log::info!("drawing with {} ({}), which opened the window last time", current.title(), current.name());
+            }
+        }
     }
-    Some(chosen)
+    pick
 }
 
 /// Starts the app again with the same arguments; whether it started.
@@ -667,10 +704,16 @@ mod graphics_tests {
     #[cfg(windows)]
     #[test]
     fn the_dialog_promises_another_renderer_only_before_the_window_was_shown() {
-        use renderer::Renderer;
-        assert_eq!(next_start_note(Some(Renderer::Dx12), false), " The next start will draw with Windows' software renderer.");
-        assert_eq!(next_start_note(Some(Renderer::Dx12), true), "");
-        assert_eq!(next_start_note(None, false), "", "a renderer from the environment is never changed");
+        use renderer::{Mark, Renderer, decide};
+        let chain = decide(false, None, Mark::None, Some(Renderer::Dx12), false);
+        assert_eq!(next_start_note(chain, false), " The next start will draw with Windows' software renderer.");
+        assert_eq!(next_start_note(chain, true), "");
+        assert_eq!(next_start_note(renderer::Pick::Environment, false), "", "a renderer from the environment is never changed");
+        // R5.2: a chosen renderer that failed is named, with what the next start does instead.
+        let chosen = decide(false, Some(Renderer::Gl), Mark::None, None, false);
+        let note = next_start_note(chosen, false);
+        assert!(note.contains("OpenGL") && note.contains("Settings") && note.contains("DirectX 12"), "{note}");
+        assert_eq!(next_start_note(chosen, true), "");
     }
 
     #[test]

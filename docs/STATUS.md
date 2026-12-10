@@ -845,6 +845,9 @@ makes the next start take the next renderer: WARP, then Vulkan, then OpenGL, the
 wgpu error the app starts again by itself with the next one; after a native crash the person starts it.
 The renderer that opened the window is kept in `renderer` beside `desktop.log` for this app version,
 so an update tries DX12 first again. `WGPU_BACKEND` and `CRAFT_ANYTHING_RENDERER` still decide when set.
+Settings › General › "Draw the window with" picks a renderer by hand instead (`renderer` in config.toml:
+`automatic`, `dx12`, `warp`, `vulkan` or `gl`), from the next start; if a start with it never opens
+the window, the chain decides again (`chosen-renderer` beside `renderer`) until another is chosen.
 
 Checked live on an RX 6900 XT (Windows 11): a build that turned every DX12 start
 into #794's wgpu error went DX12 → WARP → Vulkan by itself in about 2 s, opened on Vulkan, kept it at the

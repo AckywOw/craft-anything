@@ -15,11 +15,21 @@
 //! The choice is kept for this app version only: an update starts from DX12 again, so a system that
 //! was fixed meanwhile is back on the fast way. `WGPU_BACKEND` and `CRAFT_ANYTHING_RENDERER` still
 //! decide when set, and then nothing here is used.
+//!
+//! The person may also choose a renderer in Settings (R5.2: a Radeon that keeps a core busy on DX12
+//! idles on OpenGL). Then every start uses it and the chain's file is left alone, unless a start
+//! with it never opened its window: that is kept in a second file beside the first ([`Mark`]), and
+//! from the next start the chain decides again, as with Automatic, until the person chooses
+//! something else (or the app is updated). Settings itself is never rewritten; the app says why
+//! the choice is set aside.
 
+use craft_anything_engine::settings::RendererChoice;
 use std::path::{Path, PathBuf};
 
 /// Beside the settings, with `desktop.log` and the start mark.
 const FILE: &str = "renderer";
+/// Beside it: the renderer chosen in Settings that the last start used, and whether it failed.
+const CHOSEN_FILE: &str = "chosen-renderer";
 /// The file's own format, so a later one can read it or start afresh.
 const FORMAT: u32 = 1;
 
@@ -38,24 +48,29 @@ pub enum Renderer {
 const CHAIN: [Renderer; 4] = [Renderer::Dx12, Renderer::Warp, Renderer::Vulkan, Renderer::Gl];
 
 impl Renderer {
-    pub fn name(self) -> &'static str {
+    /// The same renderer as Settings names it: its word and title are the ones used here.
+    pub fn choice(self) -> RendererChoice {
         match self {
-            Renderer::Dx12 => "dx12",
-            Renderer::Warp => "warp",
-            Renderer::Vulkan => "vulkan",
-            Renderer::Gl => "gl",
+            Renderer::Dx12 => RendererChoice::Dx12,
+            Renderer::Warp => RendererChoice::Warp,
+            Renderer::Vulkan => RendererChoice::Vulkan,
+            Renderer::Gl => RendererChoice::Gl,
         }
     }
 
-    /// What people read in the start-failure dialog.
+    /// The renderer chosen in Settings; `None` for Automatic.
+    pub fn chosen(choice: RendererChoice) -> Option<Self> {
+        CHAIN.into_iter().find(|r| r.choice() == choice)
+    }
+
+    pub fn name(self) -> &'static str {
+        self.choice().name()
+    }
+
+    /// What people read in the start-failure dialog (and in Settings).
     #[cfg_attr(not(windows), expect(dead_code, reason = "only Windows picks its renderer"))]
     pub fn title(self) -> &'static str {
-        match self {
-            Renderer::Dx12 => "DirectX 12",
-            Renderer::Warp => "Windows' software renderer",
-            Renderer::Vulkan => "Vulkan",
-            Renderer::Gl => "OpenGL",
-        }
+        self.choice().title()
     }
 
     fn from_name(name: &str) -> Option<Self> {
@@ -97,7 +112,149 @@ pub fn choose(remembered: Option<Renderer>, last_start_failed: bool) -> Renderer
 /// renderer's fault, and the next start moves on anyway), and only while there is a next one, so
 /// it never loops.
 pub fn relaunch_with(current: Renderer, error: &str) -> Option<Renderer> {
-    if error.to_ascii_lowercase().contains("wgpu") { current.next() } else { None }
+    if graphics_error(error) { current.next() } else { None }
+}
+
+fn graphics_error(error: &str) -> bool {
+    error.to_ascii_lowercase().contains("wgpu")
+}
+
+/// What the start before this one did with the renderer chosen in Settings, for this app version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// No choice was used (Automatic, or the environment decided), or the mark is another version's.
+    None,
+    /// A start used this choice; whether its window opened is the start mark's to say.
+    Trying(Renderer),
+    /// A start with this choice never opened its window: it is set aside until another is chosen.
+    Failed(Renderer),
+}
+
+/// The person's choice, set aside because a start with it never opened its window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetAside {
+    pub chosen: Renderer,
+    /// The start before this one is the one that failed with it (not an earlier one).
+    pub just_now: bool,
+}
+
+/// How this start draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    /// `WGPU_BACKEND` or `CRAFT_ANYTHING_RENDERER` decide.
+    Environment,
+    /// The renderer chosen in Settings; `then` is what the next start draws with if this one never
+    /// opens its window.
+    Chosen { renderer: Renderer, then: Renderer },
+    /// The chain, as with Automatic; `set_aside` when it stands in for a choice that failed.
+    Chain { renderer: Renderer, set_aside: Option<SetAside> },
+}
+
+/// The renderer for this start, in this order: the environment, the person's choice in Settings
+/// (`chosen`, `None` for Automatic) unless a start with it never opened its window, then the chain
+/// ([`choose`]). A choice that failed doesn't move the chain on, as the chain's own renderer wasn't
+/// the one that failed, unless it is that same renderer.
+pub fn decide(environment: bool, chosen: Option<Renderer>, mark: Mark, remembered: Option<Renderer>, last_start_failed: bool) -> Pick {
+    if environment {
+        return Pick::Environment;
+    }
+    match chosen {
+        Some(c) if mark == Mark::Failed(c) => {
+            Pick::Chain { renderer: choose(remembered, last_start_failed), set_aside: Some(SetAside { chosen: c, just_now: false }) }
+        }
+        Some(c) if last_start_failed && mark == Mark::Trying(c) => {
+            Pick::Chain { renderer: after_choice_failed(remembered, c), set_aside: Some(SetAside { chosen: c, just_now: true }) }
+        }
+        Some(c) => Pick::Chosen { renderer: c, then: after_choice_failed(remembered, c) },
+        None => Pick::Chain { renderer: choose(remembered, last_start_failed), set_aside: None },
+    }
+}
+
+/// The chain's renderer after a start with the chosen `failed` never opened its window: the chain
+/// stays where it was, unless it was on that same renderer.
+fn after_choice_failed(remembered: Option<Renderer>, failed: Renderer) -> Renderer {
+    choose(remembered, remembered.unwrap_or(Renderer::Dx12) == failed)
+}
+
+impl Pick {
+    /// The renderer this start draws with; `None` when the environment decides.
+    pub fn renderer(self) -> Option<Renderer> {
+        match self {
+            Pick::Environment => None,
+            Pick::Chosen { renderer, .. } | Pick::Chain { renderer, .. } => Some(renderer),
+        }
+    }
+
+    /// What the next start draws with if this one never opens its window.
+    pub fn after_failure(self) -> Option<Renderer> {
+        match self {
+            Pick::Environment => None,
+            Pick::Chosen { then, .. } => Some(then),
+            Pick::Chain { renderer, .. } => Some(choose(Some(renderer), true)),
+        }
+    }
+
+    /// Whether a start that failed before its window should start again at once, and with which
+    /// renderer (see [`relaunch_with`]). After the chosen renderer the chain takes over, and the
+    /// chain ends, so this never loops.
+    pub fn relaunch_with(self, error: &str) -> Option<Renderer> {
+        match self {
+            Pick::Environment => None,
+            Pick::Chosen { then, .. } => graphics_error(error).then_some(then),
+            Pick::Chain { renderer, .. } => relaunch_with(renderer, error),
+        }
+    }
+}
+
+fn chosen_file(dir: &Path) -> PathBuf {
+    dir.join(CHOSEN_FILE)
+}
+
+/// What the last start did with the chosen renderer, for this app version. A file from another
+/// version or format, or one that can't be read, means [`Mark::None`].
+pub fn mark(dir: &Path, app_version: &str) -> Mark {
+    let Ok(text) = std::fs::read_to_string(chosen_file(dir)) else { return Mark::None };
+    let mut format = None;
+    let mut version = None;
+    let mut renderer = None;
+    let mut state = None;
+    for line in text.lines() {
+        match line.split_once('=') {
+            Some(("format", v)) => format = v.trim().parse::<u32>().ok(),
+            Some(("app", v)) => version = Some(v.trim()),
+            Some(("renderer", v)) => renderer = Renderer::from_name(v.trim()),
+            Some(("state", v)) => state = Some(v.trim()),
+            _ => {}
+        }
+    }
+    match (format == Some(FORMAT) && version == Some(app_version), renderer, state) {
+        (true, Some(r), Some("trying")) => Mark::Trying(r),
+        (true, Some(r), Some("failed")) => Mark::Failed(r),
+        _ => Mark::None,
+    }
+}
+
+/// Keeps what this start does with the chosen renderer, before the window is asked for;
+/// [`Mark::None`] removes the file. Best effort, like [`remember`].
+pub fn set_mark(dir: &Path, app_version: &str, mark: Mark) {
+    let (renderer, state) = match mark {
+        Mark::None => {
+            if let Err(e) = std::fs::remove_file(chosen_file(dir))
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                log::warn!("couldn't clear the chosen renderer's mark: {e}");
+            }
+            return;
+        }
+        Mark::Trying(r) => (r, "trying"),
+        Mark::Failed(r) => (r, "failed"),
+    };
+    let text = format!("format={FORMAT}\napp={app_version}\nrenderer={}\nstate={state}\n", renderer.name());
+    if std::fs::create_dir_all(dir).is_ok()
+        && let Err(e) = craft_anything_platform::fs::write_atomic(&chosen_file(dir), text.as_bytes())
+    {
+        log::warn!("couldn't keep the chosen renderer's mark: {e}");
+    }
 }
 
 fn file(dir: &Path) -> PathBuf {
@@ -182,6 +339,103 @@ mod tests {
         std::fs::write(&not_a_folder, "").unwrap();
         remember(&not_a_folder, "0.4.0", Renderer::Gl);
         assert_eq!(remembered(&not_a_folder, "0.4.0"), None);
+    }
+
+    /// R5.2: the environment still wins, a renderer chosen in Settings beats the remembered chain
+    /// and leaves it where it was, and Automatic is the chain exactly as before.
+    #[test]
+    fn the_environment_beats_the_choice_and_the_choice_beats_the_chain() {
+        let remembered = [None, Some(Renderer::Dx12), Some(Renderer::Warp), Some(Renderer::Vulkan), Some(Renderer::Gl)];
+        for chosen in [None, Some(Renderer::Gl), Some(Renderer::Vulkan)] {
+            assert_eq!(decide(true, chosen, Mark::None, Some(Renderer::Vulkan), true), Pick::Environment);
+        }
+        for r in remembered {
+            for failed in [false, true] {
+                assert_eq!(
+                    decide(false, None, Mark::None, r, failed),
+                    Pick::Chain { renderer: choose(r, failed), set_aside: None },
+                    "Automatic: {r:?} {failed}"
+                );
+                let mark = Mark::Trying(Renderer::Warp); // A choice since changed back to Automatic.
+                assert_eq!(decide(false, None, mark, r, failed).renderer(), Some(choose(r, failed)));
+                let chosen = decide(false, Some(Renderer::Gl), Mark::None, r, failed);
+                assert!(matches!(chosen, Pick::Chosen { renderer: Renderer::Gl, .. }), "the choice beats {r:?}: {chosen:?}");
+            }
+        }
+        // A start with the choice that opened its window keeps the choice.
+        assert!(matches!(decide(false, Some(Renderer::Gl), Mark::Trying(Renderer::Gl), None, false), Pick::Chosen { renderer: Renderer::Gl, .. }));
+        // A failed start that used another choice says nothing against this one.
+        assert!(matches!(decide(false, Some(Renderer::Gl), Mark::Trying(Renderer::Vulkan), None, true), Pick::Chosen { renderer: Renderer::Gl, .. }));
+    }
+
+    /// Never locked out: a start with the chosen renderer that never opened its window hands the
+    /// next starts to the chain, which then moves on by its own failures, until another is chosen.
+    #[test]
+    fn a_chosen_renderer_that_failed_is_set_aside_for_the_chain() {
+        let just_failed = decide(false, Some(Renderer::Gl), Mark::Trying(Renderer::Gl), Some(Renderer::Dx12), true);
+        let Pick::Chain { renderer, set_aside: Some(set_aside) } = just_failed else { panic!("{just_failed:?}") };
+        assert_eq!((set_aside.chosen, set_aside.just_now), (Renderer::Gl, true));
+        assert_eq!(renderer, Renderer::Dx12, "DX12 didn't fail, OpenGL did: the chain stays where it was");
+        // The chain was on the same renderer that failed: it moves on from it.
+        assert_eq!(decide(false, Some(Renderer::Dx12), Mark::Trying(Renderer::Dx12), None, true).renderer(), Some(Renderer::Warp));
+        // While the mark stands, the chain decides as with Automatic, failures and all.
+        for (r, failed) in [(None, false), (Some(Renderer::Warp), true), (Some(Renderer::Vulkan), false)] {
+            let later = decide(false, Some(Renderer::Gl), Mark::Failed(Renderer::Gl), r, failed);
+            assert_eq!(later, Pick::Chain { renderer: choose(r, failed), set_aside: Some(SetAside { chosen: Renderer::Gl, just_now: false }) });
+        }
+        // Another choice is tried again.
+        assert!(matches!(decide(false, Some(Renderer::Vulkan), Mark::Failed(Renderer::Gl), None, false), Pick::Chosen { renderer: Renderer::Vulkan, .. }));
+    }
+
+    /// The dialog and the relaunch after a chosen renderer failed both go where the next start
+    /// will: the chain, not the choice and not the choice's neighbour.
+    #[test]
+    fn after_a_chosen_renderer_fails_the_next_start_is_the_chains() {
+        let wgpu = "internal error before the window was shown: wgpu error: Validation Error";
+        for remembered in [None, Some(Renderer::Warp), Some(Renderer::Gl)] {
+            for chosen in [Renderer::Dx12, Renderer::Vulkan, Renderer::Gl] {
+                let pick = decide(false, Some(chosen), Mark::None, remembered, false);
+                let next = decide(false, Some(chosen), Mark::Trying(chosen), remembered, true).renderer();
+                assert_eq!(pick.after_failure(), next, "{chosen:?} after {remembered:?}");
+                assert_eq!(pick.relaunch_with(wgpu), next);
+                assert_ne!(next, Some(chosen), "never the one that just failed");
+                assert_eq!(pick.relaunch_with("internal error before the window was shown: settings"), None);
+            }
+        }
+        let chain = decide(false, None, Mark::None, Some(Renderer::Warp), false);
+        assert_eq!(chain.relaunch_with(wgpu), relaunch_with(Renderer::Warp, wgpu), "the chain's own relaunch is unchanged");
+        assert_eq!(Pick::Environment.relaunch_with(wgpu), None);
+    }
+
+    #[test]
+    fn the_chosen_mark_is_kept_for_this_version_and_cleared() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("config");
+        assert_eq!(mark(&dir, "0.7.0"), Mark::None);
+        set_mark(&dir, "0.7.0", Mark::Trying(Renderer::Gl));
+        assert_eq!(mark(&dir, "0.7.0"), Mark::Trying(Renderer::Gl));
+        assert_eq!(remembered(&dir, "0.7.0"), None, "the chain's file isn't touched");
+        set_mark(&dir, "0.7.0", Mark::Failed(Renderer::Gl));
+        assert_eq!(mark(&dir, "0.7.0"), Mark::Failed(Renderer::Gl));
+        assert_eq!(mark(&dir, "0.7.1"), Mark::None, "an update tries the choice again");
+        set_mark(&dir, "0.7.0", Mark::None);
+        assert_eq!(mark(&dir, "0.7.0"), Mark::None);
+        set_mark(&dir, "0.7.0", Mark::None);
+        for text in ["", "format=1\napp=0.7.0\nrenderer=gl\nstate=maybe", "format=1\napp=0.7.0\nrenderer=metal\nstate=failed", "\u{0}\u{ff}"] {
+            std::fs::write(chosen_file(&dir), text).unwrap();
+            assert_eq!(mark(&dir, "0.7.0"), Mark::None, "{text:?}");
+        }
+    }
+
+    /// Settings shows the engine's titles and stores its words; the app's are the same ones.
+    #[test]
+    fn every_choice_but_automatic_is_a_renderer_with_the_same_word_and_title() {
+        let renderers: Vec<Renderer> = RendererChoice::ALL.into_iter().filter_map(Renderer::chosen).collect();
+        assert_eq!(renderers, CHAIN, "each renderer once, Automatic none");
+        for r in CHAIN {
+            assert_eq!(Renderer::chosen(r.choice()), Some(r));
+            assert_eq!(Renderer::from_name(r.choice().name()), Some(r), "the remembered file reads Settings' words");
+        }
     }
 
     #[test]

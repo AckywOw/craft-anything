@@ -526,6 +526,9 @@ pub struct CraftApp {
     pub settings: Settings,
     /// Run once after the first frames have been drawn and shown (see [`CraftApp::after_first_frames`]).
     first_frames: Option<FirstFrames>,
+    /// The renderer chosen in Settings that this start set aside, as a start with it never opened
+    /// the window (Windows; see [`CraftApp::renderer_choice_set_aside`]).
+    pub(crate) renderer_set_aside: Option<craft_anything_engine::settings::RendererChoice>,
     /// Write settings to disk (off in tests and snapshots).
     pub persist: bool,
     /// Never open native dialogs (tests and snapshots).
@@ -748,6 +751,7 @@ impl CraftApp {
             state: UiState::default(),
             settings,
             first_frames: None,
+            renderer_set_aside: None,
             persist: true,
             headless: false,
             #[cfg(target_os = "macos")]
@@ -882,6 +886,23 @@ impl CraftApp {
     /// a graphics driver that crashes while presenting does so after that (#74).
     pub fn after_first_frames(&mut self, done: impl FnOnce() + Send + 'static) {
         self.first_frames = Some(FirstFrames { drawn: 0, done: Box::new(done) });
+    }
+
+    /// Windows, at start: the renderer `chosen` in Settings is set aside, as a start with it never
+    /// opened the window, and the window draws as Automatic would. Settings says so beside the
+    /// choice; `just_now` (the start before this one failed with it) also says so here at once.
+    pub fn renderer_choice_set_aside(&mut self, chosen: craft_anything_engine::settings::RendererChoice, just_now: bool) {
+        self.renderer_set_aside = Some(chosen);
+        if just_now {
+            let renderer = tr(chosen.title());
+            self.toast(
+                i18n::trf(
+                    "The window couldn't open with {renderer}, the renderer chosen in Settings, so Craft Anything draws it as Automatic would until you choose another one in Settings › General.",
+                    &[("renderer", &renderer)],
+                ),
+                true,
+            );
+        }
     }
 
     /// Restore remembered preferences.

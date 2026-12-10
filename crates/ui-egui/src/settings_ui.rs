@@ -401,6 +401,10 @@ fn general(app: &mut CraftApp, ui: &mut Ui) {
             }
         });
     });
+    // Only Windows picks its renderer; elsewhere the setting is kept but changes nothing.
+    if cfg!(windows) {
+        renderer(app, ui);
+    }
     row(
         ui,
         "Raw agent stream",
@@ -416,6 +420,31 @@ fn general(app: &mut CraftApp, ui: &mut Ui) {
             app.state.settings_open = false;
             app.settings_changed();
         }
+    });
+}
+
+/// How the window draws (R5.2), read at the next start. A choice that start set aside, as a start
+/// with it never opened the window, is said under it.
+fn renderer(app: &mut CraftApp, ui: &mut Ui) {
+    use craft_anything_engine::settings::RendererChoice;
+    let label = |choice: RendererChoice| if choice == RendererChoice::Automatic { tr("Automatic (recommended)") } else { tr(choice.title()) };
+    let mut sub =
+        tr("Takes effect the next time Craft Anything starts. Change this only if the window flickers, stays blank or keeps the processor busy while idle.");
+    if app.renderer_set_aside.is_some_and(|c| c == app.settings.renderer) {
+        let renderer = label(app.settings.renderer);
+        let failed = trf("{renderer} couldn't open the window, so it draws as Automatic would until you choose another one.", &[("renderer", &renderer)]);
+        sub = format!("{failed} {sub}");
+    }
+    one_control_with_subtitle(ui, "Draw the window with", &sub, |ui| {
+        let r = widgets::dropdown("renderer").selected_text(label(app.settings.renderer)).show_ui(ui, |ui| {
+            for choice in RendererChoice::ALL {
+                if widgets::menu_item(ui, app.settings.renderer == choice, label(choice)).clicked() && app.settings.renderer != choice {
+                    app.settings.renderer = choice;
+                    app.settings_changed();
+                }
+            }
+        });
+        label_from_row(r.response, ui);
     });
 }
 
@@ -2012,6 +2041,40 @@ mod tests {
         // Korean, the language this was found in, has the line.
         let ko = crate::i18n::LANGUAGES.iter().find(|l| l.code == "ko").unwrap();
         assert!(ko.source.contains("Couldn't save your settings.\t설정을 저장하지 못했습니다."));
+    }
+
+    /// R5.2: a renderer chosen in Settings that the start set aside is said beside the choice, and
+    /// only while it is still the choice (another one is tried at the next start).
+    #[test]
+    fn renderer_choice_set_aside_is_said_only_while_it_is_the_choice() {
+        use craft_anything_engine::settings::RendererChoice;
+        let mut app = demo::app(demo::engine(craft_anything_engine::Mode::Beginner, true));
+        let context = egui::Context::default();
+        theme::install_fonts(&context);
+        let text = |app: &mut CraftApp| {
+            let mut output = context.run_ui(Default::default(), |ui| renderer(app, ui));
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::epaint::Shape::Text(text) => Some(text.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        app.settings.renderer = RendererChoice::Gl;
+        let shown = text(&mut app);
+        assert!(shown.contains("OpenGL") && !shown.contains("couldn't open"), "{shown}");
+        app.renderer_choice_set_aside(RendererChoice::Gl, false);
+        assert!(app.state.toasts.is_empty(), "only the start right after the failure says it at once");
+        assert!(text(&mut app).contains("OpenGL couldn't open the window"));
+        app.settings.renderer = RendererChoice::Vulkan;
+        let other = text(&mut app);
+        assert!(other.contains("Vulkan") && !other.contains("couldn't open"), "another choice is tried: {other}");
+        app.renderer_choice_set_aside(RendererChoice::Gl, true);
+        assert_eq!(app.state.toasts.len(), 1, "said at once after the start that failed");
     }
 
     #[test]
