@@ -169,9 +169,22 @@ pub(super) fn telling(owed: LimitsToTell, f: &Facts, auto_mode: bool, ask_new: b
     }
 }
 
-/// An amount of dollars someone typed ("25", "$12.50"), if it is one the limit may be.
+/// An amount of dollars someone typed ("25", "$12.50", "1,250"), if it is one the limit may be. A
+/// comma is taken only as a thousands separator (each group after the first has three digits), so
+/// "12,50" or "1,2" isn't an amount, rather than being read as 1250 or 12.
 pub(super) fn amount(text: &str) -> Option<f64> {
-    let n: f64 = text.trim().trim_start_matches('$').trim().replace(',', "").parse().ok()?;
+    let t = text.trim();
+    let t = t.strip_prefix('$').unwrap_or(t).trim();
+    let (whole, cents) = t.split_once('.').map_or((t, None), |(w, c)| (w, Some(c)));
+    let digits = |g: &str| !g.is_empty() && g.bytes().all(|b| b.is_ascii_digit());
+    let mut groups = whole.split(',');
+    let first = groups.next()?;
+    let grouped = whole.contains(',');
+    if (grouped && (!digits(first) || first.len() > 3)) || !groups.all(|g| g.len() == 3 && digits(g)) || cents.is_some_and(|c| c.contains(',')) {
+        return None;
+    }
+    let plain = whole.replace(',', "");
+    let n: f64 = cents.map_or_else(|| plain.clone(), |c| format!("{plain}.{c}")).parse().ok()?;
     (n.is_finite() && (0.0..=MAX_LIMIT).contains(&n)).then_some(n)
 }
 
@@ -195,18 +208,52 @@ pub(super) fn reply(owed: LimitsToTell, f: &Facts, answer: &Answer) -> Reply {
     }
 }
 
-/// The card asking how much, after "Another amount".
-pub(super) fn amount_card() -> Card {
+/// What an answer to the card asking how much asks for: that amount, or to be asked again.
+pub(super) fn reply_amount(answer: &Answer) -> Reply {
+    answer.choice.as_deref().or(answer.text.as_deref()).and_then(amount).map_or(Reply::AskAmount, |n| Reply::Spending(Some(n)))
+}
+
+/// The card asking how much, after "Another amount"; `refused`: what was typed before, which
+/// wasn't an amount the limit may be.
+pub(super) fn amount_card(refused: Option<&str>) -> Card {
+    let why = refused.map_or_else(String::new, |t| format!("\"{}\" isn't an amount from $0 to {}, so it wasn't taken. ", t.trim(), usd(MAX_LIMIT)));
     Card {
         title: "How much may API keys be billed for this project's builds?".into(),
-        detail: format!("Type an amount in dollars, up to {}. A build stops and asks once API keys were billed this much for this project.", usd(MAX_LIMIT)),
+        detail: format!(
+            "{why}Type an amount in dollars, up to {}. A build stops and asks once API keys were billed this much for this project.",
+            usd(MAX_LIMIT)
+        ),
         choices: Vec::new(),
         allow_text: true,
     }
 }
 
 /// Said in the feed after Change.
-pub(super) const CHANGE_LINE: &str = "Change them under Build limits on this project's page (or with project_build_budget and project_command_limit). The card asks again with what you set, and the build starts when you pick Start.";
+pub(super) const CHANGE_LINE: &str =
+    "Change them under Build limits on this project's page (or with project_build_budget and project_command_limit), then press Start on the next card.";
+
+/// The card after Change: it lists no values, which would be out of date once the person changes
+/// them, and waits for Start.
+pub(super) fn after_change_card() -> Card {
+    Card {
+        title: "Set this project's limits, then press Start".into(),
+        detail: format!(
+            "Set them under {WHERE_TO_CHANGE} (or with project_build_budget and project_command_limit), then press Start. The build starts with the limits saved then, and its feed names them."
+        ),
+        choices: vec![START.into()],
+        allow_text: false,
+    }
+}
+
+/// What an answer to the card after Change asks for: only Start starts the build.
+pub(super) fn reply_after_change(answer: &Answer) -> Reply {
+    if answer.choice.as_deref() == Some(START) { Reply::Start { every: false } } else { Reply::Change }
+}
+
+/// The feed line when the build starts from a card: the limits in effect as saved now.
+pub(super) fn starting_line(f: &Facts) -> String {
+    format!("Starting with this project's limits as saved now: {}.", limits_words(f).join("; "))
+}
 
 /// Why the build didn't start: nobody answered the card in time (`timed_out`), or it was asked
 /// as often as it may be without a Start.
@@ -254,5 +301,15 @@ mod tests {
         assert_eq!(reply(LimitsToTell::Changed, &facts(true, true, None), &typed), Reply::Spending(Some(25.0)));
         assert_eq!(amount("lots"), None);
         assert_eq!(amount("-3"), None);
+    }
+
+    /// A comma is a thousands separator only: "12,50" and "1,2" aren't read as 1250 and 12.
+    #[test]
+    fn a_comma_is_only_a_thousands_separator() {
+        assert_eq!(amount("1,250"), Some(1250.0));
+        assert_eq!(amount("$1,234.50"), Some(1234.5));
+        for not in ["12,50", "1,2", ",250", "1250,", "1,2345", "12.5,0", "10001"] {
+            assert_eq!(amount(not), None, "{not}");
+        }
     }
 }

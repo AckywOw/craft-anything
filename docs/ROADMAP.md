@@ -638,7 +638,7 @@ Every round spends the person's money or quota. One that can't do anything shoul
       `craft.json` version 10 keeps what a project still has to be told (`limits_to_tell`: `new`
       for a project made by the app, CLI or MCP, `changed` for one from before). A new project's
       first build names the limits that hold its builder, with **Start**, **Start, and use these
-      for every new project** and **Change** (which says where to set them and asks again);
+      for every new project** and **Change** (then a card with only Start says to set them on the project's page; on Start the feed names the limits as saved);
       Settings › Builds has "Show the limits before a new project's first build". A project from
       before says once that the command time limit is now the one in effect and where to raise
       it, and offers a builder on an API key with no spending limit the Settings amount,

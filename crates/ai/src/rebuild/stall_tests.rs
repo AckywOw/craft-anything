@@ -800,16 +800,20 @@ struct LimitsRun {
     end: Result<String, ToolError>,
 }
 
+/// What the person answers to a limits card, after doing whatever else they do with the project
+/// folder while it waits.
+type LimitsAnswer = Box<dyn FnOnce(&Path) -> Answer + Send>;
+
 /// Runs one build on `worker` with a builder billed to an API key (`key_billed`) or on a server of
 /// the person's own. A person answers the cards in turn with `answers`, and any after them with an
 /// empty answer (an approval is refused).
-fn run_limits_build(mut worker: Worker, ws: &mut Workspace, key_billed: bool, answers: Vec<Answer>) -> LimitsRun {
+fn run_limits_build(mut worker: Worker, ws: &mut Workspace, key_billed: bool, answers: Vec<LimitsAnswer>) -> LimitsRun {
     let (tx, rx) = std::sync::mpsc::channel();
     worker.tx = tx;
     let seen: Arc<Mutex<Vec<Vec<Msg>>>> = Arc::default();
     let done = Arc::new(AtomicBool::new(false));
     let person = {
-        let (inbox, done, seen) = (Inbox::new(ws.inbox_dir()), Arc::clone(&done), Arc::clone(&seen));
+        let (inbox, root, done, seen) = (Inbox::new(ws.inbox_dir()), ws.root.clone(), Arc::clone(&done), Arc::clone(&seen));
         std::thread::spawn(move || {
             let mut answers = answers.into_iter();
             let mut cards = Vec::new();
@@ -821,7 +825,7 @@ fn run_limits_build(mut worker: Worker, ws: &mut Workspace, key_billed: bool, an
                     let sent = seen.lock().unwrap_or_else(PoisonError::into_inner).len();
                     let answer = match r.kind {
                         craft_anything_engine::inbox::RequestKind::Approval => Answer { allow: Some(false), ..Default::default() },
-                        craft_anything_engine::inbox::RequestKind::Question => answers.next().unwrap_or_default(),
+                        craft_anything_engine::inbox::RequestKind::Question => answers.next().map(|a| a(&root)).unwrap_or_default(),
                     };
                     inbox.answer(&r.id, &answer).unwrap();
                     cards.push((r, sent));
@@ -858,12 +862,22 @@ fn run_limits_build(mut worker: Worker, ws: &mut Workspace, key_billed: bool, an
     LimitsRun { cards, sent, lines, end }
 }
 
-fn choice(c: &str) -> Answer {
-    Answer { choice: Some(c.into()), ..Default::default() }
+fn choice(c: &str) -> LimitsAnswer {
+    let c = c.to_string();
+    Box::new(move |_| Answer { choice: Some(c), ..Default::default() })
+}
+
+fn typed(t: &str) -> LimitsAnswer {
+    let t = t.to_string();
+    Box::new(move |_| Answer { text: Some(t), ..Default::default() })
 }
 
 fn owes(ws: &Workspace) -> Option<craft_anything_engine::workspace::LimitsToTell> {
     Workspace::open(&ws.root).unwrap().manifest.limits_to_tell
+}
+
+fn saved_budget(ws: &Workspace) -> Option<f64> {
+    Workspace::open(&ws.root).unwrap().manifest.build_budget()
 }
 
 /// A worker whose session has Auto mode off, so cards are shown.
@@ -874,15 +888,25 @@ fn asking(ws: &Workspace) -> Worker {
 }
 
 /// R5.3: a new project's first build shows the limits it will use before any builder turn and
-/// waits; Change asks again, and only Start lets it build. Told once, it isn't owed any more.
+/// waits. After Change the next card lists no values (they would be out of date) and only Start
+/// lets it build; the feed then names the limits as saved at that moment.
 #[test]
 fn a_new_projects_first_build_names_its_limits_and_starts_only_on_start() {
     let dir = tempfile::tempdir().unwrap();
     let mut ws = owing(dir.path(), craft_anything_engine::workspace::LimitsToTell::New);
-    let run = run_limits_build(asking(&ws), &mut ws, true, vec![choice(limits::CHANGE), choice(limits::START)]);
+    ws.set_person(|m| m.build_budget_usd = Some(10.0)).unwrap();
+    let change: LimitsAnswer = Box::new(|root| {
+        // The person changes the limit on the project's page after pressing Change.
+        Workspace::open(root).unwrap().set_person(|m| m.build_budget_usd = Some(5.0)).unwrap();
+        Answer { choice: Some(limits::CHANGE.into()), ..Default::default() }
+    });
+    let run = run_limits_build(asking(&ws), &mut ws, true, vec![change, choice(limits::START)]);
     assert_eq!(run.cards.len(), 2, "Change asks again: {:?}", run.cards);
     assert!(run.cards.iter().all(|(r, sent)| *sent == 0 && r.choices.iter().any(|c| c == limits::START)), "{:?}", run.cards);
+    let (after, _) = &run.cards[1];
+    assert!(after.choices == [limits::START] && !after.detail.contains('$'), "no values that may be out of date: {after:?}");
     assert!(run.lines.iter().any(|l| l == limits::CHANGE_LINE), "{:?}", run.lines);
+    assert!(run.lines.iter().any(|l| l.starts_with("Starting with") && l.contains("$5.00")), "what starts is shown: {:?}", run.lines);
     assert!(run.sent > 0, "Start lets it build: {:?}", run.end);
     assert_eq!(owes(&ws), None);
 }
@@ -944,15 +968,15 @@ fn auto_mode_names_the_limits_in_the_feed_instead_of_asking() {
 }
 
 /// A project from before the limits changed is told once, before its next builder turn, and a
-/// builder billed to an API key is offered a spending limit: the Settings amount, another one, or
-/// none, as it had.
+/// builder billed to an API key is offered a spending limit: the Settings amount, another one
+/// (asked again while what is typed isn't one), or none, as it had.
 #[test]
 fn an_older_project_is_told_once_and_offered_a_spending_limit() {
     use craft_anything_engine::workspace::LimitsToTell::Changed;
     let offered = craft_anything_engine::Settings::default().build.spending_limit().unwrap();
-    let cases: [(Vec<Answer>, Option<f64>); 3] = [
+    let cases: [(Vec<LimitsAnswer>, Option<f64>); 3] = [
         (vec![choice(&spending::usd(offered))], Some(offered)),
-        (vec![choice(limits::ANOTHER_AMOUNT), Answer { text: Some("25".into()), ..Default::default() }], Some(25.0)),
+        (vec![choice(limits::ANOTHER_AMOUNT), typed("10001"), typed("25")], Some(25.0)),
         (vec![choice(limits::NO_LIMIT)], None),
     ];
     for (answers, want) in cases {
@@ -960,11 +984,43 @@ fn an_older_project_is_told_once_and_offered_a_spending_limit() {
         let mut ws = owing(dir.path(), Changed);
         let run = run_limits_build(asking(&ws), &mut ws, true, answers);
         assert!(run.cards.first().is_some_and(|(r, sent)| *sent == 0 && r.choices.iter().any(|c| c == limits::NO_LIMIT)), "{:?}", run.cards);
-        assert_eq!(Workspace::open(&ws.root).unwrap().manifest.build_budget(), want);
+        assert_eq!(saved_budget(&ws), want);
         assert!(run.sent > 0 && owes(&ws).is_none(), "{:?}", run.end);
         let again = run_limits_build(asking(&ws), &mut ws, true, Vec::new());
         assert!(again.cards.is_empty(), "told once: {:?}", again.cards);
     }
+}
+
+/// Only "No limit" leaves a project without one: another amount that is never a valid one asks
+/// again, saying why, and then stops the build before any turn with the card still owed.
+#[test]
+fn another_amount_that_is_never_valid_stops_the_build_without_leaving_no_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = owing(dir.path(), craft_anything_engine::workspace::LimitsToTell::Changed);
+    let run = run_limits_build(asking(&ws), &mut ws, true, vec![choice(limits::ANOTHER_AMOUNT), typed("10001"), typed("12,50")]);
+    assert!(run.cards.last().is_some_and(|(r, _)| r.detail.contains("\"10001\" isn't an amount")), "{:?}", run.cards);
+    assert!(run.end.as_ref().is_err_and(|e| e.message.contains("didn't start")), "{:?}", run.end);
+    assert_eq!((run.sent, saved_budget(&ws), owes(&ws)), (0, None, Some(craft_anything_engine::workspace::LimitsToTell::Changed)));
+}
+
+/// A project file that can't be read when the answer is saved stops the build with nothing
+/// written: the run's copy may be older than a limit the person set while the card waited.
+#[test]
+fn an_unreadable_project_file_when_the_offer_is_taken_stops_the_build_and_writes_nothing() {
+    use craft_anything_engine::workspace::MANIFEST;
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = owing(dir.path(), craft_anything_engine::workspace::LimitsToTell::Changed);
+    let saved = std::fs::read(ws.root.join(MANIFEST)).unwrap();
+    let offer = spending::usd(craft_anything_engine::Settings::default().build.spending_limit().unwrap());
+    let damage: LimitsAnswer = Box::new(move |root| {
+        std::fs::write(root.join(MANIFEST), b"{ not json").unwrap();
+        Answer { choice: Some(offer), ..Default::default() }
+    });
+    let run = run_limits_build(asking(&ws), &mut ws, true, vec![damage]);
+    assert!(run.end.is_err() && run.sent == 0, "{:?}", run.end);
+    assert_eq!(std::fs::read(ws.root.join(MANIFEST)).unwrap(), b"{ not json", "nothing written over it");
+    std::fs::write(ws.root.join(MANIFEST), saved).unwrap();
+    assert_eq!((saved_budget(&ws), owes(&ws)), (None, Some(craft_anything_engine::workspace::LimitsToTell::Changed)));
 }
 
 /// A builder that isn't billed to an API key is told only about the command time limit: no
@@ -978,5 +1034,5 @@ fn an_older_project_on_a_builder_not_billed_to_a_key_isnt_offered_a_spending_lim
     assert_eq!((card.choices.as_slice(), *sent), (&[limits::GOT_IT.to_string()][..], 0));
     assert!(!card.detail.contains("spending") && card.detail.contains("command"), "{}", card.detail);
     assert!(run.sent > 0 && owes(&ws).is_none());
-    assert_eq!(Workspace::open(&ws.root).unwrap().manifest.build_budget(), None);
+    assert_eq!(saved_budget(&ws), None);
 }

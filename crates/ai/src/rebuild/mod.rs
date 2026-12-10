@@ -1559,47 +1559,71 @@ impl Worker {
 
     /// R5.3: what the project still has to be told about its build limits, before the build does
     /// anything else ([`limits`]): a card that waits for the person, or a line in the feed. A card
-    /// nobody answers in time stops the build without starting it, and the project still owes it.
+    /// nobody answers in time, or never answered with what it asks for, stops the build without
+    /// starting it, and the project still owes it. So does a project file that can't be read when
+    /// the answer is saved: the run's own copy may be older than a limit the person set meanwhile.
     fn tell_limits(&mut self, ws: &mut Workspace, config: &crate::BackendConfig) -> Result<(), ToolError> {
+        /// The card shown next.
+        enum Asking {
+            /// The card `limits::telling` gives.
+            First,
+            /// After Change: set them on the project's page, then Start.
+            AfterChange,
+            /// How much, after "Another amount"; with what was typed before when it wasn't an amount.
+            Amount(Option<String>),
+        }
         // As saved now: a card answered in another run, or by the person meanwhile, isn't asked again.
         let owed = Workspace::open(&ws.root).map_or(ws.manifest.limits_to_tell, |now| now.manifest.limits_to_tell);
         let Some(owed) = owed else { return Ok(()) };
         let commands_by_us = crate::cli_agents::grants::shell_limit(config).by_us();
+        let told = |ws: &mut Workspace| {
+            ws.try_set_person(|m| {
+                m.limits_to_tell = None;
+                Ok(())
+            })
+        };
+        let mut asking = Asking::First;
         for _ in 0..LIMITS_CARDS {
             let (facts, auto_mode, ask_new) = self.limit_facts(ws, commands_by_us);
-            let card = match limits::telling(owed, &facts, auto_mode, ask_new) {
-                limits::Telling::Line(text) => {
-                    self.emit(RunEvent::Agent(AgentEvent::Status { text }));
-                    return ws.set_person(|m| m.limits_to_tell = None);
-                }
-                limits::Telling::Card(card) => card,
+            let card = match &asking {
+                Asking::First => match limits::telling(owed, &facts, auto_mode, ask_new) {
+                    limits::Telling::Line(text) => {
+                        self.emit(RunEvent::Agent(AgentEvent::Status { text }));
+                        return told(ws);
+                    }
+                    limits::Telling::Card(card) => card,
+                },
+                Asking::AfterChange => limits::after_change_card(),
+                Asking::Amount(refused) => limits::amount_card(refused.as_deref()),
             };
             self.emit(RunEvent::Agent(AgentEvent::Status { text: "Waiting for your answer about this project's build limits…".into() }));
             let Some(answer) = self.ask_card(&card)? else { return Err(limits::not_started(owed, true)) };
-            match limits::reply(owed, &facts, &answer) {
+            let reply = match &asking {
+                Asking::First => limits::reply(owed, &facts, &answer),
+                Asking::AfterChange => limits::reply_after_change(&answer),
+                Asking::Amount(_) => limits::reply_amount(&answer),
+            };
+            match reply {
                 limits::Reply::Start { every } => {
                     if every {
                         self.stop_asking_new_projects();
                     }
-                    return ws.set_person(|m| m.limits_to_tell = None);
+                    told(ws)?;
+                    // What starts is always shown: the limits as saved now, after any change.
+                    let (facts, ..) = self.limit_facts(ws, commands_by_us);
+                    self.emit(RunEvent::Agent(AgentEvent::Status { text: limits::starting_line(&facts) }));
+                    return Ok(());
                 }
-                limits::Reply::Change => self.emit(RunEvent::Agent(AgentEvent::Status { text: limits::CHANGE_LINE.into() })),
-                limits::Reply::Told => return ws.set_person(|m| m.limits_to_tell = None),
+                limits::Reply::Change => {
+                    self.emit(RunEvent::Agent(AgentEvent::Status { text: limits::CHANGE_LINE.into() }));
+                    asking = Asking::AfterChange;
+                }
+                limits::Reply::Told => return told(ws),
                 limits::Reply::Spending(limit) => return self.set_offered_spending(ws, limit),
+                // Only "No limit" leaves none: anything that isn't an amount is asked about again.
                 limits::Reply::AskAmount => {
-                    let Some(answer) = self.ask_card(&limits::amount_card())? else { return Err(limits::not_started(owed, true)) };
-                    return match answer.choice.as_deref().or(answer.text.as_deref()).and_then(limits::amount) {
-                        Some(n) => self.set_offered_spending(ws, Some(n)),
-                        None => {
-                            self.emit(RunEvent::Agent(AgentEvent::Status {
-                                text: format!(
-                                    "That isn't an amount from $0 to {}, so this project keeps no spending limit. Set one under Build limits on this project's page.",
-                                    spending::usd(spending::MAX_LIMIT)
-                                ),
-                            }));
-                            ws.set_person(|m| m.limits_to_tell = None)
-                        }
-                    };
+                    let typed = answer.choice.or(answer.text).filter(|_| matches!(asking, Asking::Amount(_)));
+                    asking = Asking::Amount(typed);
                 }
             }
         }
@@ -1658,13 +1682,15 @@ impl Worker {
     }
 
     /// The spending limit picked on the changed-limits card, which is offered only to a project
-    /// with none. One the person set while the card waited is theirs, and stays.
+    /// with none. One the person set while the card waited is theirs, and stays; a project file
+    /// that can't be read now stops the build with nothing written.
     fn set_offered_spending(&mut self, ws: &mut Workspace, limit: Option<f64>) -> Result<(), ToolError> {
-        ws.set_person(|m| {
+        ws.try_set_person(|m| {
             if m.build_budget_usd.is_none() {
                 m.build_budget_usd = limit;
             }
             m.limits_to_tell = None;
+            Ok(())
         })?;
         let text = match ws.manifest.build_budget() {
             Some(limit) => format!("This project's spending limit is {}.", spending::usd(limit)),
