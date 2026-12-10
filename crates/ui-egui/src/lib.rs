@@ -1297,7 +1297,13 @@ impl CraftApp {
             ("project_play", Ok(v)) if !v["closed_at_once"].is_null() => self.toast(pins::quit_at_once(&v), true),
             ("project_play", Ok(_)) => self.toast(tr("Starting… it opens in its own window."), false),
             ("project_play", Err(e)) => self.toast(format!("{} {}", tr("Couldn't start it."), e.for_people()), true),
-            ("project_assets_budget" | "project_assets_allow", Ok(_)) => self.assets_changed(),
+            (
+                "project_assets_budget"
+                | "project_assets_allow"
+                | craft_anything_engine::tools::project_tools::BUILD_BUDGET_TOOL
+                | craft_anything_engine::tools::project_tools::COMMAND_LIMIT_TOOL,
+                Ok(_),
+            ) => self.assets_changed(),
             (craft_anything_engine::tools::project_tools::USAGE_RESET_TOOL, r) => self.usage_reset(r),
             ("rebuild_question_ask", r) => self.question_done(r),
             ("project_build_finish", Ok(v)) => {

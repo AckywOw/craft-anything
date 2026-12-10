@@ -14,7 +14,7 @@ use craft_anything_ai::rebuild::feed::{self, apply};
 use craft_anything_ai::rebuild::{self, AppKind, KindRegistry, KindWords, Note, RebuildRun, RunEvent, RunOptions, Started, Step, Stopped, TargetKind};
 use craft_anything_engine::inbox::{Answer, Inbox, Request, RequestKind};
 use craft_anything_engine::outputs::CargoEnv;
-use craft_anything_engine::tools::project_tools::USAGE_RESET_TOOL;
+use craft_anything_engine::tools::project_tools::{BUILD_BUDGET_TOOL, COMMAND_LIMIT_TOOL, USAGE_RESET_TOOL};
 use craft_anything_engine::workspace::{CheckResult, Status, TargetRef, Workspace, suggest_name};
 use egui::{Color32, RichText, Ui, Vec2};
 use std::path::{Path, PathBuf};
@@ -1161,12 +1161,135 @@ impl CraftApp {
         }
     }
 
-    /// After project_assets_budget or project_assets_allow: show the project's new settings.
+    /// After project_assets_budget, project_assets_allow, project_build_budget or
+    /// project_command_limit: show the project's new settings.
     pub(crate) fn assets_changed(&mut self) {
         if let Some(ws) = self.workspace.as_mut() {
             let _ = ws.reload();
         }
         self.refresh_side_panel();
+    }
+
+    /// Set the open project's build spending limit (`None`: no limit), through the
+    /// project_build_budget tool.
+    fn set_build_budget(&mut self, root: &Path, limit: Option<f64>) {
+        let params = match limit {
+            Some(usd) => serde_json::json!({"project": root, "budget_usd": usd}),
+            None => serde_json::json!({"project": root, "no_limit": true}),
+        };
+        self.act(BUILD_BUDGET_TOOL, params, tr("Set a project's build spending limit"));
+    }
+
+    /// Set the open project's own command time limit (`None`: the one in Settings), through the
+    /// project_command_limit tool.
+    fn set_command_limit(&mut self, root: &Path, minutes: Option<u32>) {
+        let params = match minutes {
+            Some(m) => serde_json::json!({"project": root, "minutes": m}),
+            None => serde_json::json!({"project": root, "from_settings": true}),
+        };
+        self.act(COMMAND_LIMIT_TOOL, params, tr("Set a project's command time limit"));
+    }
+}
+
+/// The spending limits offered on the project page; another amount is set with the CLI.
+const SPENDING_CHOICES: [f64; 5] = [5.0, 10.0, 25.0, 50.0, 100.0];
+/// The command time limits offered on the project page, in minutes.
+const COMMAND_CHOICES: [u32; 7] = [10, 20, 30, 60, 120, 240, 480];
+
+/// "45 min", "2 h", "1 h 30 min".
+fn minutes_words(minutes: u64) -> String {
+    let (h, m) = (minutes / 60, minutes % 60);
+    match (h, m) {
+        (0, m) => trf("{n} min", &[("n", &m.to_string())]),
+        (h, 0) => trf("{n} h", &[("n", &h.to_string())]),
+        (h, m) => format!("{} {}", trf("{n} h", &[("n", &h.to_string())]), trf("{n} min", &[("n", &m.to_string())])),
+    }
+}
+
+/// A limit's name and its drop-down, the drop-down named by the label beside it.
+fn limit_choice(ui: &mut Ui, label: &str, id: &str, selected: String, add: impl FnOnce(&mut Ui)) {
+    let t = Tokens::get(ui.ctx());
+    ui.horizontal_wrapped(|ui| {
+        let name = ui.label(RichText::new(tr(label)).color(t.text));
+        let r = widgets::dropdown(id).selected_text(selected).show_ui(ui, add);
+        r.response.labelled_by(name.id);
+    });
+}
+
+/// A plain note under a limit.
+fn limit_note(ui: &mut Ui, text: String) {
+    let t = Tokens::get(ui.ctx());
+    ui.add(egui::Label::new(RichText::new(text).color(t.text_dim).size(theme::CAPTION).line_height(Some(theme::leading(theme::CAPTION)))).wrap());
+}
+
+/// The project's two build limits (#399, #2429), each with a way to change it through its tool:
+/// what builds billed to an API key may spend and what they were billed so far, and how long one
+/// of the builder's commands may run. Each says when the chosen builder isn't held by it.
+fn limits_card(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
+    let m = &ws.manifest;
+    let builder = app.resolve_builder(m.builder.as_deref()).and_then(|name| app.backends.iter().find(|b| b.name == name).cloned());
+    widgets::caption(ui, "Build limits");
+    ui.add_space(theme::space::SM);
+    // The spending limit, and what API keys were billed so far.
+    let limit = m.build_budget();
+    let shown = limit.map_or_else(|| tr("No limit"), |usd| format!("${usd:.2}"));
+    let mut pick_budget = None;
+    limit_choice(ui, "Spending limit", "project-build-budget", shown, |ui| {
+        if widgets::menu_item(ui, limit.is_none(), tr("No limit")).clicked() && limit.is_some() {
+            pick_budget = Some(None);
+        }
+        for usd in SPENDING_CHOICES {
+            let on = limit.is_some_and(|l| (l - usd).abs() < 0.005);
+            if widgets::menu_item(ui, on, format!("${usd:.2}")).clicked() && !on {
+                pick_budget = Some(Some(usd));
+            }
+        }
+    });
+    // An unreadable usage record is never shown as nothing billed.
+    match app.usage.get(&ws.root) {
+        Some(c) if c.unreadable => limit_note(ui, tr("What API keys were billed isn't known: the usage record can't be read.")),
+        Some(c) => limit_note(ui, trf("Billed to API keys so far: ${n}", &[("n", &format!("{:.2}", c.saved.api_billed_usd))])),
+        None => {}
+    }
+    if let Some(b) = builder.as_ref().filter(|b| craft_anything_ai::billing_of(b) != craft_anything_ai::Billing::ApiKey) {
+        limit_note(ui, trf("{builder} isn't billed to an API key here, so its builds don't count against this limit.", &[("builder", &b.name)]));
+    }
+    ui.add_space(theme::space::SM);
+    // The command time limit in effect: the project's own, or the one in Settings.
+    let settings_minutes = app.settings.build.command_limit().as_secs() / 60;
+    let own = m.command_limit_minutes;
+    let in_effect = app.settings.build.command_limit_for(m).as_secs() / 60;
+    let shown = match own {
+        Some(_) => minutes_words(in_effect),
+        None => trf("{time}, from Settings", &[("time", &minutes_words(in_effect))]),
+    };
+    let mut pick_minutes = None;
+    limit_choice(ui, "Command time limit", "project-command-limit", shown, |ui| {
+        let from_settings = trf("From Settings ({time})", &[("time", &minutes_words(settings_minutes))]);
+        if widgets::menu_item(ui, own.is_none(), from_settings).clicked() && own.is_some() {
+            pick_minutes = Some(None);
+        }
+        for minutes in COMMAND_CHOICES {
+            let on = own == Some(minutes);
+            if widgets::menu_item(ui, on, minutes_words(u64::from(minutes))).clicked() && !on {
+                pick_minutes = Some(Some(minutes));
+            }
+        }
+    });
+    if let Some(b) = builder.as_ref().filter(|b| !craft_anything_ai::cli_agents::grants::shell_limit(b).by_us()) {
+        limit_note(
+            ui,
+            trf(
+                "Craft Anything doesn't run {builder}'s commands or set their time limit, so this limit doesn't reach them. A command that runs long is named in the build's feed.",
+                &[("builder", &b.name)],
+            ),
+        );
+    }
+    if let Some(limit) = pick_budget {
+        app.set_build_budget(&ws.root, limit);
+    }
+    if let Some(minutes) = pick_minutes {
+        app.set_command_limit(&ws.root, minutes);
     }
 }
 
@@ -1387,6 +1510,12 @@ fn side(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
             }
         }
         crate::manage::delete_row(app, ui, ws);
+    });
+    ui.add_space(theme::space::LG);
+    // What its builds may spend and how long a command may run: set once, so below the actions.
+    widgets::card(&t).inner_margin(theme::pad::ROW).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        limits_card(app, ui, ws);
     });
     ui.add_space(theme::space::LG);
 }
