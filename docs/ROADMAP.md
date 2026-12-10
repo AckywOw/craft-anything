@@ -603,12 +603,15 @@ Every round spends the person's money or quota. One that can't do anything shoul
       Claude Code's ceiling drops from 8 hours to 2, which is announced (see "Choosing the
       limits" below). Agents whose shell we don't run get the feed notice only, and the app says
       so
-- [ ] The command limit: the ceiling feeds `build_command_run`'s clamp (default 10 min becomes
-      20) and Claude Code's `BASH_DEFAULT_TIMEOUT_MS` / `BASH_MAX_TIMEOUT_MS`. A command that
-      times out tells the builder how long it ran, that it may ask for up to the ceiling if the
-      work is real, and that a search of the whole disk, a watcher or a server never ends.
-      `grants.rs` records, for each agent, whether its shell is limited by us, by itself, or not
-      at all
+- [x] The command limit: a ceiling in Settings (`build.command_limit_minutes`, default 120, held
+      to 1-480; set by key with `settings_set`) feeds `build_command_run`'s clamp (default 10 min
+      becomes 20, or the ceiling if lower) and Claude Code's `BASH_DEFAULT_TIMEOUT_MS` /
+      `BASH_MAX_TIMEOUT_MS` (8 hours becomes the ceiling; the background-subagent wait keeps its
+      8 hours). A command that times out tells the builder how long it ran, that it may ask for
+      up to the ceiling if the work is real, and that a search of the whole disk, a watcher or a
+      server never ends
+- [ ] The rest of the command limit: `grants.rs` records, for each agent, whether its shell is
+      limited by us, by itself, or not at all; a per-project value; the Settings › Builds field
 - [ ] **Choosing the limits** (both limits, a default each changes for people already using
       the app):
       the first-run screens get a Limits step after "Who builds" (the spending limit only for an
@@ -2081,6 +2084,10 @@ Owner: maintainers · Status: in progress
       and then writes it, and a save from another process between the two is lost: an agent
       lowering the asset budget could replace a still lower one the person saved in that moment.
       Every writer takes one project file lock for the read and the write (review of #2773)
+- [x] A builder can't save a generated picture or model over Craft Anything's own records or
+      outside app/ through another spelling of a name (a trailing dot or space, `:`, a short name
+      like `NAME~1`), another letter case or a link, nor over a folder; a picture a 3D model is
+      made from can't be read through a link out of the project. Ideas from PR #503
 
 ### R2.9 Everyday use: typing, projects, settings
 Owner: maintainers · Status: in progress
@@ -2340,10 +2347,11 @@ Gaps found while using the app for real projects.
       the window and pushed the feed left; the header title can't wrap in egui, so it's the note's
       first line now, cut at 90 characters, and the full note wraps in the body — claimed: claude,
       branch bugfix/r2.9-feed-text-overflow
-- [ ] **decision** A program started from the CLI (`project_play`) keeps the shell's output pipe
-      open, so the command doesn't return until it closes (#207). Every fix found needs `unsafe` or
-      an unstable API: an exception to rule 9, or a limit we document. Meanwhile a reproducing test
-      marked `#[ignore]` and a line in the CLI docs are welcome
+- [x] A program started from the CLI (`project_play`) kept the shell's output pipe open, so the
+      command didn't return until it closed (#207). On Windows the CLI and the desktop app now
+      clear the inherit flag on their standard handles first thing, in
+      `crates/platform/src/win_handles.rs`, the one module allowed `unsafe`; the reproducing test
+      runs again
 - [x] macOS: the window drew Windows-style controls at the top right, since the app turned off the
       system's title bar (`with_decorations(false)`); it now keeps the system's buttons, frame and
       resize edges under a see-through title bar, which is 32 pt there so the buttons sit centred

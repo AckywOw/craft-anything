@@ -173,6 +173,9 @@ pub struct BuildSettings {
     /// [`BuildSettings::spending_limit`].
     #[serde(with = "limit_or_none")]
     pub spending_limit_usd: Option<f64>,
+    /// The most minutes one of the builder's own shell commands may run when it asks for longer
+    /// (#2429). Read through [`BuildSettings::command_limit`], which holds it to 1 minute to 8 hours.
+    pub command_limit_minutes: u32,
 }
 
 /// An amount of dollars, or no limit. TOML has no null, so no limit is kept as the word `"none"`
@@ -208,6 +211,13 @@ mod limit_or_none {
     }
 }
 
+/// How long one of the builder's own shell commands runs when it names no limit, unless the
+/// person's ceiling ([`BuildSettings::command_limit`]) is lower (#2429).
+pub const COMMAND_DEFAULT_LIMIT: Duration = Duration::from_secs(20 * 60);
+
+/// The minutes [`BuildSettings::command_limit_minutes`] may be: 1 minute to 8 hours.
+const COMMAND_LIMIT_MINUTES: std::ops::RangeInclusive<u32> = 1..=480;
+
 impl Default for BuildSettings {
     fn default() -> Self {
         BuildSettings {
@@ -219,6 +229,7 @@ impl Default for BuildSettings {
             parallel: 2,
             a11y_floor: false,
             spending_limit_usd: Some(crate::workspace::BUILD_BUDGET_USD),
+            command_limit_minutes: 120,
         }
     }
 }
@@ -235,6 +246,19 @@ impl BuildSettings {
     /// number (negative, or too large to be one) gives the built-in default, never no limit.
     pub fn spending_limit(&self) -> Option<f64> {
         self.spending_limit_usd.map(|l| if l.is_finite() && l >= 0.0 { l } else { crate::workspace::BUILD_BUDGET_USD })
+    }
+
+    /// The ceiling for one of the builder's own shell commands: `command_limit_minutes`, held to
+    /// 1 minute to 8 hours.
+    pub fn command_limit(&self) -> Duration {
+        let minutes = self.command_limit_minutes.clamp(*COMMAND_LIMIT_MINUTES.start(), *COMMAND_LIMIT_MINUTES.end());
+        Duration::from_secs(u64::from(minutes) * 60)
+    }
+
+    /// How long a builder's shell command that names no limit runs: [`COMMAND_DEFAULT_LIMIT`], or
+    /// the ceiling if that is lower.
+    pub fn command_default_limit(&self) -> Duration {
+        self.command_limit().min(COMMAND_DEFAULT_LIMIT)
     }
 }
 
@@ -780,6 +804,10 @@ mod tests {
         let b = BuildSettings { web_widths: vec![10, 1280, 99_999, 375, 200], ..BuildSettings::default() };
         assert_eq!(b.widths(), [1280, 375], "widths a capture can't take are dropped");
         assert_eq!(BuildSettings { web_widths: vec![], ..BuildSettings::default() }.widths(), [1440, 768, 390]);
+        // A command ceiling of none, or of a week, is held to 1 minute to 8 hours.
+        let limit = |command_limit_minutes| BuildSettings { command_limit_minutes, ..BuildSettings::default() }.command_limit();
+        assert!(limit(0) >= Duration::from_secs(60) && limit(0) <= limit(1), "{:?}", limit(0));
+        assert!(limit(10_000) <= Duration::from_secs(8 * 3600) && limit(10_000) >= limit(480), "{:?}", limit(10_000));
         let old: Settings = toml::from_str(
             "version = 1
 auto_mode = true
