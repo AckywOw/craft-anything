@@ -1312,6 +1312,15 @@ fn limits_card(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
             ),
         );
     }
+    if let Some(b) = builder
+        .as_ref()
+        .filter(|b| matches!(craft_anything_ai::cli_agents::grants::shell_limit(b), craft_anything_ai::cli_agents::grants::ShellLimit::SetByUs(_)))
+    {
+        limit_note(
+            ui,
+            trf("A build {builder} is already running keeps the limit it started with; a change here applies from the next build.", &[("builder", &b.name)]),
+        );
+    }
     if let Some(limit) = pick_budget {
         app.set_build_budget(&ws.root, limit);
     }
