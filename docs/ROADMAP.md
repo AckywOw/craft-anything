@@ -539,12 +539,20 @@ Every round spends the person's money or quota. One that can't do anything shoul
       a limit set, a key-billed turn with no price or no usage, or an unreadable usage.json,
       stops and asks: it never counts as money left. Only our own loop on a paid service is
       key-billed here; a coding agent's cost is an estimate, held by the next line
-- [ ] Hold the limit in each backend: the built-in API loop reserves each request's worst case
+- [x] Hold the limit in each backend: the built-in API loop reserves each request's worst case
       (estimated input plus `max_tokens`, compaction and retries included) in a per-project
       ledger under a file lock (builds run in their own process, #1972), and settles it against
       the real cost. Claude Code on an API key gets the rest of the budget as
       `--max-budget-usd`. Other agents are checked between turns, and the app says one turn may
-      go over
+      go over. The ledger is `inbox/spending-holds.json` under `inbox/spending.lock`
+      (`rebuild/ledger.rs`; a run's settled reservations leave once its turn's cost is in
+      usage.json, one a dead process left lapses after two hours); a held-back request asks on the
+      spending card mid-turn (or stops under Auto mode) and the turn carries on from it. A coding
+      agent counts as on a key when its own sign-in check says so (`claude auth status` for
+      Claude Code); its reported cost then counts as billed, Claude Code is given what is left as
+      `--max-budget-usd` and a turn it ends there asks on the same card, and an agent with no cap
+      of its own is said in the feed, the limits card, the project page and Settings to be checked
+      between turns, one of which may go over
 - [ ] Check live that the stop fires on a real API-backend build and the message reads well. It
       fired on a local Ollama build (the same built-in loop) after two turns that changed nothing
       in `app/` ("The build stopped after two builder turns changed no files in app/…"); an

@@ -1036,3 +1036,120 @@ fn an_older_project_on_a_builder_not_billed_to_a_key_isnt_offered_a_spending_lim
     assert!(run.sent > 0 && owes(&ws).is_none());
     assert_eq!(saved_budget(&ws), None);
 }
+
+/// Runs one build on a stand-in builder billed to an API key, held request by request by the
+/// spending ledger (R5.3). Its first answer asks for a tool and reports `first_input` input tokens
+/// (at $1 a million, a dollar a million), so the next request in the same turn sees that spent;
+/// later answers end their turn. Returns the run's error and how many requests were sent.
+fn run_held_build(ws: &mut Workspace, auto_mode: bool, first_input: u64, cards: Vec<CardAnswer>) -> (ToolError, usize) {
+    let mut worker = check_worker(ws, false);
+    worker.engine.session().settings.auto_mode = auto_mode;
+    let gate = ledger::SpendGate::new(&ws.root);
+    worker.gate = Some(Arc::clone(&gate));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let person = {
+        let (inbox, root, done) = (Inbox::new(ws.inbox_dir()), ws.root.clone(), Arc::clone(&done));
+        std::thread::spawn(move || {
+            let mut cards = cards.into_iter();
+            for _ in 0..400 {
+                if done.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Some(r) = inbox.pending().first() {
+                    let allow = cards.next().is_some_and(|answer| answer(&root));
+                    inbox.answer(&r.id, &Answer { allow: Some(allow), ..Default::default() }).unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        })
+    };
+    let seen = Arc::default();
+    let mut first = turn(vec![Block::ToolUse { id: "t1".into(), name: "list_toolsets".into(), input: serde_json::json!({}) }], StopReason::ToolUse).unwrap();
+    first.usage.input_tokens = first_input;
+    let turns = std::iter::once(Ok(first)).chain((0..6).map(|_| turn(vec![Block::Text { text: "Built it.".into() }], StopReason::EndTurn))).collect();
+    let slot = ModelSlot {
+        name: "Paid".into(),
+        model: Box::new(Scripted { turns, seen: Arc::clone(&seen) }),
+        local: false,
+        effort: None,
+        max_turns: 10,
+        context_tokens: 0,
+        tools: Default::default(),
+    };
+    let dollar = crate::config::Price { input_per_mtok: 1.0, output_per_mtok: 1.0, cache_read_per_mtok: None, cache_write_per_mtok: Some(1.0) };
+    let prices = std::collections::BTreeMap::from([("scripted".to_string(), dollar), ("claude-opus-5-5".to_string(), dollar)]);
+    let cfg = LoopConfig { prices, spend_gate: Some(gate), ..LoopConfig::default() };
+    let api = ApiConversation::start(Arc::new(EngineHost(worker.engine.clone())), vec![slot], cfg).unwrap();
+    let entry = crate::BackendEntry {
+        config: crate::BackendConfig {
+            name: "Paid".into(),
+            kind: BackendKind::Openai,
+            model: "scripted".into(),
+            base_url: None,
+            ssh_host: None,
+            enabled: true,
+        },
+        options: Default::default(),
+    };
+    let mut kinds = KindRegistry::built_in();
+    kinds.register(Arc::new(NeverBuilt));
+    let opts = RunOptions { message: Some("Build the app".into()), kinds, max_rounds: 1, ..RunOptions::default() };
+    let error = worker.run(ws, entry, Some(api), None, super::super::KeptHistory::default(), &opts).unwrap_err();
+    done.store(true, Ordering::SeqCst);
+    person.join().unwrap();
+    let sent = seen.lock().unwrap().len();
+    (error, sent)
+}
+
+/// A project with a $1 limit and `billed` billed to keys already.
+fn held_project(dir: &Path, billed: f64) -> Workspace {
+    let mut ws = Workspace::create(dir, "Held build", "Build an app", TargetRef::None).unwrap();
+    ws.manifest.stack = "Scripted stack".into();
+    ws.save().unwrap();
+    ws.set_person(|m| m.build_budget_usd = Some(1.0)).unwrap();
+    if billed > 0.0 {
+        ProjectUsage::update(&ws.root, |u| u.add_turn(10, 10, Some(billed), false)).unwrap();
+    }
+    ws
+}
+
+/// R5.3: under the limit before the turn, but a request whose worst case (its input and every
+/// answer token it may write) could pass it isn't sent; under Auto mode the build stops and says so.
+#[test]
+fn a_request_that_could_pass_the_limit_is_not_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = held_project(dir.path(), 0.99);
+    let (error, sent) = run_held_build(&mut ws, true, 10, Vec::new());
+    assert_eq!(sent, 0, "{error:?}");
+    assert!(error.message.contains("spending limit") && error.message.contains("could"), "{error:?}");
+    assert!(!ws.root.join(ledger::LEDGER_FILE).exists() || ledger::reserved(&ws.root) == Some(0.0), "nothing left reserved");
+}
+
+/// R5.3: one long turn is held mid-way. Its first request went out and cost most of the limit; the
+/// next one in the same turn isn't sent until the person allows it, which raises the limit.
+#[test]
+fn a_turn_is_held_mid_way_and_carries_on_when_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = held_project(dir.path(), 0.0);
+    let (error, sent) = run_held_build(&mut ws, true, 950_000, Vec::new());
+    assert_eq!(sent, 1, "the second request of the turn was held back: {error:?}");
+    assert!(error.message.contains("spending limit"), "{error:?}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = held_project(dir.path(), 0.0);
+    let before = saved_limit(&ws);
+    let (error, sent) = run_held_build(&mut ws, false, 950_000, vec![Box::new(|_| true)]);
+    assert!(sent > 1, "the turn carried on after the card: {error:?}");
+    assert!(saved_limit(&ws) > before, "the limit was raised");
+}
+
+/// No limit, or a builder that isn't billed to a key (no gate), holds nothing back.
+#[test]
+fn without_a_limit_nothing_is_held_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = held_project(dir.path(), 0.99);
+    ws.set_person(|m| m.build_budget_usd = None).unwrap();
+    let (error, sent) = run_held_build(&mut ws, true, 950_000, Vec::new());
+    assert!(sent > 1, "{error:?}");
+    assert!(!error.message.contains("spending limit"), "{error:?}");
+}

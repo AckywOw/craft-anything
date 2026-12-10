@@ -1276,7 +1276,7 @@ fn limits_card(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
     let not_counted = |b: &craft_anything_ai::BackendConfig| match craft_anything_ai::billing_of(b) {
         craft_anything_ai::Billing::ApiKey => None,
         craft_anything_ai::Billing::AgentSignIn => Some(trf(
-            "Craft Anything doesn't count {builder}'s charges against this limit: it can't see what the agent's own account is billed.",
+            "If {builder} uses an API key, the spending it reports counts against this limit. It is checked between the builder's turns, so one turn may go over the limit; Claude Code also stops itself at what is left. Builds on a plan don't count.",
             &[("builder", &b.name)],
         )),
         craft_anything_ai::Billing::OwnServer => {

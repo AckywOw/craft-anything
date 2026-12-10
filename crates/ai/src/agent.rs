@@ -9,6 +9,7 @@ use crate::context;
 use crate::model::{Block, ChatModel, Delta, Effort, Msg, Speaker, Stop, StopReason, ToolDef, TurnRequest, Usage};
 use crate::price::{self, Meter};
 use crate::prompt;
+use crate::rebuild::ledger::{HeldBack, HoldTicket};
 use crate::{AgentEvent, Conversation, TurnFailure};
 use craft_anything_engine::ai_requests::RequestType;
 use craft_anything_engine::{CallOptions, Caller, CancelToken, Consent, Engine, Registry, ToolOutput, Toolset};
@@ -27,6 +28,9 @@ pub const RESULT_BUDGET: usize = 16 * 1024;
 pub const DEFAULT_MAX_TURNS: u32 = 40;
 /// Steps one builder message may take (writing, building and fixing a project takes many).
 pub const BUILDER_MAX_TURNS: u32 = 400;
+
+/// Said when the spending limit holds a request back (R5.3); the build then asks or stops.
+const HELD_BACK: &str = "The builder's next request wasn't sent: it could pass this project's spending limit, or what it would be held against isn't known.";
 
 /// The build tool whose result says whether the command succeeded (`succeeded`, typed).
 const BUILD_COMMAND_TOOL: &str = "build_command_run";
@@ -314,6 +318,9 @@ pub struct LoopConfig {
     pub detach_workspace_investigation: bool,
     /// Request records go to this project instead of the host's.
     pub project: Option<std::path::PathBuf>,
+    /// A build's hold on its project's spending limit: each request billed to a key reserves its
+    /// worst case there first, and isn't sent when that could pass the limit (R5.3). `None`: no hold.
+    pub spend_gate: Option<Arc<crate::rebuild::ledger::SpendGate>>,
 }
 
 impl Default for LoopConfig {
@@ -330,6 +337,7 @@ impl Default for LoopConfig {
             notes: None,
             detach_workspace_investigation: false,
             project: None,
+            spend_gate: None,
         }
     }
 }
@@ -736,20 +744,15 @@ impl AgentLoop {
     /// Make room when the conversation has outgrown its budget: trim old tool results first; when
     /// that isn't enough, replace the oldest part with a summary the model writes. Return the
     /// successful summary call's usage so the message and build account for it too.
-    fn fit_context(&mut self, system: &str, tools: &[ToolDef]) -> Option<(Usage, Option<f64>)> {
+    fn fit_context(&mut self, system: &str, tools: &[ToolDef]) -> Result<Option<(Usage, Option<f64>)>, HeldBack> {
         let budget = self.context_budget();
         let estimate = context::estimate_tokens(&self.history).max(1);
         // Without a reported count (a local server often sends none), the system prompt and tool
         // schemas are added from their text; with one, it already includes them.
         let unreported = (self.last_input == 0).then(|| context::estimate_overhead(system, tools));
-        // Reported input includes prompt/tool overhead. Add the history accumulated since it
-        // was measured; comparing only with the current estimate can miss that growth.
-        let size = match unreported {
-            None => self.last_input.saturating_add(estimate.saturating_sub(self.last_history_estimate)),
-            Some(overhead) => estimate.saturating_add(overhead),
-        };
+        let size = self.input_size(system, tools);
         if size <= budget {
-            return None;
+            return Ok(None);
         }
         // Use the same approximate scale to judge the trimmed history before the next turn.
         let scale = size as f64 / estimate as f64;
@@ -763,11 +766,13 @@ impl AgentLoop {
         self.host.journal("context", json!({"action": "trim", "blocks": trimmed, "tokens_before": size, "tokens_after": after, "budget": budget}));
         // floor(3 * budget / 4), without overflowing for a large configured budget.
         if trimmed > 0 && after <= budget - budget.div_ceil(4) {
-            return None;
+            return Ok(None);
         }
-        let cut = context::cut_point(&self.history)?;
-        self.emit(AgentEvent::Status { text: "Making room: summarising the earlier work…".into() });
+        let Some(cut) = context::cut_point(&self.history) else { return Ok(None) };
         let messages = context::with_summary_request(&self.history[..cut]);
+        // The summary is a request like any other: held to the spending limit first.
+        let ticket = self.hold(context::estimate_tokens(&messages).saturating_add(context::estimate_overhead(system, &[])), crate::anthropic::MAX_TOKENS)?;
+        self.emit(AgentEvent::Status { text: "Making room: summarising the earlier work…".into() });
         let tag = self.tag().new_request(RequestType::Summary).held_for(std::mem::take(&mut self.held));
         let req = TurnRequest { system, messages: &messages, tools: &[], effort: Effort::Low, max_tokens: crate::anthropic::MAX_TOKENS, tag };
         let (stop, events) = (self.stop.clone(), self.events.clone());
@@ -783,6 +788,9 @@ impl AgentLoop {
                 let local = self.chain.get(self.current).is_some_and(|s| s.local);
                 let backend = self.chain.get(self.current).map(|s| s.name.as_str()).unwrap_or_default();
                 let cost = price::cost(&r.model, &r.usage, &self.cfg.prices, local);
+                if let Some(t) = ticket {
+                    t.settle(cost);
+                }
                 self.meter.add(r.usage, cost);
                 accounted = Some((r.usage, cost));
                 self.host.journal(
@@ -812,7 +820,30 @@ impl AgentLoop {
         self.history = context::summarised(&self.history, cut, &text);
         self.host.journal("context", json!({"action": "summary", "messages_before": before, "messages_after": self.history.len()}));
         self.save_transcript();
-        accounted
+        Ok(accounted)
+    }
+
+    /// The input tokens the next request takes, as far as they can be known before it is sent: the
+    /// last reported input and what the history grew since, or, with no report, the history, system
+    /// prompt and tool schemas counted from their text.
+    fn input_size(&self, system: &str, tools: &[ToolDef]) -> u64 {
+        let estimate = context::estimate_tokens(&self.history).max(1);
+        // Reported input includes prompt/tool overhead. Add the history accumulated since it
+        // was measured; comparing only with the current estimate can miss that growth.
+        match self.last_input {
+            0 => estimate.saturating_add(context::estimate_overhead(system, tools)),
+            last => last.saturating_add(estimate.saturating_sub(self.last_history_estimate)),
+        }
+    }
+
+    /// Reserve the next request's worst case against the project's spending limit (R5.3): `input`
+    /// tokens and up to `max_tokens` of answer. Nothing is held without a gate or on a local model.
+    fn hold(&self, input: u64, max_tokens: u32) -> Result<Option<HoldTicket>, HeldBack> {
+        let Some(gate) = &self.cfg.spend_gate else { return Ok(None) };
+        let Some(slot) = self.chain.get(self.current).filter(|s| !s.local) else { return Ok(None) };
+        gate.reserve(&slot.model.model(), input, max_tokens, &self.cfg.prices).inspect_err(|_| {
+            self.emit(AgentEvent::Status { text: HELD_BACK.into() });
+        })
     }
 
     fn tag(&self) -> crate::requests::Tag {
@@ -842,13 +873,16 @@ impl AgentLoop {
             let (system, tools) = (system.as_str(), tools.as_slice());
             // A fallback can have a smaller window than the backend that just failed (its server
             // is asked when it takes over).
-            if let Some((usage, cost)) = self.fit_context(system, tools) {
+            if let Some((usage, cost)) = self.fit_context(system, tools).ok()? {
                 msg_usage.add(usage);
                 *msg_cost = match (*msg_cost, cost) {
                     (Some(a), Some(b)) => Some(a + b),
                     _ => None,
                 };
             }
+            // Held to the spending limit before it is sent; held back, the turn ends here and the
+            // build asks the person (R5.3).
+            let ticket = self.hold(self.input_size(system, tools), crate::anthropic::MAX_TOKENS).ok()?;
             let events = self.events.clone();
             let mut produced = false;
             let stop = self.stop.clone();
@@ -856,6 +890,7 @@ impl AgentLoop {
             tag.retry = std::mem::take(&mut self.resend);
             let req = TurnRequest { system, messages: &self.history, tools, effort: self.effort(), max_tokens: crate::anthropic::MAX_TOKENS, tag };
             let slot = self.chain.get_mut(self.current)?;
+            let local = slot.local;
             *self.asked.lock().unwrap_or_else(PoisonError::into_inner) = Asked { backend: slot.name.clone(), got_429: false };
             let r = slot.model.turn(
                 &req,
@@ -871,6 +906,11 @@ impl AgentLoop {
                 },
                 &stop,
             );
+            // Settled at what the answer cost; a request that failed keeps its worst case until the
+            // turn's cost is recorded, since what it cost isn't known.
+            if let (Some(t), Ok(r)) = (ticket, &r) {
+                t.settle(price::cost(&r.model, &r.usage, &self.cfg.prices, local));
+            }
             match r {
                 Ok(r) => return Some(r),
                 Err(e) if e.code == ErrorCode::Cancelled => {
@@ -901,7 +941,7 @@ impl AgentLoop {
                             self.last_history_estimate = before;
                         }
                         self.emit(AgentEvent::Status { text: format!("{name} has room for {window} tokens; making room…") });
-                        if let Some((usage, cost)) = self.fit_context(&system, &tools) {
+                        if let Some((usage, cost)) = self.fit_context(&system, &tools).ok()? {
                             msg_usage.add(usage);
                             *msg_cost = match (*msg_cost, cost) {
                                 (Some(a), Some(b)) => Some(a + b),
@@ -1865,10 +1905,10 @@ pub(crate) mod tests {
         assert_eq!(agent.context_budget(), context::LOCAL_CONTEXT_TOKENS);
         agent.chain[0].context_tokens = 1000;
 
-        assert!(agent.fit_context("A short system prompt.", &[]).is_none());
+        assert!(agent.fit_context("A short system prompt.", &[]).unwrap().is_none());
         assert!(host.journal.lock().unwrap().is_empty(), "a small prompt is not judged");
 
-        agent.fit_context(&"s".repeat(4000), &tools);
+        agent.fit_context(&"s".repeat(4000), &tools).unwrap();
         let journal = host.journal.lock().unwrap();
         let (kind, entry) = journal.first().expect("the oversized prompt is judged");
         assert_eq!(kind, "context");

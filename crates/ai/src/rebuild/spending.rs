@@ -3,11 +3,15 @@
 //! project's `build_budget_usd`. Subscription and local-model builds never count and are never
 //! stopped by it. With a limit set, a cost that can't be known never counts as money left.
 
+use super::ledger::LEDGER_FILE;
+use crate::cli_agents::NO_SPENDING_CAP;
 use crate::{AgentEvent, BackendConfig, Billing, billing_of};
 use craft_anything_engine::tools::project_tools::{BUILD_BUDGET_TOOL, USAGE_RESET_TOOL};
 use craft_anything_engine::workspace::{MANIFEST, USAGE_FILE, UsageRead};
 use craft_anything_evidence::{ErrorCode, ToolError};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What the run knows about its builder's spending beside `usage.json`.
 #[derive(Debug, Default)]
@@ -24,6 +28,60 @@ pub(super) struct SpendWatch {
     /// adds its own cost to the file, so a failed save would drop it for good: the run counts it
     /// here and adds it to the next save that works ([`Worker::record_usage`](super::Worker)).
     pub unsaved_billed_usd: f64,
+    /// A coding agent whose own sign-in check says it uses an API key (R5.3): the cost it reports is
+    /// the best figure there is for what the key was billed, so it counts against the limit, checked
+    /// between turns (one turn may go over, unless the agent takes a cap of its own).
+    pub agent_on_key: bool,
+    /// What is left of the limit for the agent's next turn, in cents, shared with its runs: an agent
+    /// that takes a cap (Claude Code's `--max-budget-usd`) is given it. `NO_SPENDING_CAP`: no limit.
+    pub cap: Option<Arc<AtomicU64>>,
+    /// A turn the agent ended at that cap, for the run to ask about.
+    pub capped: Option<Spend>,
+}
+
+impl SpendWatch {
+    /// `e` as the limit counts it: a coding agent on a key reports its cost as an estimate, which is
+    /// still the best figure for what the key was billed, so it counts as billed.
+    pub(super) fn as_billed(&self, e: &AgentEvent) -> AgentEvent {
+        match e {
+            AgentEvent::TurnDone { backend, input_tokens, output_tokens, tokens_unknown, cost_usd, .. } if self.agent_on_key => AgentEvent::TurnDone {
+                backend: backend.clone(),
+                input_tokens: *input_tokens,
+                output_tokens: *output_tokens,
+                tokens_unknown: *tokens_unknown,
+                cost_usd: *cost_usd,
+                cost_is_estimate: false,
+            },
+            e => e.clone(),
+        }
+    }
+
+    /// Give the agent's next turn what is left of the limit at `root` as its cap.
+    pub(super) fn set_cap(&self, root: &Path) {
+        if let Some(cell) = &self.cap {
+            let cents = super::ledger::left(root).map_or(NO_SPENDING_CAP, |usd| (usd * 100.0).floor().clamp(0.0, 1e12) as u64);
+            cell.store(cents, Ordering::SeqCst);
+        }
+    }
+
+    /// The cap the agent's last turn was given, in dollars, when it was given one.
+    fn cap_usd(&self) -> Option<f64> {
+        let cents = self.cap.as_ref()?.load(Ordering::SeqCst);
+        (cents != NO_SPENDING_CAP).then(|| cents as f64 / 100.0)
+    }
+
+    /// A failed agent turn that ended at its cap: it spent about all of it (`spent`, at least nine
+    /// tenths, the agent's own figure for one turn being close but not exact), or said its budget
+    /// ran out. What the limit then says, read from `root`.
+    pub(super) fn ended_at_cap(&self, root: &Path, spent: f64, error: &str) -> Option<Spend> {
+        let cap = self.cap_usd()?;
+        if !(error.to_lowercase().contains("budget") || spent + 0.01 >= cap * 0.9) {
+            return None;
+        }
+        let limit = craft_anything_engine::workspace::Workspace::open(root).ok()?.manifest.build_budget()?;
+        let billed = craft_anything_engine::workspace::ProjectUsage::read(root).known().map_or(limit, |u| u.api_billed_usd);
+        Some(Spend::AgentCap { limit, billed, cap })
+    }
 }
 
 /// What a finished turn's report says a key was billed, when it says (not an estimate).
@@ -81,6 +139,29 @@ pub(super) enum Spend {
     },
     /// craft.json can't be read, so the limit isn't known.
     ProjectUnreadable,
+    /// The builder's next request could cost up to `next`, which with what keys were billed and
+    /// what requests under way have reserved (`held`) would pass the limit (R5.3).
+    Next {
+        limit: f64,
+        billed: f64,
+        held: f64,
+        next: f64,
+    },
+    /// No price is known for the builder's model, so its next request can't be held to the limit.
+    UnknownPrice {
+        limit: f64,
+    },
+    /// The project's spending ledger can't be read or changed, so what requests under way have
+    /// reserved isn't known.
+    HoldsUnreadable {
+        limit: f64,
+    },
+    /// A coding agent on an API key stopped its turn at `cap`, what was left of the limit (R5.3).
+    AgentCap {
+        limit: f64,
+        billed: f64,
+        cap: f64,
+    },
 }
 
 /// The decision before a builder turn, from the project's limit, its usage record and what the
@@ -129,6 +210,17 @@ pub(super) fn usd(x: f64) -> String {
 }
 
 impl Spend {
+    /// The limit a raise from the card would replace, and what it raises it to: for a limit that was
+    /// reached, or that the next request could pass.
+    pub(super) fn raise(&self) -> Option<(f64, Option<f64>)> {
+        match *self {
+            Spend::Reached { limit, billed } => Some((limit, raised(limit, billed))),
+            Spend::Next { limit, billed, held, next } => Some((limit, raised(limit, billed + held + next))),
+            Spend::AgentCap { limit, billed, .. } => Some((limit, raised(limit, billed))),
+            _ => None,
+        }
+    }
+
     /// The approval card's title (an action the person allows) and detail.
     pub(super) fn card(&self) -> (String, String) {
         match *self {
@@ -164,6 +256,45 @@ impl Spend {
                 "Keep building though this project's spending can't be read".to_string(),
                 format!(
                     "{USAGE_FILE} can't be read, so what API keys were billed against this project's {} spending limit isn't known. Allow to carry on for one more turn; don't allow to stop the build here.",
+                    usd(limit)
+                ),
+            ),
+            Spend::Next { limit, billed, held, next } => (
+                format!("Keep building past this project's {} spending limit", usd(limit)),
+                format!(
+                    "The builder's next request could cost up to {}. With {} billed to API keys for this project's builds{}, that could pass the limit, so it wasn't sent. {}",
+                    usd(next),
+                    usd(billed),
+                    held_words(held),
+                    match raised(limit, billed + held + next) {
+                        Some(to) => format!("Allow to raise the limit to {} and carry on; don't allow to stop the build here.", usd(to)),
+                        None => "The limit can't be raised further. Allow to carry on to the end of this turn, with the limit as it is; don't allow to stop the build here.".to_string(),
+                    }
+                ),
+            ),
+            Spend::UnknownPrice { limit } => (
+                "Keep building though this AI's price isn't known".to_string(),
+                format!(
+                    "This project has a {} spending limit, but no price is known for the builder's AI, so what its requests cost can't be held to it. Allow to carry on to the end of this turn; don't allow to stop the build here.",
+                    usd(limit)
+                ),
+            ),
+            Spend::AgentCap { limit, billed, cap } => (
+                format!("Keep building past this project's {} spending limit", usd(limit)),
+                format!(
+                    "The builder stopped its turn when it had spent {}, what was left of this project's spending limit; API keys have been billed {} for its builds. {}",
+                    usd(cap),
+                    usd(billed),
+                    match raised(limit, billed) {
+                        Some(to) => format!("Allow to raise the limit to {} and carry on; don't allow to stop the build here.", usd(to)),
+                        None => "The limit can't be raised further. Allow to carry on for one more turn, with the limit as it is; don't allow to stop the build here.".to_string(),
+                    }
+                ),
+            ),
+            Spend::HoldsUnreadable { limit } => (
+                "Keep building though this project's spending can't be read".to_string(),
+                format!(
+                    "{LEDGER_FILE} can't be read or changed, so what requests under way have reserved against this project's {} spending limit isn't known. Allow to carry on to the end of this turn; don't allow to stop the build here.",
                     usd(limit)
                 ),
             ),
@@ -212,8 +343,44 @@ impl Spend {
                 ),
             )
             .with_remediation(format!("Set it aside and start counting again with {USAGE_RESET_TOOL} (the project screen offers it too), then press Try again.")),
+            Spend::Next { limit, billed, held, next } => ToolError::new(
+                ErrorCode::OverLimit,
+                format!(
+                    "The build stopped before a request that could pass this project's {} spending limit: it could cost up to {}, and API keys have been billed {} for its builds{}.",
+                    usd(limit),
+                    usd(next),
+                    usd(billed),
+                    held_words(held)
+                ),
+            )
+            .with_remediation(raise(raised(limit, billed + held + next))),
+            Spend::UnknownPrice { limit } => ToolError::new(
+                ErrorCode::OverLimit,
+                format!("The build stopped: no price is known for the builder's AI, so its requests can't be held to this project's {} spending limit.", usd(limit)),
+            )
+            .with_remediation("Set the model's price under [ai.prices] in config.toml, choose an AI whose price Craft Anything knows, or press Try again to carry on anyway."),
+            Spend::AgentCap { limit, billed, cap } => ToolError::new(
+                ErrorCode::OverLimit,
+                format!(
+                    "The build stopped at this project's {} spending limit: the builder ended its turn when it had spent {}, what was left of it, and API keys have been billed {} for its builds.",
+                    usd(limit),
+                    usd(cap),
+                    usd(billed)
+                ),
+            )
+            .with_remediation(raise(raised(limit, billed))),
+            Spend::HoldsUnreadable { limit } => ToolError::new(
+                ErrorCode::OverLimit,
+                format!("The build stopped: {LEDGER_FILE} can't be read or changed, so what requests under way have reserved against this project's {} spending limit isn't known.", usd(limit)),
+            )
+            .with_remediation(format!("If no build of this project is running, remove {LEDGER_FILE} from the project folder, then press Try again.")),
         }
     }
+}
+
+/// ", besides $x reserved by requests under way", or nothing when none are.
+fn held_words(held: f64) -> String {
+    if held > 0.005 { format!(", besides {} reserved by requests under way", usd(held)) } else { String::new() }
 }
 
 #[cfg(test)]
@@ -290,6 +457,30 @@ mod tests {
         let watch = SpendWatch { key_billed: true, unsaved_billed_usd: billed_in(&failed), ..SpendWatch::default() };
         assert!(matches!(before_turn(LimitRead::Known(Some(10.0)), billed(9.5), &watch), Spend::Reached { .. }));
         assert_eq!(before_turn(LimitRead::Known(Some(10.0)), billed(9.5), &SpendWatch { key_billed: true, ..SpendWatch::default() }), Spend::Go);
+    }
+
+    /// R5.3: a coding agent on a key whose turn failed after spending about all of its cap, or
+    /// saying its budget ran out, ended at the limit; a turn with no cap, or one that failed early
+    /// for another reason, didn't.
+    #[test]
+    fn a_turn_that_ends_at_its_cap_is_told_from_other_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ws =
+            craft_anything_engine::workspace::Workspace::create(dir.path(), "Capped", "Build", craft_anything_engine::workspace::TargetRef::None).unwrap();
+        ws.set_person(|m| m.build_budget_usd = Some(10.0)).unwrap();
+        let mut watch = SpendWatch { agent_on_key: true, ..SpendWatch::default() };
+        assert_eq!(watch.ended_at_cap(&ws.root, 5.0, "stopped"), None, "no cap was given");
+        watch.cap = Some(Arc::new(AtomicU64::new(500)));
+        assert!(matches!(watch.ended_at_cap(&ws.root, 4.99, "stopped"), Some(Spend::AgentCap { .. })), "spent it");
+        assert!(watch.ended_at_cap(&ws.root, 0.2, "Reached the maximum budget").is_some(), "said so");
+        assert_eq!(watch.ended_at_cap(&ws.root, 0.2, "Failed to authenticate"), None, "failed early for another reason");
+        let (_, detail) = watch.ended_at_cap(&ws.root, 5.0, "").unwrap().card();
+        assert!(detail.contains("what was left"), "{detail}");
+        // Its estimate counts as billed, as no other figure is there.
+        let done =
+            AgentEvent::TurnDone { backend: "x".into(), input_tokens: 1, output_tokens: 1, tokens_unknown: false, cost_usd: Some(1.0), cost_is_estimate: true };
+        assert!(billed_in(&watch.as_billed(&done)) > 0.0 && !turn_unaccounted(&watch.as_billed(&done)));
+        assert_eq!(billed_in(&SpendWatch::default().as_billed(&done)), 0.0, "a plan's estimate isn't money billed");
     }
 
     /// A raise is written only over the limit the card was based on.
