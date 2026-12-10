@@ -458,7 +458,7 @@ fn pick_renderer(config: &std::path::Path, last_start: Option<&str>, choice: cra
     use renderer::{Pick, Used, Why};
     use std::sync::atomic::Ordering;
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-    let version = env!("CARGO_PKG_VERSION");
+    let version = built_version();
     let last = last_start.map(|text| Used::read(text, version));
     let failed_choice = renderer::failed_choice(config, version);
     let remembered = renderer::remembered(config, version);
