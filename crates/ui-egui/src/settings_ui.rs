@@ -1536,7 +1536,7 @@ fn builds(app: &mut CraftApp, ui: &mut Ui) {
     row(
         ui,
         "Command time limit",
-        "A builder's command that asks for no time limit stops after 20 minutes; it may ask for up to this, at most 8 hours (480 minutes). New and existing projects use it unless the project sets its own.",
+        "A builder's command that asks for no time limit stops after 20 minutes, or this limit if it is lower; it may ask for up to this, at most 8 hours (480 minutes). New and existing projects use it unless the project sets its own.",
         |ui| {
             let minutes = format!(" {}", tr("min"));
             changed |= number(ui, &mut b.command_limit_minutes, craft_anything_engine::settings::COMMAND_LIMIT_MINUTES, "", &minutes);

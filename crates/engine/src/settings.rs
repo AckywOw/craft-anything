@@ -513,6 +513,17 @@ impl Settings {
         config_dir().join("config.toml")
     }
 
+    /// The settings saved in `dir`'s config.toml now, as the next session started there would
+    /// read them, without changing anything (a broken file isn't set aside): the defaults when
+    /// there is none. `None` when it is there but can't be read or understood.
+    pub fn saved_in(dir: &Path) -> Option<Settings> {
+        match std::fs::read(dir.join("config.toml")) {
+            Ok(bytes) => std::str::from_utf8(&bytes).ok().and_then(|text| read_settings(text).ok()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && link_without_target(&dir.join("config.toml")).is_none() => Some(Settings::default()),
+            Err(_) => None,
+        }
+    }
+
     /// Defaults standing in for a config.toml that is there but wasn't loaded; never saved over it.
     fn standing_in(why: String) -> Settings {
         Settings { not_loaded: Some(why), ..Settings::default() }

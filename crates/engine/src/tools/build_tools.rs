@@ -535,7 +535,10 @@ fn build_command_run(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Too
     // The same value the approval was asked under: Unknown never comes from here.
     let (program, flag) = if shell == CommandShell::Cmd { ("cmd", "/C") } else { ("sh", "-c") };
     let cancel = ctx.cancel.clone();
-    let ceiling = ctx.session.settings.build.command_limit_for(&ws.manifest);
+    // Read again: the person may have lowered the project's limit while the command waited for
+    // approval. A project that can't be read now doesn't run it.
+    let now = Workspace::open(&ws.root)?;
+    let ceiling = ctx.session.settings.build.command_limit_for(&now.manifest);
     let limit = command_limit(p.timeout_secs, ceiling);
     ctx.report(None, format!("Running {}", p.command.chars().take(120).collect::<String>()));
     let out = Process::new(program)

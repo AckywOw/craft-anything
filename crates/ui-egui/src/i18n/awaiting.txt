@@ -183,7 +183,6 @@ no reply {n} s
 Export the observed API as OpenAPI
 Waiting for your answer: {what}
 Set a project's build spending limit
-Billed to API keys so far: ${n}
 Build limits
 Craft Anything doesn't run {builder}'s commands or set their time limit, so this limit doesn't reach them. A command that runs long is named in the build's feed.
 From Settings ({time})
@@ -191,7 +190,11 @@ No limit
 Set a project's command time limit
 Stop at a limit
 What API keys were billed isn't known: the usage record can't be read.
-{builder} isn't billed to an API key here, so its builds don't count against this limit.
 {n} h
 {n} min
 {time}, from Settings
+Billed to API keys so far: {amount}
+Craft Anything doesn't count {builder}'s charges against this limit: it can't see what the agent's own account is billed.
+Saving the last change…
+{builder} isn't billed to an API key, so its builds don't count against this limit.
+{builder} runs on a server of your own, so its builds aren't billed and don't count against this limit.
