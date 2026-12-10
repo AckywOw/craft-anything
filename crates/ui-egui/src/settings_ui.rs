@@ -432,9 +432,9 @@ fn renderer(app: &mut CraftApp, ui: &mut Ui) {
         tr("Takes effect the next time Craft Anything starts. Change this only if the window flickers, stays blank or keeps the processor busy while idle.");
     if let Some((chosen, why)) = app.renderer_set_aside.filter(|(c, _)| *c == app.settings.renderer) {
         let renderer = label(chosen);
-        let said = if why == crate::RendererSetAside::NotSaved {
+        let said = if why == crate::RendererSetAside::NotRecorded {
             trf(
-                "{renderer} wasn't used at this start: Craft Anything couldn't save a note beside its settings, which it needs in case the window doesn't open with it.",
+                "Your choice of {renderer} was set aside at this start: Craft Anything couldn't save a note beside its settings, which it needs in case the window doesn't open.",
                 &[("renderer", &renderer)],
             )
         } else {
@@ -2086,10 +2086,10 @@ mod tests {
         app.renderer_choice_set_aside(RendererChoice::Gl, crate::RendererSetAside::JustFailed);
         assert_eq!(app.state.toasts.len(), 1, "said at once after the start that failed");
         // A choice whose mark couldn't be saved says that, not that it failed.
-        app.renderer_choice_set_aside(RendererChoice::Vulkan, crate::RendererSetAside::NotSaved);
+        app.renderer_choice_set_aside(RendererChoice::Vulkan, crate::RendererSetAside::NotRecorded);
         assert_eq!(app.state.toasts.len(), 2, "said at once at every start it isn't used");
         let unsaved = text(&mut app);
-        assert!(unsaved.contains("Vulkan wasn't used") && !unsaved.contains("couldn't open the window"), "{unsaved}");
+        assert!(unsaved.contains("Your choice of Vulkan was set aside") && !unsaved.contains("couldn't open the window"), "{unsaved}");
     }
 
     #[test]

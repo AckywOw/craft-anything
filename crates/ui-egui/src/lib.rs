@@ -523,8 +523,8 @@ pub enum RendererSetAside {
     JustFailed,
     /// An earlier start with it never opened its window, and it is still the choice.
     Failed,
-    /// Its mark couldn't be saved beside the settings, so it isn't used.
-    NotSaved,
+    /// This start couldn't keep a note of what it drew with, so the choice is set aside.
+    NotRecorded,
 }
 
 pub struct CraftApp {
@@ -911,8 +911,8 @@ impl CraftApp {
                 "The window couldn't open with {renderer}, the renderer chosen in Settings, so Craft Anything draws it as Automatic would until you choose another one in Settings › General and start Craft Anything again.",
                 &[("renderer", &renderer)],
             ),
-            RendererSetAside::NotSaved => i18n::trf(
-                "{renderer}, the renderer chosen in Settings, wasn't used: Craft Anything couldn't save a note beside its settings, which it needs in case the window doesn't open with it. The window draws as Automatic would until that note can be saved.",
+            RendererSetAside::NotRecorded => i18n::trf(
+                "Your choice of {renderer} in Settings was set aside at this start: Craft Anything couldn't save a note beside its settings, which it needs in case the window doesn't open. The window draws as Automatic would until that note can be saved.",
                 &[("renderer", &renderer)],
             ),
         };

@@ -139,16 +139,18 @@ fn main() -> eframe::Result {
     // A driver that crashes natively leaves nothing behind but this mark (#74): the start after it
     // draws another way (on Windows, the next renderer, which is kept once it works).
     let config = craft_anything_engine::settings::config_dir();
-    let last_failed = start_guard::last_start_failed(&config);
-    if last_failed {
-        log::warn!("the last start never opened its window");
+    let last_start = start_guard::last_start(&config);
+    if let Some(record) = &last_start {
+        log::warn!("the last start never opened its window ({})", if record.is_empty() { "no record" } else { record });
     }
     // Read before the renderer is picked: it may be the person's choice (R5.2).
     let settings = Settings::load();
-    // Windows: the way to draw this time, the next one when the last start failed (#794).
+    // Windows: the way to draw this time, the next one when the last start failed (#794); its
+    // start mark says what it draws with. Elsewhere the mark only says that a start failed.
     #[cfg(windows)]
-    let (pick, renderer_saved) = pick_renderer(&config, last_failed, settings.renderer);
-    start_guard::begin(&config);
+    let (pick, recorded) = pick_renderer(&config, last_start.as_deref(), settings.renderer);
+    #[cfg(not(windows))]
+    start_guard::begin(&config, "");
 
     let mut session = Session::new(settings);
     let plugins = craft_anything_engine::plugins::install(&mut session);
@@ -262,7 +264,7 @@ fn main() -> eframe::Result {
                     let why = match s.why {
                         renderer::Why::JustFailed => Said::JustFailed,
                         renderer::Why::Failed => Said::Failed,
-                        renderer::Why::MarkNotSaved => Said::NotSaved,
+                        renderer::Why::NotRecorded => Said::NotRecorded,
                     };
                     app.renderer_choice_set_aside(s.chosen.choice(), why);
                 }
@@ -291,13 +293,13 @@ fn main() -> eframe::Result {
             log::error!("the window couldn't start: {e}");
             // A wgpu error before the window was shown, with another renderer still to try: start
             // again with it at once rather than ask the person to (#794). This can't loop: it is
-            // done only when this start's renderer was saved where the next start reads it (the
-            // chosen renderer's mark, or the chain's file), so the next start sees that this one
-            // failed with it and moves on; a choice whose mark couldn't be saved isn't used at all
-            // (`renderer::with_mark_saved`); and the chain ends after OpenGL.
+            // done only when this start's mark holds what it drew with, so the next start reads
+            // that very renderer as the one that failed and moves on from it; a choice is used only
+            // by a start whose mark holds its record (`renderer::with_record`), a chain start's
+            // record keeps the choice set aside, and the chain ends after OpenGL.
             #[cfg(windows)]
             if !shown.load(std::sync::atomic::Ordering::Relaxed)
-                && renderer_saved
+                && recorded
                 && let Some(next) = pick.relaunch_with(&e.to_string())
                 && {
                     start_guard::release();
@@ -310,7 +312,7 @@ fn main() -> eframe::Result {
             // Without a window the app would just vanish (#166): say why, and where the log is.
             let log = craft_anything_engine::settings::config_dir().join("desktop.log");
             #[cfg(windows)]
-            let retry = next_start_note(pick, shown.load(std::sync::atomic::Ordering::Relaxed));
+            let retry = next_start_note(pick, recorded, shown.load(std::sync::atomic::Ordering::Relaxed));
             #[cfg(not(windows))]
             let retry = String::new();
             let _ = rfd::MessageDialog::new()
@@ -354,12 +356,14 @@ fn wants_software(setting: Option<&str>) -> bool {
 
 /// What the error dialog says the next start will do. Only a start whose window was never shown
 /// leaves its mark, so only then does the next start move on to another renderer; after the window
-/// was shown the next start draws as this one did, and the dialog says nothing about it. A renderer
-/// chosen in Settings that failed is named, as the next start sets it aside.
+/// was shown the next start draws as this one did, and the dialog says nothing about it. Nor does it
+/// when this start's mark doesn't hold what it drew with (`recorded`): the next start can't know
+/// about this one. A renderer chosen in Settings that failed is named, as the next start sets it
+/// aside.
 #[cfg(windows)]
-fn next_start_note(pick: renderer::Pick, shown: bool) -> String {
+fn next_start_note(pick: renderer::Pick, recorded: bool, shown: bool) -> String {
     match (pick, pick.after_failure()) {
-        (_, Some(_)) if shown => String::new(),
+        (_, Some(_)) if shown || !recorded => String::new(),
         (renderer::Pick::Chosen { renderer: chosen, .. }, Some(next)) => format!(
             " The window couldn't open with {}, the renderer chosen in Settings, so the next start will draw with {}, as Automatic would.",
             chosen.title(),
@@ -442,67 +446,57 @@ fn windows_backends(from_env: Option<eframe::wgpu::Backends>, renderer: Option<r
 }
 
 /// Windows: the renderer for this start (see [`renderer`]): the environment's, then the one chosen
-/// in Settings (`choice`), then the chain's, which is remembered before the window is asked for so
-/// a start that dies makes the next one try the next renderer. What a start does with the choice is
-/// kept too, so one that dies hands the next start to the chain; a choice whose mark can't be saved
-/// isn't used. With `WGPU_BACKEND` or `CRAFT_ANYTHING_RENDERER` set, a failed start only brings
-/// WARP, as before. Also says whether this start's renderer was saved where the next start reads it
-/// (the choice's mark, or the chain's file): only then may a failed start relaunch.
+/// in Settings (`choice`), then the chain's, which is remembered so a renderer that worked is kept.
+/// What the start draws with goes in its start mark ([`start_guard::begin`]): a start that dies
+/// leaves it, and the next one reads from `last_start` what failed, so it moves on from that very
+/// renderer. A choice is used only when the mark holds it. With `WGPU_BACKEND` or
+/// `CRAFT_ANYTHING_RENDERER` set, a failed start only brings WARP, as before. Also says whether the
+/// mark holds this start's record: only then may a failed start relaunch or promise what the next
+/// start does.
 #[cfg(windows)]
-fn pick_renderer(config: &std::path::Path, last_failed: bool, choice: craft_anything_engine::settings::RendererChoice) -> (renderer::Pick, bool) {
-    use renderer::{Mark, Pick, Why};
+fn pick_renderer(config: &std::path::Path, last_start: Option<&str>, choice: craft_anything_engine::settings::RendererChoice) -> (renderer::Pick, bool) {
+    use renderer::{Pick, Used, Why};
     use std::sync::atomic::Ordering;
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     let version = env!("CARGO_PKG_VERSION");
-    let mark = renderer::mark(config, version);
+    let last = last_start.map(Used::read);
+    let failed_choice = renderer::failed_choice(config, version);
     let remembered = renderer::remembered(config, version);
     let environment = set("WGPU_BACKEND") || set("CRAFT_ANYTHING_RENDERER");
-    let wanted = renderer::decide(environment, renderer::Renderer::chosen(choice), mark, remembered, last_failed);
-    // The choice is used only once its mark is saved: without it the next start couldn't tell that
-    // this one failed with it, and would pick it again.
-    let mark_saved = match wanted {
-        Pick::Chosen { renderer: chosen, .. } => renderer::set_mark(config, version, Mark::Trying(chosen)),
-        _ => true,
-    };
-    let pick = renderer::with_mark_saved(wanted, mark_saved, remembered, last_failed);
-    let saved = match pick {
+    let wanted = renderer::decide(environment, renderer::Renderer::chosen(choice), failed_choice, remembered, last);
+    let recorded = start_guard::begin(config, &wanted.used().record());
+    let pick = renderer::with_record(wanted, recorded, remembered, last);
+    if let Some(kept) = pick.failed_choice(failed_choice) {
+        renderer::set_failed_choice(config, version, kept);
+    }
+    match pick {
         Pick::Environment => {
-            // This start isn't the choice's: if it dies, the choice isn't to blame.
-            if matches!(mark, Mark::Trying(_)) {
-                renderer::set_mark(config, version, Mark::None);
-            }
-            if last_failed {
+            if last.is_some() {
                 log::warn!("drawing without the graphics card this time");
                 RETRY_IN_SOFTWARE.store(true, Ordering::Relaxed);
             }
-            false
         }
         Pick::Chosen { renderer: chosen, .. } => {
             RETRY_IN_SOFTWARE.store(chosen.software(), Ordering::Relaxed);
             log::info!("drawing with {} ({}), as chosen in Settings", chosen.title(), chosen.name());
-            true
         }
         Pick::Chain { renderer: current, set_aside } => {
-            match set_aside {
-                // Writing it just failed; there's nothing better to leave.
-                Some(s) if s.why == Why::MarkNotSaved => {}
-                Some(s) => _ = renderer::set_mark(config, version, Mark::Failed(s.chosen)),
-                None => _ = renderer::set_mark(config, version, Mark::None),
-            }
-            let saved = renderer::remember(config, version, current);
+            renderer::remember(config, version, current);
             RETRY_IN_SOFTWARE.store(current.software(), Ordering::Relaxed);
             if let Some(s) = set_aside {
-                let why = if s.why == Why::MarkNotSaved { "isn't used, as its mark couldn't be saved beside the settings" } else { "never opened the window" };
+                let why = if s.why == Why::NotRecorded { "is set aside, as the start mark couldn't be written" } else { "never opened the window" };
                 log::warn!("drawing with {} ({}): {} ({}), chosen in Settings, {why}", current.title(), current.name(), s.chosen.title(), s.chosen.name());
-            } else if last_failed {
+            } else if last.is_some() {
                 log::warn!("drawing with {} ({}), after a start that never opened its window", current.title(), current.name());
             } else if current != renderer::Renderer::Dx12 {
                 log::info!("drawing with {} ({}), which opened the window last time", current.title(), current.name());
             }
-            saved
         }
-    };
-    (pick, saved)
+    }
+    if !recorded {
+        log::warn!("the start mark couldn't be written: if this start fails, the next one can't tell");
+    }
+    (pick, recorded)
 }
 
 /// Starts the app again with the same arguments; whether it started.
@@ -726,16 +720,18 @@ mod graphics_tests {
     #[cfg(windows)]
     #[test]
     fn the_dialog_promises_another_renderer_only_before_the_window_was_shown() {
-        use renderer::{Mark, Renderer, decide};
-        let chain = decide(false, None, Mark::None, Some(Renderer::Dx12), false);
-        assert_eq!(next_start_note(chain, false), " The next start will draw with Windows' software renderer.");
-        assert_eq!(next_start_note(chain, true), "");
-        assert_eq!(next_start_note(renderer::Pick::Environment, false), "", "a renderer from the environment is never changed");
+        use renderer::{Renderer, decide};
+        let chain = decide(false, None, None, Some(Renderer::Dx12), None);
+        assert_eq!(next_start_note(chain, true, false), " The next start will draw with Windows' software renderer.");
+        assert_eq!(next_start_note(chain, true, true), "");
+        assert_eq!(next_start_note(renderer::Pick::Environment, true, false), "", "a renderer from the environment is never changed");
         // R5.2: a chosen renderer that failed is named, with what the next start does instead.
-        let chosen = decide(false, Some(Renderer::Gl), Mark::None, None, false);
-        let note = next_start_note(chosen, false);
+        let chosen = decide(false, Some(Renderer::Gl), None, None, None);
+        let note = next_start_note(chosen, true, false);
         assert!(note.contains("OpenGL") && note.contains("Settings") && note.contains("DirectX 12"), "{note}");
-        assert_eq!(next_start_note(chosen, true), "");
+        assert_eq!(next_start_note(chosen, true, true), "");
+        // A start whose mark doesn't hold its record promises nothing: the next start can't know it.
+        assert_eq!(next_start_note(chain, false, false), "");
     }
 
     #[test]

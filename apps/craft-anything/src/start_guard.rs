@@ -6,7 +6,8 @@
 //! is open and has shown its first frames (the driver may crash while presenting them, after
 //! eframe's setup callback has run); a mark found at the next start means the last one never got
 //! there, and the app draws another way (see `main` and `renderer`). A start that does open the
-//! window clears the mark.
+//! window clears the mark. On Windows the mark also says what the start drew with, so the next
+//! start reads what failed from the same file that says it failed.
 //!
 //! A start holds a lock on its mark, which the system lets go of when the process dies. A mark
 //! still locked is a start under way (the icon double-clicked), not one that failed: on Windows
@@ -14,6 +15,7 @@
 
 use craft_anything_platform::sync::Mutex;
 use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
 
@@ -27,20 +29,34 @@ fn marker(dir: &Path) -> PathBuf {
     dir.join(MARKER)
 }
 
-/// Whether the last start ended before its window opened.
-pub fn last_start_failed(dir: &Path) -> bool {
-    File::open(marker(dir)).is_ok_and(|mark| !matches!(mark.try_lock(), Err(TryLockError::WouldBlock)))
+/// What the last start wrote in its mark ([`begin`]) if it ended before its window opened; `None`
+/// when it opened it, when there was none, or while one is still under way.
+pub fn last_start(dir: &Path) -> Option<String> {
+    let mut mark = File::open(marker(dir)).ok()?;
+    if matches!(mark.try_lock(), Err(TryLockError::WouldBlock)) {
+        return None;
+    }
+    let mut record = String::new();
+    // A mark that can't be read still says the start failed, only not with what.
+    let _ = mark.read_to_string(&mut record);
+    Some(record)
 }
 
-/// Called right before the window is asked for. Best effort: a folder that can't be written to
-/// only means no fallback.
-pub fn begin(dir: &Path) {
+/// Called right before the window is asked for, with what this start draws with (`record`), which
+/// the next start reads from [`last_start`] if this one never opens its window. Whether the mark
+/// holds it: when not (a folder that can't be written to, or another start under way), a failure
+/// of this start can't be seen. Best effort otherwise: that only means no fallback.
+pub fn begin(dir: &Path, record: &str) -> bool {
     let _ = std::fs::create_dir_all(dir);
     // Not truncated: the mark may be locked by a start that is still going.
-    let Ok(mark) = OpenOptions::new().write(true).create(true).truncate(false).open(marker(dir)) else { return };
-    if mark.try_lock().is_ok() {
-        *HELD.lock().unwrap_or_else(PoisonError::into_inner) = Some(mark);
+    let Ok(mut mark) = OpenOptions::new().write(true).create(true).truncate(false).open(marker(dir)) else { return false };
+    if mark.try_lock().is_err() {
+        return false;
     }
+    // Ours now: what an earlier start wrote goes.
+    let written = mark.set_len(0).and_then(|()| mark.write_all(record.as_bytes())).and_then(|()| mark.flush());
+    *HELD.lock().unwrap_or_else(PoisonError::into_inner) = Some(mark);
+    written.is_ok()
 }
 
 /// Lets go of the mark but leaves it, as dying would: for a start that hands over to another.
@@ -69,18 +85,19 @@ mod tests {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let d = tempfile::tempdir().unwrap();
         let dir = d.path().join("config");
-        assert!(!last_start_failed(&dir), "a first start has nothing to retry");
-        begin(&dir);
-        assert!(!last_start_failed(&dir), "a second launch while this one opens is no failure");
+        assert_eq!(last_start(&dir), None, "a first start has nothing to retry");
+        assert!(begin(&dir, "chain dx12 aside gl"));
+        assert_eq!(last_start(&dir), None, "a second launch while this one opens is no failure");
+        assert!(!begin(&dir, "chosen gl"), "nor does it get the mark");
         release();
-        assert!(last_start_failed(&dir), "the process died before opened()");
-        begin(&dir);
+        assert_eq!(last_start(&dir).as_deref(), Some("chain dx12 aside gl"), "the process died before opened(): what it drew with");
+        assert!(begin(&dir, "chosen gl"));
         release();
-        assert!(last_start_failed(&dir), "a second start in a row still sees it");
+        assert_eq!(last_start(&dir).as_deref(), Some("chosen gl"), "a second start in a row: its own record, not the first one's");
         opened(&dir);
-        assert!(!last_start_failed(&dir), "a window that opened clears it");
+        assert_eq!(last_start(&dir), None, "a window that opened clears it");
         opened(&dir);
-        assert!(!last_start_failed(&dir), "clearing twice is fine");
+        assert_eq!(last_start(&dir), None, "clearing twice is fine");
     }
 
     #[test]
@@ -89,8 +106,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let file = d.path().join("not-a-folder");
         std::fs::write(&file, "").unwrap();
-        begin(&file);
-        assert!(!last_start_failed(&file));
+        assert!(!begin(&file, "chosen gl"), "said, so the choice isn't used");
+        assert_eq!(last_start(&file), None);
         opened(&file);
     }
 }
