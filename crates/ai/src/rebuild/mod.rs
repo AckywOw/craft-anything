@@ -1463,6 +1463,9 @@ impl Worker {
         for attempt in 0..EMPTY_TURN_TRIES {
             let before = fingerprints.scan(ws, &self.stop).ok();
             // The empty turn never reached the agent, so the retry carries the same fresh context.
+            // Every report of this turn counts, its automatic retries included: a later priced one
+            // doesn't make an earlier unknown one known.
+            self.spend.last_turn_unaccounted = false;
             let reply = self.turn(ws, agent, prompt, deep, fresh.clone())?;
             self.spend.unaccounted |= self.spend.key_billed && self.spend.last_turn_unaccounted;
             if !agent.last_turn_empty() || before.is_none() || fingerprints.scan(ws, &self.stop).ok() != before {
@@ -1699,7 +1702,7 @@ impl Worker {
                 let done = matches!(e, AgentEvent::TurnDone { .. });
                 if done {
                     let recorded = self.record_usage(Some(&e));
-                    self.spend.last_turn_unaccounted = spending::turn_unaccounted(&e, recorded);
+                    self.spend.last_turn_unaccounted |= spending::turn_unaccounted(&e, recorded);
                 }
                 // A saved session that isn't on this computer isn't the build failing: the turn
                 // starts a new one (or, with nothing to start it from, the run's error says why).

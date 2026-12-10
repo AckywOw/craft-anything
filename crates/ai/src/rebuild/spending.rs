@@ -16,8 +16,9 @@ pub(super) struct SpendWatch {
     pub key_billed: bool,
     /// A finished builder turn on the key reported no price or no usage, so what it cost isn't known.
     pub unaccounted: bool,
-    /// What the last finished turn's report said, whichever conversation it was (see
-    /// [`turn_unaccounted`]); only a builder turn's counts.
+    /// Whether any report since it was last cleared left its cost unknown (see
+    /// [`turn_unaccounted`]), whichever conversation it was. A builder turn clears it before it
+    /// starts and reads it after, so its automatic retries count and other turns' reports don't.
     pub last_turn_unaccounted: bool,
 }
 
