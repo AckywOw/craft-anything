@@ -367,8 +367,10 @@ only when it's green and a maintainer has fully reviewed it, code as well as wor
       on the Radeon line above): Settings › General › "Draw the window with" on Windows
       (Automatic, DirectX 12, Windows' software renderer, Vulkan, OpenGL; `settings_set renderer
       gl` without the app). `WGPU_BACKEND` and `CRAFT_ANYTHING_RENDERER` still win; a chosen
-      renderer whose start never opens the window is set aside for the Automatic chain until
-      another is chosen, and the app says so. Unit-tested only, not tried on a real GPU
+      renderer whose start never opens the window is set aside for the Automatic chain until a
+      start happens with another choice (or the app updates): choosing another and then the
+      failed one again before restarting leaves it set aside. A choice whose mark can't be saved
+      beside the settings isn't used. The app says which. Unit-tested only, not tried on a real GPU
       — claimed: Claude, branch feature/r5.2-renderer-choice
 - [x] Without a GPU (a VM over RDP, WARP) every frame cost about 0.3 s on all cores, so moving the
       mouse or clicking kept the CPU at 100% for as long as it lasted: WARP samples a texture about

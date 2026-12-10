@@ -423,17 +423,27 @@ fn general(app: &mut CraftApp, ui: &mut Ui) {
     });
 }
 
-/// How the window draws (R5.2), read at the next start. A choice that start set aside, as a start
-/// with it never opened the window, is said under it.
+/// How the window draws (R5.2), read at the next start. A choice this start set aside (a start with
+/// it never opened the window, or its mark couldn't be saved) is said under it.
 fn renderer(app: &mut CraftApp, ui: &mut Ui) {
     use craft_anything_engine::settings::RendererChoice;
     let label = |choice: RendererChoice| if choice == RendererChoice::Automatic { tr("Automatic (recommended)") } else { tr(choice.title()) };
     let mut sub =
         tr("Takes effect the next time Craft Anything starts. Change this only if the window flickers, stays blank or keeps the processor busy while idle.");
-    if app.renderer_set_aside.is_some_and(|c| c == app.settings.renderer) {
-        let renderer = label(app.settings.renderer);
-        let failed = trf("{renderer} couldn't open the window, so it draws as Automatic would until you choose another one.", &[("renderer", &renderer)]);
-        sub = format!("{failed} {sub}");
+    if let Some((chosen, why)) = app.renderer_set_aside.filter(|(c, _)| *c == app.settings.renderer) {
+        let renderer = label(chosen);
+        let said = if why == crate::RendererSetAside::NotSaved {
+            trf(
+                "{renderer} wasn't used at this start: Craft Anything couldn't save a note beside its settings, which it needs in case the window doesn't open with it.",
+                &[("renderer", &renderer)],
+            )
+        } else {
+            trf(
+                "{renderer} couldn't open the window, so it draws as Automatic would until you choose another one and start Craft Anything again.",
+                &[("renderer", &renderer)],
+            )
+        };
+        sub = format!("{said} {sub}");
     }
     one_control_with_subtitle(ui, "Draw the window with", &sub, |ui| {
         let r = widgets::dropdown("renderer").selected_text(label(app.settings.renderer)).show_ui(ui, |ui| {
@@ -2067,14 +2077,19 @@ mod tests {
         app.settings.renderer = RendererChoice::Gl;
         let shown = text(&mut app);
         assert!(shown.contains("OpenGL") && !shown.contains("couldn't open"), "{shown}");
-        app.renderer_choice_set_aside(RendererChoice::Gl, false);
+        app.renderer_choice_set_aside(RendererChoice::Gl, crate::RendererSetAside::Failed);
         assert!(app.state.toasts.is_empty(), "only the start right after the failure says it at once");
         assert!(text(&mut app).contains("OpenGL couldn't open the window"));
         app.settings.renderer = RendererChoice::Vulkan;
         let other = text(&mut app);
         assert!(other.contains("Vulkan") && !other.contains("couldn't open"), "another choice is tried: {other}");
-        app.renderer_choice_set_aside(RendererChoice::Gl, true);
+        app.renderer_choice_set_aside(RendererChoice::Gl, crate::RendererSetAside::JustFailed);
         assert_eq!(app.state.toasts.len(), 1, "said at once after the start that failed");
+        // A choice whose mark couldn't be saved says that, not that it failed.
+        app.renderer_choice_set_aside(RendererChoice::Vulkan, crate::RendererSetAside::NotSaved);
+        assert_eq!(app.state.toasts.len(), 2, "said at once at every start it isn't used");
+        let unsaved = text(&mut app);
+        assert!(unsaved.contains("Vulkan wasn't used") && !unsaved.contains("couldn't open the window"), "{unsaved}");
     }
 
     #[test]

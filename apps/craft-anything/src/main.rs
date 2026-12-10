@@ -147,7 +147,7 @@ fn main() -> eframe::Result {
     let settings = Settings::load();
     // Windows: the way to draw this time, the next one when the last start failed (#794).
     #[cfg(windows)]
-    let pick = pick_renderer(&config, last_failed, settings.renderer);
+    let (pick, renderer_saved) = pick_renderer(&config, last_failed, settings.renderer);
     start_guard::begin(&config);
 
     let mut session = Session::new(settings);
@@ -258,7 +258,13 @@ fn main() -> eframe::Result {
                 CraftApp::setup_context(&cc.egui_ctx);
                 #[cfg(windows)]
                 if let renderer::Pick::Chain { set_aside: Some(s), .. } = pick {
-                    app.renderer_choice_set_aside(s.chosen.choice(), s.just_now);
+                    use craft_anything_ui_egui::RendererSetAside as Said;
+                    let why = match s.why {
+                        renderer::Why::JustFailed => Said::JustFailed,
+                        renderer::Why::Failed => Said::Failed,
+                        renderer::Why::MarkNotSaved => Said::NotSaved,
+                    };
+                    app.renderer_choice_set_aside(s.chosen.choice(), why);
                 }
                 if !is_nightly {
                     app.show_update_outcome_on_start();
@@ -284,10 +290,14 @@ fn main() -> eframe::Result {
         Err(e) => {
             log::error!("the window couldn't start: {e}");
             // A wgpu error before the window was shown, with another renderer still to try: start
-            // again with it at once rather than ask the person to (#794). The chain ends, so this
-            // can't loop.
+            // again with it at once rather than ask the person to (#794). This can't loop: it is
+            // done only when this start's renderer was saved where the next start reads it (the
+            // chosen renderer's mark, or the chain's file), so the next start sees that this one
+            // failed with it and moves on; a choice whose mark couldn't be saved isn't used at all
+            // (`renderer::with_mark_saved`); and the chain ends after OpenGL.
             #[cfg(windows)]
             if !shown.load(std::sync::atomic::Ordering::Relaxed)
+                && renderer_saved
                 && let Some(next) = pick.relaunch_with(&e.to_string())
                 && {
                     start_guard::release();
@@ -434,18 +444,28 @@ fn windows_backends(from_env: Option<eframe::wgpu::Backends>, renderer: Option<r
 /// Windows: the renderer for this start (see [`renderer`]): the environment's, then the one chosen
 /// in Settings (`choice`), then the chain's, which is remembered before the window is asked for so
 /// a start that dies makes the next one try the next renderer. What a start does with the choice is
-/// kept too, so one that dies hands the next start to the chain. With `WGPU_BACKEND` or
-/// `CRAFT_ANYTHING_RENDERER` set, a failed start only brings WARP, as before.
+/// kept too, so one that dies hands the next start to the chain; a choice whose mark can't be saved
+/// isn't used. With `WGPU_BACKEND` or `CRAFT_ANYTHING_RENDERER` set, a failed start only brings
+/// WARP, as before. Also says whether this start's renderer was saved where the next start reads it
+/// (the choice's mark, or the chain's file): only then may a failed start relaunch.
 #[cfg(windows)]
-fn pick_renderer(config: &std::path::Path, last_failed: bool, choice: craft_anything_engine::settings::RendererChoice) -> renderer::Pick {
-    use renderer::{Mark, Pick};
+fn pick_renderer(config: &std::path::Path, last_failed: bool, choice: craft_anything_engine::settings::RendererChoice) -> (renderer::Pick, bool) {
+    use renderer::{Mark, Pick, Why};
     use std::sync::atomic::Ordering;
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     let version = env!("CARGO_PKG_VERSION");
     let mark = renderer::mark(config, version);
+    let remembered = renderer::remembered(config, version);
     let environment = set("WGPU_BACKEND") || set("CRAFT_ANYTHING_RENDERER");
-    let pick = renderer::decide(environment, renderer::Renderer::chosen(choice), mark, renderer::remembered(config, version), last_failed);
-    match pick {
+    let wanted = renderer::decide(environment, renderer::Renderer::chosen(choice), mark, remembered, last_failed);
+    // The choice is used only once its mark is saved: without it the next start couldn't tell that
+    // this one failed with it, and would pick it again.
+    let mark_saved = match wanted {
+        Pick::Chosen { renderer: chosen, .. } => renderer::set_mark(config, version, Mark::Trying(chosen)),
+        _ => true,
+    };
+    let pick = renderer::with_mark_saved(wanted, mark_saved, remembered, last_failed);
+    let saved = match pick {
         Pick::Environment => {
             // This start isn't the choice's: if it dies, the choice isn't to blame.
             if matches!(mark, Mark::Trying(_)) {
@@ -455,32 +475,34 @@ fn pick_renderer(config: &std::path::Path, last_failed: bool, choice: craft_anyt
                 log::warn!("drawing without the graphics card this time");
                 RETRY_IN_SOFTWARE.store(true, Ordering::Relaxed);
             }
+            false
         }
         Pick::Chosen { renderer: chosen, .. } => {
-            renderer::set_mark(config, version, Mark::Trying(chosen));
             RETRY_IN_SOFTWARE.store(chosen.software(), Ordering::Relaxed);
             log::info!("drawing with {} ({}), as chosen in Settings", chosen.title(), chosen.name());
+            true
         }
         Pick::Chain { renderer: current, set_aside } => {
-            renderer::set_mark(config, version, set_aside.map_or(Mark::None, |s| Mark::Failed(s.chosen)));
-            renderer::remember(config, version, current);
+            match set_aside {
+                // Writing it just failed; there's nothing better to leave.
+                Some(s) if s.why == Why::MarkNotSaved => {}
+                Some(s) => _ = renderer::set_mark(config, version, Mark::Failed(s.chosen)),
+                None => _ = renderer::set_mark(config, version, Mark::None),
+            }
+            let saved = renderer::remember(config, version, current);
             RETRY_IN_SOFTWARE.store(current.software(), Ordering::Relaxed);
             if let Some(s) = set_aside {
-                log::warn!(
-                    "drawing with {} ({}): {} ({}), chosen in Settings, never opened the window",
-                    current.title(),
-                    current.name(),
-                    s.chosen.title(),
-                    s.chosen.name()
-                );
+                let why = if s.why == Why::MarkNotSaved { "isn't used, as its mark couldn't be saved beside the settings" } else { "never opened the window" };
+                log::warn!("drawing with {} ({}): {} ({}), chosen in Settings, {why}", current.title(), current.name(), s.chosen.title(), s.chosen.name());
             } else if last_failed {
                 log::warn!("drawing with {} ({}), after a start that never opened its window", current.title(), current.name());
             } else if current != renderer::Renderer::Dx12 {
                 log::info!("drawing with {} ({}), which opened the window last time", current.title(), current.name());
             }
+            saved
         }
-    }
-    pick
+    };
+    (pick, saved)
 }
 
 /// Starts the app again with the same arguments; whether it started.

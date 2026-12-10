@@ -19,9 +19,10 @@
 //! The person may also choose a renderer in Settings (R5.2: a Radeon that keeps a core busy on DX12
 //! idles on OpenGL). Then every start uses it and the chain's file is left alone, unless a start
 //! with it never opened its window: that is kept in a second file beside the first ([`Mark`]), and
-//! from the next start the chain decides again, as with Automatic, until the person chooses
-//! something else (or the app is updated). Settings itself is never rewritten; the app says why
-//! the choice is set aside.
+//! from the next start the chain decides again, as with Automatic, until a start happens with
+//! another choice (or the app is updated). A choice whose mark can't be saved isn't used at all,
+//! so a failing one can't be picked again and again. Settings itself is never rewritten; the app
+//! says why the choice is set aside.
 
 use craft_anything_engine::settings::RendererChoice;
 use std::path::{Path, PathBuf};
@@ -130,12 +131,23 @@ pub enum Mark {
     Failed(Renderer),
 }
 
-/// The person's choice, set aside because a start with it never opened its window.
+/// The person's choice, set aside for this start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetAside {
     pub chosen: Renderer,
-    /// The start before this one is the one that failed with it (not an earlier one).
-    pub just_now: bool,
+    pub why: Why,
+}
+
+/// Why the chosen renderer isn't used this start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// The start before this one used it and never opened its window.
+    JustFailed,
+    /// An earlier start with it never opened its window, and it is still the choice.
+    Failed,
+    /// Its mark couldn't be saved, so a start with it that failed would be tried again and again:
+    /// it isn't used until the mark can be saved.
+    MarkNotSaved,
 }
 
 /// How this start draws.
@@ -160,13 +172,26 @@ pub fn decide(environment: bool, chosen: Option<Renderer>, mark: Mark, remembere
     }
     match chosen {
         Some(c) if mark == Mark::Failed(c) => {
-            Pick::Chain { renderer: choose(remembered, last_start_failed), set_aside: Some(SetAside { chosen: c, just_now: false }) }
+            Pick::Chain { renderer: choose(remembered, last_start_failed), set_aside: Some(SetAside { chosen: c, why: Why::Failed }) }
         }
         Some(c) if last_start_failed && mark == Mark::Trying(c) => {
-            Pick::Chain { renderer: after_choice_failed(remembered, c), set_aside: Some(SetAside { chosen: c, just_now: true }) }
+            Pick::Chain { renderer: after_choice_failed(remembered, c), set_aside: Some(SetAside { chosen: c, why: Why::JustFailed }) }
         }
         Some(c) => Pick::Chosen { renderer: c, then: after_choice_failed(remembered, c) },
         None => Pick::Chain { renderer: choose(remembered, last_start_failed), set_aside: None },
+    }
+}
+
+/// The pick this start really uses, once [`set_mark`] said whether the chosen renderer's `trying`
+/// mark was saved. Without it the next start couldn't tell that this one failed with the choice,
+/// and would pick it again (and an automatic relaunch would loop): so the chain decides, exactly as
+/// with Automatic, and the choice is set aside for this start. Any other pick is kept.
+pub fn with_mark_saved(pick: Pick, mark_saved: bool, remembered: Option<Renderer>, last_start_failed: bool) -> Pick {
+    match pick {
+        Pick::Chosen { renderer, .. } if !mark_saved => {
+            Pick::Chain { renderer: choose(remembered, last_start_failed), set_aside: Some(SetAside { chosen: renderer, why: Why::MarkNotSaved }) }
+        }
+        other => other,
     }
 }
 
@@ -195,8 +220,10 @@ impl Pick {
     }
 
     /// Whether a start that failed before its window should start again at once, and with which
-    /// renderer (see [`relaunch_with`]). After the chosen renderer the chain takes over, and the
-    /// chain ends, so this never loops.
+    /// renderer (see [`relaunch_with`]). After the chosen renderer the chain takes over (a choice is
+    /// only used once its `trying` mark is saved, [`with_mark_saved`], so the next start sees it
+    /// failed), and the chain ends after OpenGL. The caller relaunches only when this start's mark
+    /// or remembered renderer was saved, so the next start can see where this one got to.
     pub fn relaunch_with(self, error: &str) -> Option<Renderer> {
         match self {
             Pick::Environment => None,
@@ -235,26 +262,31 @@ pub fn mark(dir: &Path, app_version: &str) -> Mark {
 }
 
 /// Keeps what this start does with the chosen renderer, before the window is asked for;
-/// [`Mark::None`] removes the file. Best effort, like [`remember`].
-pub fn set_mark(dir: &Path, app_version: &str, mark: Mark) {
+/// [`Mark::None`] removes the file. Whether that worked: a mark that couldn't be saved is logged,
+/// and the caller must not use the choice ([`with_mark_saved`]).
+pub fn set_mark(dir: &Path, app_version: &str, mark: Mark) -> bool {
     let (renderer, state) = match mark {
         Mark::None => {
-            if let Err(e) = std::fs::remove_file(chosen_file(dir))
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                log::warn!("couldn't clear the chosen renderer's mark: {e}");
-            }
-            return;
+            return match std::fs::remove_file(chosen_file(dir)) {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                Err(e) => {
+                    log::warn!("couldn't clear the chosen renderer's mark: {e}");
+                    false
+                }
+            };
         }
         Mark::Trying(r) => (r, "trying"),
         Mark::Failed(r) => (r, "failed"),
     };
     let text = format!("format={FORMAT}\napp={app_version}\nrenderer={}\nstate={state}\n", renderer.name());
-    if std::fs::create_dir_all(dir).is_ok()
-        && let Err(e) = craft_anything_platform::fs::write_atomic(&chosen_file(dir), text.as_bytes())
-    {
+    let saved = std::fs::create_dir_all(dir)
+        .map_err(|e| e.to_string())
+        .and_then(|()| craft_anything_platform::fs::write_atomic(&chosen_file(dir), text.as_bytes()).map_err(|e| e.to_string()));
+    if let Err(e) = &saved {
         log::warn!("couldn't keep the chosen renderer's mark: {e}");
     }
+    saved.is_ok()
 }
 
 fn file(dir: &Path) -> PathBuf {
@@ -279,15 +311,17 @@ pub fn remembered(dir: &Path, app_version: &str) -> Option<Renderer> {
     (format == Some(FORMAT) && version == Some(app_version)).then_some(renderer).flatten()
 }
 
-/// Remembers the renderer this start uses, before the window is asked for. Best effort: a folder
-/// that can't be written to only means no fallback.
-pub fn remember(dir: &Path, app_version: &str, renderer: Renderer) {
+/// Remembers the renderer this start uses, before the window is asked for; whether that worked.
+/// Best effort: a folder that can't be written to only means no fallback (and no relaunch).
+pub fn remember(dir: &Path, app_version: &str, renderer: Renderer) -> bool {
     let text = format!("format={FORMAT}\napp={app_version}\nrenderer={}\n", renderer.name());
-    if std::fs::create_dir_all(dir).is_ok()
-        && let Err(e) = craft_anything_platform::fs::write_atomic(&file(dir), text.as_bytes())
-    {
+    let saved = std::fs::create_dir_all(dir)
+        .map_err(|e| e.to_string())
+        .and_then(|()| craft_anything_platform::fs::write_atomic(&file(dir), text.as_bytes()).map_err(|e| e.to_string()));
+    if let Err(e) = &saved {
         log::warn!("couldn't remember the renderer: {e}");
     }
+    saved.is_ok()
 }
 
 #[cfg(test)]
@@ -374,14 +408,14 @@ mod tests {
     fn a_chosen_renderer_that_failed_is_set_aside_for_the_chain() {
         let just_failed = decide(false, Some(Renderer::Gl), Mark::Trying(Renderer::Gl), Some(Renderer::Dx12), true);
         let Pick::Chain { renderer, set_aside: Some(set_aside) } = just_failed else { panic!("{just_failed:?}") };
-        assert_eq!((set_aside.chosen, set_aside.just_now), (Renderer::Gl, true));
+        assert_eq!((set_aside.chosen, set_aside.why), (Renderer::Gl, Why::JustFailed));
         assert_eq!(renderer, Renderer::Dx12, "DX12 didn't fail, OpenGL did: the chain stays where it was");
         // The chain was on the same renderer that failed: it moves on from it.
         assert_eq!(decide(false, Some(Renderer::Dx12), Mark::Trying(Renderer::Dx12), None, true).renderer(), Some(Renderer::Warp));
         // While the mark stands, the chain decides as with Automatic, failures and all.
         for (r, failed) in [(None, false), (Some(Renderer::Warp), true), (Some(Renderer::Vulkan), false)] {
             let later = decide(false, Some(Renderer::Gl), Mark::Failed(Renderer::Gl), r, failed);
-            assert_eq!(later, Pick::Chain { renderer: choose(r, failed), set_aside: Some(SetAside { chosen: Renderer::Gl, just_now: false }) });
+            assert_eq!(later, Pick::Chain { renderer: choose(r, failed), set_aside: Some(SetAside { chosen: Renderer::Gl, why: Why::Failed }) });
         }
         // Another choice is tried again.
         assert!(matches!(decide(false, Some(Renderer::Vulkan), Mark::Failed(Renderer::Gl), None, false), Pick::Chosen { renderer: Renderer::Vulkan, .. }));
@@ -407,12 +441,51 @@ mod tests {
         assert_eq!(Pick::Environment.relaunch_with(wgpu), None);
     }
 
+    /// A choice whose `trying` mark couldn't be saved is not used: the next start couldn't tell
+    /// that this one failed with it, so it would pick it again, and a relaunch would loop. The chain
+    /// decides as with Automatic, and relaunches from it move along the chain and end.
+    #[test]
+    fn a_choice_whose_mark_wasnt_saved_is_not_used_and_relaunches_end() {
+        let wgpu = "internal error before the window was shown: wgpu error: Validation Error";
+        for chosen in [Renderer::Dx12, Renderer::Warp, Renderer::Gl] {
+            for (remembered, failed) in [(None, false), (Some(Renderer::Vulkan), true)] {
+                let wanted = decide(false, Some(chosen), Mark::None, remembered, failed);
+                assert_eq!(with_mark_saved(wanted, true, remembered, failed), wanted, "a saved mark changes nothing");
+                let used = with_mark_saved(wanted, false, remembered, failed);
+                let Pick::Chain { renderer, set_aside: Some(s) } = used else { panic!("{used:?}") };
+                assert_eq!(Some(renderer), decide(false, None, Mark::None, remembered, failed).renderer(), "as Automatic would");
+                assert_eq!((s.chosen, s.why), (chosen, Why::MarkNotSaved));
+            }
+            // Each relaunched start can't save the mark either: every one is the chain's, it moves
+            // on, and it stops after OpenGL.
+            let (mut remembered, mut failed, mut starts) = (None, false, 0);
+            loop {
+                starts += 1;
+                assert!(starts <= CHAIN.len(), "relaunches never end with {chosen:?}");
+                let used = with_mark_saved(decide(false, Some(chosen), Mark::None, remembered, failed), false, remembered, failed);
+                assert!(matches!(used, Pick::Chain { .. }), "the choice is never used: {used:?}");
+                let Some(next) = used.relaunch_with(wgpu) else { break };
+                assert_eq!(Some(next), used.after_failure());
+                (remembered, failed) = (used.renderer(), true);
+            }
+        }
+        // Other picks are kept as they are.
+        assert_eq!(with_mark_saved(Pick::Environment, false, None, true), Pick::Environment);
+        let chain = decide(false, None, Mark::None, Some(Renderer::Warp), false);
+        assert_eq!(with_mark_saved(chain, false, Some(Renderer::Warp), false), chain);
+    }
+
     #[test]
     fn the_chosen_mark_is_kept_for_this_version_and_cleared() {
         let d = tempfile::tempdir().unwrap();
         let dir = d.path().join("config");
         assert_eq!(mark(&dir, "0.7.0"), Mark::None);
-        set_mark(&dir, "0.7.0", Mark::Trying(Renderer::Gl));
+        // A folder where the mark would go is no mark saved.
+        std::fs::create_dir_all(chosen_file(&dir)).unwrap();
+        assert!(!set_mark(&dir, "0.7.0", Mark::Trying(Renderer::Gl)));
+        assert_eq!(mark(&dir, "0.7.0"), Mark::None);
+        std::fs::remove_dir(chosen_file(&dir)).unwrap();
+        assert!(set_mark(&dir, "0.7.0", Mark::Trying(Renderer::Gl)));
         assert_eq!(mark(&dir, "0.7.0"), Mark::Trying(Renderer::Gl));
         assert_eq!(remembered(&dir, "0.7.0"), None, "the chain's file isn't touched");
         set_mark(&dir, "0.7.0", Mark::Failed(Renderer::Gl));

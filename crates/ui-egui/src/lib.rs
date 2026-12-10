@@ -516,6 +516,17 @@ struct FirstFrames {
     done: Box<dyn FnOnce() + Send>,
 }
 
+/// Why the renderer chosen in Settings isn't used this start (Windows; the app's start decides).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RendererSetAside {
+    /// The start before this one used it and never opened its window.
+    JustFailed,
+    /// An earlier start with it never opened its window, and it is still the choice.
+    Failed,
+    /// Its mark couldn't be saved beside the settings, so it isn't used.
+    NotSaved,
+}
+
 pub struct CraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) updates: updates::Updates,
@@ -528,7 +539,7 @@ pub struct CraftApp {
     first_frames: Option<FirstFrames>,
     /// The renderer chosen in Settings that this start set aside, as a start with it never opened
     /// the window (Windows; see [`CraftApp::renderer_choice_set_aside`]).
-    pub(crate) renderer_set_aside: Option<craft_anything_engine::settings::RendererChoice>,
+    pub(crate) renderer_set_aside: Option<(craft_anything_engine::settings::RendererChoice, RendererSetAside)>,
     /// Write settings to disk (off in tests and snapshots).
     pub persist: bool,
     /// Never open native dialogs (tests and snapshots).
@@ -888,21 +899,24 @@ impl CraftApp {
         self.first_frames = Some(FirstFrames { drawn: 0, done: Box::new(done) });
     }
 
-    /// Windows, at start: the renderer `chosen` in Settings is set aside, as a start with it never
-    /// opened the window, and the window draws as Automatic would. Settings says so beside the
-    /// choice; `just_now` (the start before this one failed with it) also says so here at once.
-    pub fn renderer_choice_set_aside(&mut self, chosen: craft_anything_engine::settings::RendererChoice, just_now: bool) {
-        self.renderer_set_aside = Some(chosen);
-        if just_now {
-            let renderer = tr(chosen.title());
-            self.toast(
-                i18n::trf(
-                    "The window couldn't open with {renderer}, the renderer chosen in Settings, so Craft Anything draws it as Automatic would until you choose another one in Settings › General.",
-                    &[("renderer", &renderer)],
-                ),
-                true,
-            );
-        }
+    /// Windows, at start: the renderer `chosen` in Settings isn't used this start, for `why`, and the
+    /// window draws as Automatic would. Settings says so beside the choice; when it is news (the
+    /// start before this one failed with it, or its mark couldn't be saved) it is also said here.
+    pub fn renderer_choice_set_aside(&mut self, chosen: craft_anything_engine::settings::RendererChoice, why: RendererSetAside) {
+        self.renderer_set_aside = Some((chosen, why));
+        let renderer = tr(chosen.title());
+        let said = match why {
+            RendererSetAside::Failed => return,
+            RendererSetAside::JustFailed => i18n::trf(
+                "The window couldn't open with {renderer}, the renderer chosen in Settings, so Craft Anything draws it as Automatic would until you choose another one in Settings › General and start Craft Anything again.",
+                &[("renderer", &renderer)],
+            ),
+            RendererSetAside::NotSaved => i18n::trf(
+                "{renderer}, the renderer chosen in Settings, wasn't used: Craft Anything couldn't save a note beside its settings, which it needs in case the window doesn't open with it. The window draws as Automatic would until that note can be saved.",
+                &[("renderer", &renderer)],
+            ),
+        };
+        self.toast(said, true);
     }
 
     /// Restore remembered preferences.
