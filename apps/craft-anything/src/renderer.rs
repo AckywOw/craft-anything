@@ -133,26 +133,33 @@ pub enum Used {
     /// The chain's renderer, and the choice it stood in for, if any (so a chain start that fails
     /// keeps the choice set aside even when [`set_failed_choice`] couldn't save that).
     Chain(Renderer, Option<Renderer>),
-    /// A mark this version can't read (an older one, or one cut short): the chain's renderer failed,
-    /// as before records were kept.
+    /// A mark this version can't read (another app version's, an older one without a record, or
+    /// one cut short): the start failed with something unknown, so the choice isn't blamed and the
+    /// chain moves on from its remembered renderer, as before records were kept.
     Unknown,
 }
 
 impl Used {
-    /// The words written in the start mark.
-    pub fn record(self) -> String {
-        match self {
+    /// The words written in the start mark, with the app version that wrote them.
+    pub fn record(self, app_version: &str) -> String {
+        let used = match self {
             Used::Environment => "environment".into(),
             Used::Chosen(r) => format!("chosen {}", r.name()),
             Used::Chain(r, None) => format!("chain {}", r.name()),
             Used::Chain(r, Some(aside)) => format!("chain {} aside {}", r.name(), aside.name()),
             Used::Unknown => String::new(),
-        }
+        };
+        format!("app={app_version} {used}")
     }
 
-    /// The record a start wrote; anything else is [`Used::Unknown`].
-    pub fn read(text: &str) -> Used {
-        let words: Vec<&str> = text.split_whitespace().collect();
+    /// The record a start of this app version wrote; anything else (another version's included,
+    /// so an update tries the choice again) is [`Used::Unknown`].
+    pub fn read(text: &str, app_version: &str) -> Used {
+        let mut words = text.split_whitespace();
+        if words.next() != Some(format!("app={app_version}").as_str()) {
+            return Used::Unknown;
+        }
+        let words: Vec<&str> = words.collect();
         let renderer = |i: usize| words.get(i).and_then(|w| Renderer::from_name(w));
         match (words.as_slice(), renderer(1), renderer(3)) {
             (["environment"], _, _) => Used::Environment,
@@ -476,12 +483,34 @@ mod tests {
     fn a_start_mark_record_round_trips() {
         for r in CHAIN {
             for used in [Used::Environment, Used::Chosen(r), Used::Chain(r, None), Used::Chain(r, Some(Renderer::Gl))] {
-                assert_eq!(Used::read(&used.record()), used);
+                assert_eq!(Used::read(&used.record("0.7.0"), "0.7.0"), used);
             }
         }
-        for text in ["", "chosen", "chosen metal", "chain gl aside", "chain gl beside dx12", "\u{0}\u{ff}"] {
-            assert_eq!(Used::read(text), Used::Unknown, "{text:?}");
+        for text in [
+            "",
+            "chosen gl",
+            "app=0.7.0",
+            "app=0.7.0 chosen",
+            "app=0.7.0 chosen metal",
+            "app=0.7.0 chain gl aside",
+            "app=0.7.0 chain gl beside dx12",
+            "\u{0}\u{ff}",
+        ] {
+            assert_eq!(Used::read(text, "0.7.0"), Used::Unknown, "{text:?}");
         }
+    }
+
+    /// An update tries the choice again: a start of another version that failed with it doesn't
+    /// set it aside, and the chain moves on from this version's remembered renderer as it did
+    /// before records were kept.
+    #[test]
+    fn another_versions_failed_start_blames_nothing_here() {
+        let last = Some(Used::read(&Used::Chosen(Renderer::Gl).record("0.6.0"), "0.7.0"));
+        assert_eq!(last, Some(Used::Unknown));
+        let pick = decide(false, Some(Renderer::Gl), None, None, last);
+        assert!(matches!(pick, Pick::Chosen { renderer: Renderer::Gl, .. }), "{pick:?}");
+        assert_eq!(pick.failed_choice(None), None, "nothing kept against it");
+        assert_eq!(decide(false, None, None, None, last).renderer(), Some(choose(None, true)));
     }
 
     /// What a start leaves on disk, as `pick_renderer` writes it: the start mark (if it can be
@@ -496,10 +525,10 @@ mod tests {
 
     /// One start: the pick it uses and whether its start mark holds its record.
     fn start(disk: &mut Disk, chosen: Option<Renderer>, mark_ok: bool, failed_choice_ok: bool, opens: bool) -> (Pick, bool) {
-        let last = disk.mark.as_deref().map(Used::read);
+        let last = disk.mark.as_deref().map(|text| Used::read(text, "0.7.0"));
         let wanted = decide(false, chosen, disk.failed_choice, disk.remembered, last);
         if mark_ok {
-            disk.mark = Some(wanted.used().record());
+            disk.mark = Some(wanted.used().record("0.7.0"));
         }
         let pick = with_record(wanted, mark_ok, disk.remembered, last);
         if let Some(kept) = pick.failed_choice(disk.failed_choice)

@@ -459,12 +459,12 @@ fn pick_renderer(config: &std::path::Path, last_start: Option<&str>, choice: cra
     use std::sync::atomic::Ordering;
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     let version = env!("CARGO_PKG_VERSION");
-    let last = last_start.map(Used::read);
+    let last = last_start.map(|text| Used::read(text, version));
     let failed_choice = renderer::failed_choice(config, version);
     let remembered = renderer::remembered(config, version);
     let environment = set("WGPU_BACKEND") || set("CRAFT_ANYTHING_RENDERER");
     let wanted = renderer::decide(environment, renderer::Renderer::chosen(choice), failed_choice, remembered, last);
-    let recorded = start_guard::begin(config, &wanted.used().record());
+    let recorded = start_guard::begin(config, &wanted.used().record(version));
     let pick = renderer::with_record(wanted, recorded, remembered, last);
     if let Some(kept) = pick.failed_choice(failed_choice) {
         renderer::set_failed_choice(config, version, kept);

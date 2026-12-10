@@ -6,8 +6,10 @@
 //! is open and has shown its first frames (the driver may crash while presenting them, after
 //! eframe's setup callback has run); a mark found at the next start means the last one never got
 //! there, and the app draws another way (see `main` and `renderer`). A start that does open the
-//! window clears the mark. On Windows the mark also says what the start drew with, so the next
-//! start reads what failed from the same file that says it failed.
+//! window first writes that it opened into the mark, through the handle it holds, then removes it,
+//! so a mark that can't be removed doesn't read as a failure; only one that can be neither
+//! rewritten nor removed still does, as before. On Windows the mark also says what the start drew
+//! with, so the next start reads what failed from the same file that says it failed.
 //!
 //! A start holds a lock on its mark, which the system lets go of when the process dies. A mark
 //! still locked is a start under way (the icon double-clicked), not one that failed: on Windows
@@ -15,12 +17,14 @@
 
 use craft_anything_platform::sync::Mutex;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{Read as _, Write as _};
+use std::io::{Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
 
 /// Beside the settings, with `desktop.log`.
 const MARKER: &str = "starting";
+/// What a start's mark says once its window opened, in case the mark can't be removed.
+const OPENED: &str = "opened";
 
 /// This start's mark, kept open to keep its lock.
 static HELD: Mutex<Option<File>> = Mutex::new(None);
@@ -39,7 +43,7 @@ pub fn last_start(dir: &Path) -> Option<String> {
     let mut record = String::new();
     // A mark that can't be read still says the start failed, only not with what.
     let _ = mark.read_to_string(&mut record);
-    Some(record)
+    (record.trim() != OPENED).then_some(record)
 }
 
 /// Called right before the window is asked for, with what this start draws with (`record`), which
@@ -67,8 +71,17 @@ pub fn release() {
 
 /// Called once the window is open.
 pub fn opened(dir: &Path) {
-    HELD.lock().unwrap_or_else(PoisonError::into_inner).take();
+    say_opened();
     let _ = std::fs::remove_file(marker(dir));
+}
+
+/// Writes [`OPENED`] in this start's mark through the handle it holds, and lets go of it: so a mark
+/// that can't be removed afterwards still doesn't read as a failed start.
+fn say_opened() {
+    if let Some(mut mark) = HELD.lock().unwrap_or_else(PoisonError::into_inner).take() {
+        // From the start: the record written by `begin` left the cursor at its end.
+        let _ = mark.set_len(0).and_then(|()| mark.rewind()).and_then(|()| mark.write_all(OPENED.as_bytes())).and_then(|()| mark.flush());
+    }
 }
 
 #[cfg(test)]
@@ -98,6 +111,22 @@ mod tests {
         assert_eq!(last_start(&dir), None, "a window that opened clears it");
         opened(&dir);
         assert_eq!(last_start(&dir), None, "clearing twice is fine");
+    }
+
+    /// A start whose window opened but whose mark stays (it couldn't be removed) is no failure:
+    /// the renderer it drew with must not be set aside or moved on from.
+    #[test]
+    fn a_mark_left_by_a_start_that_opened_is_no_failure() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("config");
+        assert!(begin(&dir, "app=0.7.0 chosen gl"));
+        say_opened(); // opened() without the removal.
+        assert!(marker(&dir).exists(), "the mark stayed");
+        assert_eq!(last_start(&dir), None);
+        assert!(begin(&dir, "app=0.7.0 chosen gl"), "the next start takes the mark as usual");
+        release();
+        assert_eq!(last_start(&dir).as_deref(), Some("app=0.7.0 chosen gl"), "and its own failure is still seen");
     }
 
     #[test]
