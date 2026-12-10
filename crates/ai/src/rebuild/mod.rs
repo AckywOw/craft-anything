@@ -759,21 +759,33 @@ impl Worker {
     /// to the project's usage.json. A question can add its own cost at the same time; a failure is
     /// logged and the build carries on. Returns whether it was saved (true when the run keeps no
     /// record, as in tests).
-    fn record_usage(&mut self, turn: Option<&AgentEvent>) -> bool {
-        let Some(clock) = self.usage.as_mut() else { return true };
+    ///
+    /// Each save adds its own turn to the file, so what a key was billed for a turn whose save
+    /// failed is kept in [`spending::SpendWatch::unsaved_billed_usd`]: the spending limit counts it,
+    /// and the next save that works adds it (its tokens are lost, so the counts are marked incomplete).
+    fn record_usage(&mut self, turn: Option<&AgentEvent>) {
+        let Some(clock) = self.usage.as_mut() else { return };
         let ms = u64::try_from(clock.since.elapsed().as_millis()).unwrap_or(u64::MAX);
         clock.since = Instant::now();
+        let unsaved = self.spend.unsaved_billed_usd;
         let saved = ProjectUsage::update(&clock.root, |u| {
             u.work_ms = u.work_ms.saturating_add(ms);
             if let Some(AgentEvent::TurnDone { input_tokens, output_tokens, tokens_unknown, cost_usd, cost_is_estimate, .. }) = turn {
                 u.tokens_incomplete |= *tokens_unknown;
                 u.add_turn(*input_tokens, *output_tokens, *cost_usd, *cost_is_estimate);
             }
+            if unsaved > 0.0 {
+                u.add_turn(0, 0, Some(unsaved), false);
+                u.tokens_incomplete = true;
+            }
         });
-        if let Err(e) = &saved {
-            log::warn!("Couldn't save the project's usage in {}: {}", clock.root.display(), e.message);
+        match saved {
+            Ok(()) => self.spend.unsaved_billed_usd = 0.0,
+            Err(e) => {
+                log::warn!("Couldn't save the project's usage in {}: {}", clock.root.display(), e.message);
+                self.spend.unsaved_billed_usd += turn.map_or(0.0, spending::billed_in);
+            }
         }
-        saved.is_ok()
     }
 
     /// Recorded and sent under one lock, so [`RebuildRun::feed_now`] sees each event once.
@@ -1482,27 +1494,48 @@ impl Worker {
     /// its limit, or whose spending isn't known, stops and says why under Auto mode; otherwise a
     /// card asks the person to let it go on (raising a limit that was reached) or stop.
     fn hold_spending_limit(&mut self, ws: &mut Workspace) -> Result<(), ToolError> {
-        // The person may have changed the limit since the run started.
-        let limit = Workspace::open(&ws.root).map_or_else(|_| ws.manifest.build_budget(), |now| now.manifest.build_budget());
-        let spend = spending::before_turn(limit, ProjectUsage::read(&ws.root), &self.spend);
-        if spend == spending::Spend::Go {
-            return Ok(());
-        }
-        let auto_mode = self.engine.session().settings.auto_mode;
-        if auto_mode || !self.allowed_to_keep_spending(&spend)? {
-            return Err(spend.stopped(&ws.root));
-        }
-        match spend {
-            // At the most the tool takes, the person allowed one more turn with the limit as it is.
-            spending::Spend::Reached { limit, billed } => {
-                if let Some(to) = spending::raised(limit, billed) {
-                    ws.set_person(|m| m.build_budget_usd = Some(to))?;
-                }
+        // A card answered after the person changed the limit is checked again against theirs,
+        // once; a second such answer stops the build.
+        let mut stopped = None;
+        for _ in 0..2 {
+            // The person may have changed the limit since the run started. A record that can't
+            // be read now isn't replaced by the run's copy, which may be from before.
+            let limit = Workspace::open(&ws.root).map_or(spending::LimitRead::Unreadable, |now| spending::LimitRead::Known(now.manifest.build_budget()));
+            let spend = spending::before_turn(limit, ProjectUsage::read(&ws.root), &self.spend);
+            if spend == spending::Spend::Go {
+                return Ok(());
             }
-            spending::Spend::UnknownTurn { .. } => self.spend.unaccounted = false,
-            spending::Spend::Unreadable { .. } | spending::Spend::Go => {}
+            let auto_mode = self.engine.session().settings.auto_mode;
+            if auto_mode || !self.allowed_to_keep_spending(&spend)? {
+                return Err(spend.stopped(&ws.root));
+            }
+            match spend {
+                // At the most the tool takes, the person allowed one more turn with the limit as it is.
+                spending::Spend::Reached { limit, billed } => {
+                    let Some(to) = spending::raised(limit, billed) else { return Ok(()) };
+                    let mut changed = false;
+                    ws.try_set_person(|m| {
+                        changed = !spending::raise_still_applies(limit, m.build_budget());
+                        if changed {
+                            return Err(ToolError::invalid("the limit changed while the card waited"));
+                        }
+                        m.build_budget_usd = Some(to);
+                        Ok(())
+                    })
+                    .or_else(|e| if changed { Ok(()) } else { Err(e) })?;
+                    if !changed {
+                        return Ok(());
+                    }
+                    stopped = Some(spend.stopped(&ws.root));
+                }
+                spending::Spend::UnknownTurn { .. } => {
+                    self.spend.unaccounted = false;
+                    return Ok(());
+                }
+                spending::Spend::Unreadable { .. } | spending::Spend::ProjectUnreadable | spending::Spend::Go => return Ok(()),
+            }
         }
-        Ok(())
+        Err(stopped.unwrap_or_else(|| ToolError::internal("the spending limit was checked without a decision")))
     }
 
     /// Ask the person, on an approval card, whether the build may go on spending. Only the person
@@ -1701,8 +1734,8 @@ impl Worker {
                 }
                 let done = matches!(e, AgentEvent::TurnDone { .. });
                 if done {
-                    let recorded = self.record_usage(Some(&e));
-                    self.spend.last_turn_unaccounted |= spending::turn_unaccounted(&e, recorded);
+                    self.record_usage(Some(&e));
+                    self.spend.last_turn_unaccounted |= spending::turn_unaccounted(&e);
                 }
                 // A saved session that isn't on this computer isn't the build failing: the turn
                 // starts a new one (or, with nothing to start it from, the run's error says why).

@@ -5,7 +5,7 @@
 
 use crate::{AgentEvent, BackendConfig, Billing, billing_of};
 use craft_anything_engine::tools::project_tools::{BUILD_BUDGET_TOOL, USAGE_RESET_TOOL};
-use craft_anything_engine::workspace::{USAGE_FILE, UsageRead};
+use craft_anything_engine::workspace::{MANIFEST, USAGE_FILE, UsageRead};
 use craft_anything_evidence::{ErrorCode, ToolError};
 use std::path::Path;
 
@@ -20,6 +20,18 @@ pub(super) struct SpendWatch {
     /// [`turn_unaccounted`]), whichever conversation it was. A builder turn clears it before it
     /// starts and reads it after, so its automatic retries count and other turns' reports don't.
     pub last_turn_unaccounted: bool,
+    /// What API keys were billed for turns whose record couldn't be saved to usage.json. Each turn
+    /// adds its own cost to the file, so a failed save would drop it for good: the run counts it
+    /// here and adds it to the next save that works ([`Worker::record_usage`](super::Worker)).
+    pub unsaved_billed_usd: f64,
+}
+
+/// What a finished turn's report says a key was billed, when it says (not an estimate).
+pub(super) fn billed_in(e: &AgentEvent) -> f64 {
+    match e {
+        AgentEvent::TurnDone { cost_usd: Some(c), cost_is_estimate: false, .. } if c.is_finite() && *c >= 0.0 => *c,
+        _ => 0.0,
+    }
 }
 
 /// Whether a builder on `config` is billed to an API key (our own loop on a paid service). A
@@ -28,20 +40,26 @@ pub(super) fn key_billed(config: &BackendConfig) -> bool {
     billing_of(config) == Billing::ApiKey
 }
 
-/// A finished turn whose cost a key was billed isn't in usage.json: its report has no price, a
-/// price that is only an estimate, tokens it couldn't count or no use at all, or the record of it
-/// couldn't be saved (`recorded` false), which leaves usage.json at the figure before it.
-pub(super) fn turn_unaccounted(e: &AgentEvent, recorded: bool) -> bool {
+/// A finished turn whose report leaves what a key was billed unknown: no price, a price that is
+/// only an estimate, tokens it couldn't count, or no use at all. A priced turn whose record
+/// couldn't be saved isn't one: its cost is known and counted in [`SpendWatch::unsaved_billed_usd`].
+pub(super) fn turn_unaccounted(e: &AgentEvent) -> bool {
     match e {
         AgentEvent::TurnDone { input_tokens, output_tokens, tokens_unknown, cost_usd, cost_is_estimate, .. } => {
-            !recorded
-                || *tokens_unknown
-                || *cost_is_estimate
-                || !cost_usd.is_some_and(|c| c.is_finite() && c >= 0.0)
-                || (*input_tokens == 0 && *output_tokens == 0)
+            *tokens_unknown || *cost_is_estimate || !cost_usd.is_some_and(|c| c.is_finite() && c >= 0.0) || (*input_tokens == 0 && *output_tokens == 0)
         }
         _ => false,
     }
+}
+
+/// The project's spending limit as read from craft.json just now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum LimitRead {
+    /// None: no limit.
+    Known(Option<f64>),
+    /// craft.json couldn't be read, so the limit isn't known. The run's own copy may be from
+    /// before the person lowered it, so it isn't used instead.
+    Unreadable,
 }
 
 /// What the limit says before a builder turn.
@@ -61,23 +79,37 @@ pub(super) enum Spend {
     Unreadable {
         limit: f64,
     },
+    /// craft.json can't be read, so the limit isn't known.
+    ProjectUnreadable,
 }
 
-/// The decision before a builder turn, from the project's limit (none: no limit), its usage record
-/// and what the run saw.
-pub(super) fn before_turn(limit: Option<f64>, usage: UsageRead, watch: &SpendWatch) -> Spend {
-    let Some(limit) = limit else { return Spend::Go };
+/// The decision before a builder turn, from the project's limit, its usage record and what the
+/// run saw. A builder not billed to a key is never stopped, whatever can or can't be read.
+pub(super) fn before_turn(limit: LimitRead, usage: UsageRead, watch: &SpendWatch) -> Spend {
     if !watch.key_billed {
         return Spend::Go;
     }
+    let limit = match limit {
+        LimitRead::Unreadable => return Spend::ProjectUnreadable,
+        LimitRead::Known(None) => return Spend::Go,
+        LimitRead::Known(Some(limit)) => limit,
+    };
     if watch.unaccounted {
         return Spend::UnknownTurn { limit };
     }
     match usage.known() {
         None => Spend::Unreadable { limit },
-        Some(u) if u.api_billed_usd + 1e-9 >= limit => Spend::Reached { limit, billed: u.api_billed_usd },
-        Some(_) => Spend::Go,
+        Some(u) => {
+            let billed = u.api_billed_usd + watch.unsaved_billed_usd;
+            if billed + 1e-9 >= limit { Spend::Reached { limit, billed } } else { Spend::Go }
+        }
     }
+}
+
+/// Whether a raise the person allowed may be written: only while the saved limit is still the one
+/// the card was based on. One they changed meanwhile is theirs, and is checked again instead.
+pub(super) fn raise_still_applies(card_limit: f64, saved_now: Option<f64>) -> bool {
+    saved_now.is_some_and(|now| (now - card_limit).abs() < 1e-9)
 }
 
 /// The most the tool takes, so a raise from the card is one it would accept.
@@ -122,6 +154,12 @@ impl Spend {
                     usd(limit)
                 ),
             ),
+            Spend::ProjectUnreadable => (
+                "Keep building though this project's spending limit can't be read".to_string(),
+                format!(
+                    "{MANIFEST} can't be read, so this project's spending limit isn't known. Allow to carry on for one more turn; don't allow to stop the build here."
+                ),
+            ),
             Spend::Unreadable { limit } => (
                 "Keep building though this project's spending can't be read".to_string(),
                 format!(
@@ -161,6 +199,11 @@ impl Spend {
                 ),
             )
             .with_remediation("Press Try again to carry on anyway (that turn isn't counted), or choose an AI whose price Craft Anything knows."),
+            Spend::ProjectUnreadable => ToolError::new(
+                ErrorCode::OverLimit,
+                format!("The build stopped: {MANIFEST} can't be read, so this project's spending limit isn't known."),
+            )
+            .with_remediation(format!("Check that the project folder is there and its {MANIFEST} can be opened, then press Try again.")),
             Spend::Unreadable { limit } => ToolError::new(
                 ErrorCode::OverLimit,
                 format!(
@@ -188,23 +231,28 @@ mod tests {
     fn a_key_billed_build_stops_at_its_limit_and_nothing_else_does() {
         let key = SpendWatch { key_billed: true, ..SpendWatch::default() };
         let plan = SpendWatch::default();
-        assert_eq!(before_turn(Some(10.0), billed(4.0), &key), Spend::Go, "under the limit");
-        assert!(matches!(before_turn(Some(10.0), billed(10.0), &key), Spend::Reached { .. }), "at the limit");
-        assert!(matches!(before_turn(Some(10.0), billed(12.0), &key), Spend::Reached { .. }), "past it");
+        let ten = LimitRead::Known(Some(10.0));
+        assert_eq!(before_turn(ten, billed(4.0), &key), Spend::Go, "under the limit");
+        assert!(matches!(before_turn(ten, billed(10.0), &key), Spend::Reached { .. }), "at the limit");
+        assert!(matches!(before_turn(ten, billed(12.0), &key), Spend::Reached { .. }), "past it");
         // A subscription's estimate is in cost_usd only, and a plan's build isn't held by the limit.
         let estimated = UsageRead::Known(ProjectUsage { cost_usd: 50.0, priced: true, ..ProjectUsage::default() });
-        assert_eq!(before_turn(Some(10.0), estimated, &key), Spend::Go, "an estimate isn't money billed");
-        assert_eq!(before_turn(Some(10.0), billed(50.0), &plan), Spend::Go, "a build not on a key is never stopped");
-        assert_eq!(before_turn(None, billed(50.0), &key), Spend::Go, "no limit");
+        assert_eq!(before_turn(ten, estimated, &key), Spend::Go, "an estimate isn't money billed");
+        assert_eq!(before_turn(ten, billed(50.0), &plan), Spend::Go, "a build not on a key is never stopped");
+        assert_eq!(before_turn(LimitRead::Known(None), billed(50.0), &key), Spend::Go, "no limit");
+        // A project record that can't be read stops a build on a key, never one that isn't.
+        assert_eq!(before_turn(LimitRead::Unreadable, billed(0.0), &key), Spend::ProjectUnreadable);
+        assert_eq!(before_turn(LimitRead::Unreadable, UsageRead::Unreadable, &plan), Spend::Go);
     }
 
     /// With a limit set, a cost that isn't known never counts as money left.
     #[test]
     fn an_unknown_cost_stops_a_key_billed_build() {
         let key = SpendWatch { key_billed: true, ..SpendWatch::default() };
-        assert!(matches!(before_turn(Some(10.0), UsageRead::Unreadable, &key), Spend::Unreadable { .. }));
+        let ten = LimitRead::Known(Some(10.0));
+        assert!(matches!(before_turn(ten, UsageRead::Unreadable, &key), Spend::Unreadable { .. }));
         let unpriced = SpendWatch { key_billed: true, unaccounted: true, ..SpendWatch::default() };
-        assert!(matches!(before_turn(Some(10.0), billed(0.0), &unpriced), Spend::UnknownTurn { .. }));
+        assert!(matches!(before_turn(ten, billed(0.0), &unpriced), Spend::UnknownTurn { .. }));
         let done = |input, cost| AgentEvent::TurnDone {
             backend: "x".into(),
             input_tokens: input,
@@ -213,9 +261,8 @@ mod tests {
             cost_usd: cost,
             cost_is_estimate: false,
         };
-        assert!(!turn_unaccounted(&done(100, Some(0.01)), true), "a priced turn counts");
-        assert!(turn_unaccounted(&done(100, None), true), "no price");
-        assert!(turn_unaccounted(&done(100, Some(2.0)), false), "a priced turn whose record couldn't be saved isn't counted");
+        assert!(!turn_unaccounted(&done(100, Some(0.01))), "a priced turn counts");
+        assert!(turn_unaccounted(&done(100, None)), "no price");
         let silent = AgentEvent::TurnDone {
             backend: "x".into(),
             input_tokens: 0,
@@ -224,7 +271,33 @@ mod tests {
             cost_usd: Some(0.0),
             cost_is_estimate: false,
         };
-        assert!(turn_unaccounted(&silent, true), "no use reported");
+        assert!(turn_unaccounted(&silent), "no use reported");
+    }
+
+    /// A priced turn whose record couldn't be saved still counts: $9 saved, a $2 turn that
+    /// couldn't be saved and a $0.50 one that was make $11.50 against a $10 limit, not $9.50.
+    #[test]
+    fn a_turn_whose_record_failed_still_counts_against_the_limit() {
+        let failed = AgentEvent::TurnDone {
+            backend: "x".into(),
+            input_tokens: 100,
+            output_tokens: 5,
+            tokens_unknown: false,
+            cost_usd: Some(2.0),
+            cost_is_estimate: false,
+        };
+        assert!(!turn_unaccounted(&failed), "its cost is known");
+        let watch = SpendWatch { key_billed: true, unsaved_billed_usd: billed_in(&failed), ..SpendWatch::default() };
+        assert!(matches!(before_turn(LimitRead::Known(Some(10.0)), billed(9.5), &watch), Spend::Reached { .. }));
+        assert_eq!(before_turn(LimitRead::Known(Some(10.0)), billed(9.5), &SpendWatch { key_billed: true, ..SpendWatch::default() }), Spend::Go);
+    }
+
+    /// A raise is written only over the limit the card was based on.
+    #[test]
+    fn a_raise_is_written_only_over_the_limit_the_card_showed() {
+        assert!(raise_still_applies(10.0, Some(10.0)));
+        assert!(!raise_still_applies(10.0, Some(4.0)), "lowered while the card waited");
+        assert!(!raise_still_applies(10.0, None), "removed while the card waited");
     }
 
     /// A raise from the card clears what was billed, so the next turn isn't stopped at once. At
