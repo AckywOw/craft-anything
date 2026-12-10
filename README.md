@@ -298,8 +298,9 @@ ln -sf "/Applications/Craft Anything.app/Contents/MacOS/craft-anything-cli" ~/.l
 ~/.local/bin/craft-anything-cli --version
 ```
 
-This expects the app in `/Applications`; if yours is somewhere else, such as `~/Applications`, use
-that path. `ln -sf` replaces a `craft-anything-cli` already at `~/.local/bin`, such as one from the
+This expects the app in `/Applications`; if yours is somewhere else, put that path in
+the command (write your home folder as `$HOME`, as in `"$HOME/Applications/Craft Anything.app/…"`:
+`~` isn't expanded inside quotes). `ln -sf` replaces a `craft-anything-cli` already at `~/.local/bin`, such as one from the
 zip. The link stops working if you move or rename the app; run the command again with the new
 place.
 
