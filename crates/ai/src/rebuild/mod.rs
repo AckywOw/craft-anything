@@ -687,6 +687,8 @@ const LEAVING_REFRESH_WAIT: Duration = Duration::from_secs(2);
 
 /// How long a card about the spending limit waits for the person before the build stops.
 const SPENDING_WAIT: Duration = Duration::from_secs(30 * 60);
+/// Cards about the spending limit one builder turn may show before the build stops.
+const SPENDING_CARDS: usize = 2;
 
 /// How often one turn is tried again at a rate limit before the build stops (#2379). Each try of a
 /// coding agent can cost tokens, so it ends even when the service never says the limit can't lift.
@@ -1494,10 +1496,11 @@ impl Worker {
     /// its limit, or whose spending isn't known, stops and says why under Auto mode; otherwise a
     /// card asks the person to let it go on (raising a limit that was reached) or stop.
     fn hold_spending_limit(&mut self, ws: &mut Workspace) -> Result<(), ToolError> {
-        // A card answered after the person changed the limit is checked again against theirs,
-        // once; a second such answer stops the build.
-        let mut stopped = None;
-        for _ in 0..2 {
+        // After an allowed raise, or a card answered after the person changed the limit, the
+        // check runs again on what is saved then (other spending, a question's, may have gone on
+        // while the card waited). At most two cards are shown; a build still held after them stops
+        // with what holds it then.
+        for pass in 0..=SPENDING_CARDS {
             // The person may have changed the limit since the run started. A record that can't
             // be read now isn't replaced by the run's copy, which may be from before.
             let limit = Workspace::open(&ws.root).map_or(spending::LimitRead::Unreadable, |now| spending::LimitRead::Known(now.manifest.build_budget()));
@@ -1506,7 +1509,7 @@ impl Worker {
                 return Ok(());
             }
             let auto_mode = self.engine.session().settings.auto_mode;
-            if auto_mode || !self.allowed_to_keep_spending(&spend)? {
+            if pass == SPENDING_CARDS || auto_mode || !self.allowed_to_keep_spending(&spend)? {
                 return Err(spend.stopped(&ws.root));
             }
             match spend {
@@ -1523,10 +1526,6 @@ impl Worker {
                         Ok(())
                     })
                     .or_else(|e| if changed { Ok(()) } else { Err(e) })?;
-                    if !changed {
-                        return Ok(());
-                    }
-                    stopped = Some(spend.stopped(&ws.root));
                 }
                 spending::Spend::UnknownTurn { .. } => {
                     self.spend.unaccounted = false;
@@ -1535,7 +1534,7 @@ impl Worker {
                 spending::Spend::Unreadable { .. } | spending::Spend::ProjectUnreadable | spending::Spend::Go => return Ok(()),
             }
         }
-        Err(stopped.unwrap_or_else(|| ToolError::internal("the spending limit was checked without a decision")))
+        Err(ToolError::internal("the spending limit was checked without a decision"))
     }
 
     /// Ask the person, on an approval card, whether the build may go on spending. Only the person
