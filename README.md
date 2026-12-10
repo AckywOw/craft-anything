@@ -294,11 +294,14 @@ notarization, so macOS opens it without an online check:
 
 ```sh
 mkdir -p ~/.local/bin
-ln -s "/Applications/Craft Anything.app/Contents/MacOS/craft-anything-cli" ~/.local/bin/craft-anything-cli
+ln -sf "/Applications/Craft Anything.app/Contents/MacOS/craft-anything-cli" ~/.local/bin/craft-anything-cli
 ~/.local/bin/craft-anything-cli --version
 ```
 
-The link stops working if you move or rename the app; make it again from the new place.
+This expects the app in `/Applications`; if yours is somewhere else, such as `~/Applications`, use
+that path. `ln -sf` replaces a `craft-anything-cli` already at `~/.local/bin`, such as one from the
+zip. The link stops working if you move or rename the app; run the command again with the new
+place.
 
 You only need the separate zip to use the command line without the app. A browser download of the
 zip can stop with "Apple could not verify craft-anything-cli" (a lone program can't carry its
