@@ -376,6 +376,11 @@ impl CraftApp {
         if self.conversation_jobs.answers.contains_key(&key) {
             return;
         }
+        // The run saves this choice too, but the app saves its own copy of the settings over it.
+        if answer.choice.as_deref() == Some(rebuild::limits::START_EVERY) {
+            self.settings.build.limits_before_first_build = false;
+            self.settings_changed();
+        }
         let sender = self.open_run().filter(|run| run.is_running()).map(RebuildRun::answer_sender);
         let id = id.to_string();
         let job = self.jobs.spawn(tr("Send the answer"), false, move |_| {
