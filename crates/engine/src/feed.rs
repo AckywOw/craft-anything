@@ -542,6 +542,27 @@ pub(crate) fn record_submission(ws: &Workspace, request: &Request, shown: &str, 
 }
 
 fn lock_feed(root: &Path) -> Result<std::fs::File, ToolError> {
+    let path = root.join(FEED_LOCK);
+    let file = open_inbox_lock(root, FEED_LOCK, "Its conversation was not saved.")?;
+    let started = std::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < std::time::Duration::from_secs(2) => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(ToolError::new(ErrorCode::TimedOut, "Another writer is saving this project's conversation.")
+                    .with_remediation("Keep your reply and retry after that save finishes."));
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(ToolError::io(path.display(), error)),
+        }
+    }
+}
+
+/// Open, making it if it isn't there, the lock file `lock`: a path inside the project's `inbox/`,
+/// which is made too. `not_saved` ends the refusal given when `inbox` isn't a real directory.
+pub(crate) fn open_inbox_lock(root: &Path, lock: &str, not_saved: &str) -> Result<std::fs::File, ToolError> {
     let inbox = root.join("inbox");
     let mut directory = std::fs::DirBuilder::new();
     directory.recursive(false);
@@ -559,24 +580,9 @@ fn lock_feed(root: &Path) -> Result<std::fs::File, ToolError> {
     }
     let metadata = std::fs::symlink_metadata(&inbox).map_err(|error| ToolError::io(inbox.display(), error))?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err(ToolError::invalid("This project's inbox isn't a regular directory. Its conversation was not saved."));
+        return Err(ToolError::invalid(format!("This project's inbox isn't a regular directory. {not_saved}")));
     }
-    let path = root.join(FEED_LOCK);
-    let file = craft_anything_platform::fs::open_lock_file(&path, true)?;
-    let started = std::time::Instant::now();
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < std::time::Duration::from_secs(2) => {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(ToolError::new(ErrorCode::TimedOut, "Another writer is saving this project's conversation.")
-                    .with_remediation("Keep your reply and retry after that save finishes."));
-            }
-            Err(std::fs::TryLockError::Error(error)) => return Err(ToolError::io(path.display(), error)),
-        }
-    }
+    craft_anything_platform::fs::open_lock_file(&root.join(lock), true)
 }
 
 /// Merge only receipt-bound answers, under the feed lock. Independent requests may have

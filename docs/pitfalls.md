@@ -1387,6 +1387,12 @@ rename protect neither a cross-process revision check nor the whole read/modify/
 Hold one OS file lock from load through every rendered write, use it for all writers, bound and
 cancel the wait, and test with separate processes. Never treat malformed state as an empty update.
 
+**An atomic write taken for a transaction.** `craft.json` was written by renaming a temp file into
+place, but an agent's "only lower the limit" check ran on a re-read before that write, so the
+person's lower limit saved in between was replaced by a higher one (#2773, #2869, #2875). A check
+made on a re-read holds a lock from the read through the write; lock a file the write doesn't
+replace (`inbox/craft.lock`), and give every writer the same lock.
+
 **An optional view refresh could fail the builder's turn.** Log cache-refresh errors and continue
 relaying agent events; only failures of the actual build belong on its fatal path.
 

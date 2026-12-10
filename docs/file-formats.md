@@ -181,6 +181,13 @@ lock identity is guaranteed during normal feed operations only;
 coordinating concurrent project deletion, recreation and copying with these identities remains
 the separate project-lifecycle change.
 
+Every save of `craft.json` after the project's first (a run's save, a change to the person's
+fields, an agent's checked change to them) holds the OS lock on `<project>/inbox/craft.lock`
+from its read of the saved file through its write, made like `feed.lock` (owner-only, regular,
+never removed by saving). `craft.json` isn't locked itself, since each save replaces it. A save
+that finds the lock held for two seconds is refused as busy and writes nothing. Where the file
+system can't lock files, craft.json is saved without the lock and that is logged once.
+
 ## Newer files
 
 Craft Anything does not migrate newer files backward when reading them. What happens when saving
