@@ -2401,6 +2401,13 @@ fn openrouter_asks_again_for_an_answer_the_key_can_afford() {
     let mut model = openai::OpenAi::openrouter(Some(&url), "k".into(), "moonshotai/kimi-k3.1-pro");
     assert!(model.turn(&request, &mut |_| {}, &Stop::default()).is_ok());
     assert_eq!(seen.lock().unwrap()[1].body["max_tokens"], 64_000);
+    // A short request (the connection check asks for 2048) is asked again at its own bound, though
+    // that is under the minimum a builder's answer needs.
+    let short = TurnRequest { max_tokens: 2048, ..request.clone() };
+    let (url, seen) = mock(vec![refusal(10_000), reply()]);
+    let mut model = openai::OpenAi::openrouter(Some(&url), "k".into(), "moonshotai/kimi-k3.1-pro");
+    assert!(model.turn(&short, &mut |_| {}, &Stop::default()).is_ok());
+    assert_eq!(seen.lock().unwrap()[1].body["max_tokens"], 2048);
     // Only OpenRouter is asked again.
     let (url, seen) = mock(vec![refusal(35063), reply()]);
     let mut other = openai::OpenAi::compatible("Other", &url, Some("k".into()), "m");

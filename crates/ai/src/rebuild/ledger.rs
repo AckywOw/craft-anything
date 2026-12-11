@@ -360,7 +360,11 @@ impl SpendGate {
         let id = format!("{}-{}", self.owner, craft_anything_engine::inbox::next_counter());
         let rest = change(&self.root, |ledger| {
             let billed = ProjectUsage::read(&self.root).known()?.api_billed_usd;
-            let rest = ((limit - billed - unsaved - held_in(ledger).0).max(0.0) * 100.0).floor() / 100.0;
+            // A turn whose save failed is still held here at its known cost, waiting for a save:
+            // only what `unsaved` has beyond those holds is counted again.
+            let waiting: f64 = ledger.holds.iter().filter(|h| h.owner == self.owner && h.settled && !h.unknown).map(|h| h.usd).sum();
+            let unheld = (unsaved - waiting).max(0.0);
+            let rest = ((limit - billed - unheld - held_in(ledger).0).max(0.0) * 100.0).floor() / 100.0;
             if rest >= 0.01 {
                 let hold =
                     Hold { id: id.clone(), owner: self.owner.clone(), pid: std::process::id(), at_ms: now_ms(), usd: rest, settled: false, unknown: false };
@@ -660,6 +664,23 @@ mod tests {
         let (after, _) = two.hold_rest(0.0).unwrap();
         assert!((after - 3.0).abs() < 1e-9, "only what the turn reported is spent: {after}");
         assert_eq!(SpendGate::new(&project(tempfile::tempdir().unwrap().path(), None, 1.0)).hold_rest(0.0).map(|(r, _)| r), None, "no limit, no cap");
+    }
+
+    /// A turn whose usage save failed is both held at its known cost and counted as unsaved: it is
+    /// taken off what is left once, not twice. Unsaved spending no hold covers still counts.
+    #[test]
+    fn a_turn_whose_save_failed_is_counted_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path(), Some(5.0), 0.0);
+        let gate = SpendGate::new(&root);
+        let (_, ticket) = gate.hold_rest(0.0).unwrap();
+        ticket.unwrap().settle(Some(3.0));
+        assert!(gate.recorded_with(true, || Err(ToolError::internal("disk full"))).is_err());
+        let (rest, again) = gate.hold_rest(3.0).unwrap();
+        assert!((rest - 2.0).abs() < 1e-9, "the $3 turn is taken off once: {rest}");
+        again.unwrap().settle(Some(0.0));
+        let (rest, _) = gate.hold_rest(4.0).unwrap();
+        assert!((rest - 1.0).abs() < 1e-9, "the dollar no hold covers counts too: {rest}");
     }
 
     /// No limit holds nothing; an unknown price or an unreadable ledger never counts as money left.

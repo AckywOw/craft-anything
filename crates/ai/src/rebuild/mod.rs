@@ -1447,7 +1447,11 @@ impl Worker {
         self.step(ws, Step::Study, Status::Inspecting, &format!("{name} is taking the game's own files out…"))?;
         std::fs::create_dir_all(ws.app_dir().join("Original")).map_err(|e| ToolError::io(ws.app_dir().display(), e))?;
         // A failed extraction doesn't stop the build: it says why, and the builder uses what's there.
+        // Its turns' saved costs replace the reservations of its own gate, which may not be the
+        // builder's (R5.3): the run's gate is swapped for it while it works.
+        let builder_gate = std::mem::replace(&mut self.gate, gate.clone());
         let result = self.converse(ws, &mut ex, &extract_brief(&folder));
+        self.gate = builder_gate;
         // A request the spending limit held back ends the extraction, not the build (R5.3). Its gate
         // is the builder's, or its own when only the extractor is billed to a key.
         let held = gate.as_ref().and_then(|g| g.take_refused());

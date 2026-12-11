@@ -1388,3 +1388,38 @@ fn a_withheld_request_is_not_unknown_spending() {
     assert!(gate.take_refused().is_some(), "the request was held back");
     assert!(!worker.spend.last_turn_unaccounted, "nothing was sent, so nothing is unknown");
 }
+
+/// R5.3: an extractor with a gate of its own (the builder holds the limit through another) has its
+/// saved costs replace its own reservations, so they aren't counted twice for the rest of the run.
+#[test]
+fn an_extractors_saved_costs_replace_its_own_reservations() {
+    let dir = tempfile::tempdir().unwrap();
+    let game = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::create(dir.path(), "Paid game", "Rebuild it", TargetRef::Local { path: game.path().to_path_buf() }).unwrap();
+    ws.set_person(|m| m.build_budget_usd = Some(10.0)).unwrap();
+    let mut worker = check_worker(&ws, true);
+    worker.usage = Some(UsageClock { root: ws.root.clone(), since: Instant::now() });
+    worker.gate = Some(ledger::SpendGate::new(&ws.root));
+    let own = ledger::SpendGate::new(&ws.root);
+    let mut answer = turn(vec![Block::Text { text: "Took them out.".into() }], StopReason::EndTurn).unwrap();
+    answer.usage.input_tokens = 100_000;
+    let slot = ModelSlot {
+        name: "Extractor".into(),
+        model: Box::new(Scripted { turns: vec![Ok(answer)].into(), seen: Arc::default() }),
+        local: false,
+        effort: None,
+        max_turns: 10,
+        context_tokens: 0,
+        tools: Default::default(),
+    };
+    let dollar = crate::config::Price { input_per_mtok: 1.0, output_per_mtok: 1.0, cache_read_per_mtok: None, cache_write_per_mtok: Some(1.0) };
+    let cfg = LoopConfig {
+        prices: std::collections::BTreeMap::from([("scripted".to_string(), dollar)]),
+        spend_gate: Some(Arc::clone(&own)),
+        ..LoopConfig::default()
+    };
+    let ex = ApiConversation::start(Arc::new(EngineHost(worker.engine.clone())), vec![slot], cfg).unwrap();
+    worker.extract(&mut ws, &kinds::GameKind, "Extractor", ex, Some(Arc::clone(&own))).unwrap();
+    assert!(ProjectUsage::read(&ws.root).known().unwrap().api_billed_usd > 0.05, "its cost was saved");
+    assert_eq!(ledger::reserved(&ws.root), Some(0.0), "and no longer held, though its gate lives on");
+}
