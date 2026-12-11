@@ -213,10 +213,16 @@ and what is reserved past the limit isn't sent. A reservation is then settled on
 At a known cost: what the answer cost, or nothing for a request the service turned away with an
 error status (a rate limit, a refused key, a server error; not a 408 or 504, after which the model
 may still have run) or never got (no connection made); it leaves the ledger, under the same lock,
-once the turn's cost is saved in `usage.json`. At its worst case, with `unknown` set, when what it
-cost can't be known (an answer cut off, a wait that ran out after the request was sent, a stop):
-no turn's report includes that cost, so it stays until the build run that made it ends. A build
-run that ends takes all its reservations with it. A process's own reservations count while its
+once the turn's cost is saved in `usage.json` (when the saved report carries no cost, because
+another of the turn's requests had no price, it is kept, `unknown` set, as below). At its worst
+case, with `unknown` set, when what it cost can't be known (an answer cut off, a wait that ran out
+after the request was sent, a stop): no turn's report includes that cost, so it stays until the
+build run that made it ends. A request is held at the output bound it is sent with; on a service
+whose requests carry none (an OpenAI-compatible one other than OpenRouter) a longer answer can go
+over what was held by the difference, which is counted when it is settled. A coding agent that
+takes a cap of its own (Claude Code) is given what is left, and that is held here for its turn
+the same way, settled at the cost the turn reports (kept, `unknown` set, when it reports none).
+A build run that ends takes all its reservations with it. A process's own reservations count while its
 run is alive there; another process's count for two hours after that process last changed the
 ledger (each change confirms its live runs' reservations), so one a process that ended left
 behind lapses then. The file and its lock live in the owned inbox, so copies exclude them and

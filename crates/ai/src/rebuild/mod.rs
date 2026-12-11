@@ -804,9 +804,10 @@ impl Worker {
                 }
             })
         };
-        // A finished turn's cost replaces the reservations its requests left in the ledger (R5.3).
+        // A finished turn's cost replaces the reservations its requests left in the ledger (R5.3),
+        // when its saved report carries one.
         let saved = match (&self.gate, turn) {
-            (Some(gate), Some(_)) => gate.recorded_with(save),
+            (Some(gate), Some(t)) => gate.recorded_with(spending::reported_cost(t).is_some(), save),
             _ => save(),
         };
         match saved {
@@ -1077,6 +1078,8 @@ impl Worker {
             self.spend.key_billed = true;
             if opts.adapters.for_backend(&entry.config.model, &entry.options).budget_args(1.0).is_some() {
                 self.spend.cap = Some(Arc::new(AtomicU64::new(crate::cli_agents::NO_SPENDING_CAP)));
+                // The cap it is given is held in the project's spending ledger for its turn.
+                self.gate.get_or_insert_with(|| ledger::SpendGate::new(&ws.root));
             } else {
                 self.emit(RunEvent::Agent(AgentEvent::Status { text: BETWEEN_TURNS.into() }));
             }
@@ -1090,9 +1093,13 @@ impl Worker {
         let kept = KeptHistory { in_mode: kept_without_api.in_mode || api_resumed, elsewhere: kept_without_api.elsewhere };
         let carrying_on = is_carrying_on(opts, kept.in_mode);
         let first = starts_with_study(opts, kept, capture_in_mode(ws, run_deep));
+        // The extractor's own gate (when only it is billed to a key) is kept for the run: what its
+        // requests may have cost without saying stays held until the run ends.
+        let mut _extractor_gate = None;
         if first {
             self.study(ws, kind, run_deep)?;
             if let Some((name, ex, held)) = extractor {
+                _extractor_gate.clone_from(&held);
                 self.extract(ws, kind, &name, ex, held)?;
             }
         } else {
@@ -1604,7 +1611,7 @@ impl Worker {
     /// about, or stopped at, as a limit reached. A raise gives it room; carrying on at a limit that
     /// can't be raised further lets it go without a cap.
     fn refresh_agent_cap(&mut self, ws: &mut Workspace) -> Result<(), ToolError> {
-        self.spend.set_cap(&ws.root);
+        self.spend.set_cap(&ws.root, self.gate.as_ref());
         for _ in 0..SPENDING_CARDS {
             let Some(spend) = self.spend.used_up(&ws.root) else { return Ok(()) };
             self.answer_held_back(ws, &spend)?;
@@ -1612,12 +1619,40 @@ impl Worker {
                 self.spend.lift_cap();
                 return Ok(());
             }
-            self.spend.set_cap(&ws.root);
+            self.spend.set_cap(&ws.root, self.gate.as_ref());
         }
         match self.spend.used_up(&ws.root) {
             Some(spend) => Err(spend.stopped(&ws.root)),
             None => Ok(()),
         }
+    }
+
+    /// A request held back mid-turn, or a coding agent's turn that ended at its cap, was asked about
+    /// and allowed: the turn carries on. At a limit that can't be raised further, that allowance is
+    /// the one card: the agent goes on without a cap rather than being asked again.
+    fn carry_on_after_hold(&mut self, ws: &mut Workspace, spend: &spending::Spend) -> Result<(), ToolError> {
+        self.answer_held_back(ws, spend)?;
+        if matches!(spend.raise(), Some((_, None))) {
+            self.spend.lift_cap();
+            return Ok(());
+        }
+        self.refresh_agent_cap(ws)
+    }
+
+    /// Before a coding agent on a key is tried again after a failure: when the failed try reported
+    /// no cost, what is left isn't known, so the check before a turn asks (or stops under Auto
+    /// mode) as it does after a turn with no cost. A try that reported its cost, nothing included,
+    /// is tried again unasked.
+    fn check_unknown_try(&mut self, ws: &mut Workspace) -> Result<(), ToolError> {
+        if !(self.spend.agent_on_key && self.spend.last_try_cost_unknown) {
+            return Ok(());
+        }
+        self.spend.unaccounted = true;
+        self.hold_spending_limit(ws)?;
+        // Asked about and allowed: the turn's end doesn't ask about it again.
+        self.spend.last_turn_unaccounted = false;
+        self.spend.last_try_cost_unknown = false;
+        Ok(())
     }
 
     /// Raise the spending limit from `limit` to `to`, as the person allowed on the card; a limit they
@@ -1855,8 +1890,7 @@ impl Worker {
             // turn carries on from it once the person allows (R5.3).
             // A coding agent that ended its turn at its cap is asked about the same way.
             if let Some(spend) = self.gate.as_ref().and_then(|g| g.take_refused()).or_else(|| self.spend.capped.take()) {
-                self.answer_held_back(ws, &spend)?;
-                self.refresh_agent_cap(ws)?;
+                self.carry_on_after_hold(ws, &spend)?;
                 retry = true;
                 continue;
             }
@@ -1925,7 +1959,10 @@ impl Worker {
                     drop(shown);
                     self.stop.check()?;
                     agent.waited_to_retry(began.elapsed());
-                    // What the failed try was billed is off the next one's cap.
+                    // A coding agent on a key whose failed try reported no cost isn't tried again
+                    // unasked: that try may have been billed (R5.3). What it was billed is off
+                    // the next one's cap.
+                    self.check_unknown_try(ws)?;
                     self.refresh_agent_cap(ws)?;
                     retry = true;
                 }
@@ -1948,6 +1985,8 @@ impl Worker {
         retry: bool,
         transient_retries_exhausted: bool,
     ) -> Result<String, ToolError> {
+        // Until its report says what it cost, a try's cost isn't known.
+        self.spend.last_try_cost_unknown = true;
         if retry {
             agent.retry(text);
         } else {
@@ -2015,8 +2054,14 @@ impl Worker {
                 let done = matches!(e, AgentEvent::TurnDone { .. });
                 if done {
                     let counted = self.spend.as_billed(&e);
+                    // The cap held for a coding agent's turn becomes what the turn reports.
+                    self.spend.turn_reported(&counted);
                     self.record_usage(Some(&counted));
-                    self.spend.last_turn_unaccounted |= spending::turn_unaccounted(&counted);
+                    // A request the limit held back was never sent: its turn's empty report isn't
+                    // spending whose cost is unknown.
+                    let withheld = self.gate.as_ref().is_some_and(|g| g.has_refused())
+                        && matches!(counted, AgentEvent::TurnDone { input_tokens: 0, output_tokens: 0, .. });
+                    self.spend.last_turn_unaccounted |= spending::turn_unaccounted(&counted) && !withheld;
                     turn_billed = spending::billed_in(&counted);
                 }
                 // A saved session that isn't on this computer isn't the build failing: the turn

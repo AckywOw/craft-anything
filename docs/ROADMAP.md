@@ -545,10 +545,14 @@ Every round spends the person's money or quota. One that can't do anything shoul
       the real cost. Claude Code on an API key gets the rest of the budget as
       `--max-budget-usd`. Other agents are checked between turns, and the app says one turn may
       go over. The ledger is `inbox/spending-holds.json` under `inbox/spending.lock`
-      (`rebuild/ledger.rs`; a run's reservations settled at a known cost leave once its turn's
-      cost is in usage.json, one whose cost isn't known stays until the run ends, a request
-      turned away or never sent settles at nothing, and one a dead process left lapses two hours
-      after that process last changed the ledger); a held-back request asks on the
+      (`rebuild/ledger.rs`; a run's reservations settled at a known cost leave once a saved turn
+      report carrying a cost includes them, a request turned away or never sent settles at
+      nothing, and one whose cost isn't recorded is kept until the run ends in its own process;
+      another process counts a reservation only for two hours after its process last changed the
+      ledger, so a run that changes nothing for that long, one waiting on an unanswered question,
+      can have its reservations missed by another build of the project, and one a dead process
+      left lapses then). Claude Code's cap is held in the same ledger for its turn, so another
+      build isn't given the same money; a held-back request asks on the
       spending card mid-turn (or stops under Auto mode) and the turn carries on from it. A coding
       agent counts as on a key when its own sign-in check says so (`claude auth status` for
       Claude Code); its reported cost then counts as billed, Claude Code is given what is left as
@@ -558,6 +562,10 @@ Every round spends the person's money or quota. One that can't do anything shoul
 - [ ] Hold a coding agent run over SSH to the limit: ask the agent on the other computer what it
       is billed to (its sign-in check, run over ssh) and hold it as a local one. Until then the
       project page, Settings and the feed say the limit doesn't hold it
+- [ ] Send an output bound on OpenAI-compatible services, so an answer can't run past the size
+      its spending hold priced: today only OpenRouter's requests carry one (after it says what a
+      key can afford, clamped to the request's bound), and servers differ on the field
+      (`max_tokens`, `max_completion_tokens`), so each needs checking before it is sent
 - [ ] Check live that the stop fires on a real API-backend build and the message reads well. It
       fired on a local Ollama build (the same built-in loop) after two turns that changed nothing
       in `app/` ("The build stopped after two builder turns changed no files in app/…"); an

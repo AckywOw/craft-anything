@@ -1304,3 +1304,87 @@ fn an_extractor_held_at_the_limit_stops_and_says_so() {
     assert!(ws.manifest.note.contains("stopped taking the files out"), "{}", ws.manifest.note);
     assert!(seen.lock().unwrap().is_empty(), "the held request wasn't sent");
 }
+
+/// R5.3: allowed to carry on at a limit that can't be raised further, a coding agent that ended its
+/// turn at its cap goes on without one: one card, not a second for the same stop.
+#[test]
+fn carrying_on_at_the_highest_limit_takes_one_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = held_project(dir.path(), 0.0);
+    let most = spending::MAX_LIMIT;
+    ws.set_person(|m| m.build_budget_usd = Some(most)).unwrap();
+    ProjectUsage::update(&ws.root, |u| u.add_turn(1, 1, Some(most - 0.005), false)).unwrap();
+    let mut worker = check_worker(&ws, false);
+    worker.engine.session().settings.auto_mode = false;
+    let cap = Arc::new(AtomicU64::new(0));
+    worker.spend = spending::SpendWatch { key_billed: true, agent_on_key: true, cap: Some(Arc::clone(&cap)), ..Default::default() };
+    let spend = spending::Spend::AgentCap { limit: most, billed: most - 0.005, cap: 0.0 };
+    assert!(matches!(spend.raise(), Some((_, None))), "no raise is left");
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let person = answer_cards(&ws, true, Arc::clone(&done));
+    worker.carry_on_after_hold(&mut ws, &spend).unwrap();
+    done.store(true, Ordering::SeqCst);
+    assert_eq!(person.join().unwrap(), 1, "asked once");
+    assert_eq!(cap.load(Ordering::SeqCst), crate::cli_agents::NO_SPENDING_CAP, "it goes on without a cap");
+}
+
+/// R5.3: a coding agent on a key whose failed try reported no cost isn't tried again unasked (Auto
+/// mode stops the build); one whose failed try reported its cost, nothing included, is.
+#[test]
+fn a_failed_try_of_unknown_cost_is_not_tried_again_unasked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = held_project(dir.path(), 0.0);
+    let mut worker = check_worker(&ws, false);
+    worker.engine.session().settings.auto_mode = true;
+    worker.spend = spending::SpendWatch { key_billed: true, agent_on_key: true, ..Default::default() };
+    worker.spend.turn_reported(&AgentEvent::TurnDone {
+        backend: "Agent".into(),
+        input_tokens: 0,
+        output_tokens: 0,
+        tokens_unknown: true,
+        cost_usd: Some(0.0),
+        cost_is_estimate: false,
+    });
+    worker.check_unknown_try(&mut ws).unwrap();
+    worker.spend.turn_reported(&AgentEvent::TurnDone {
+        backend: "Agent".into(),
+        input_tokens: 0,
+        output_tokens: 0,
+        tokens_unknown: true,
+        cost_usd: None,
+        cost_is_estimate: false,
+    });
+    let stopped = worker.check_unknown_try(&mut ws).unwrap_err();
+    assert!(stopped.message.contains("no price or no usage"), "{}", stopped.message);
+}
+
+/// R5.3: a request the limit held back was never sent, so the turn's empty report isn't spending
+/// whose cost is unknown (which would ask again at the next turn).
+#[test]
+fn a_withheld_request_is_not_unknown_spending() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = held_project(dir.path(), 0.99);
+    let mut worker = check_worker(&ws, false);
+    let gate = ledger::SpendGate::new(&ws.root);
+    worker.gate = Some(Arc::clone(&gate));
+    worker.spend.key_billed = true;
+    let slot = ModelSlot {
+        name: "Paid".into(),
+        model: Box::new(Scripted { turns: vec![turn(vec![Block::Text { text: "Built it.".into() }], StopReason::EndTurn)].into(), seen: Arc::default() }),
+        local: false,
+        effort: None,
+        max_turns: 10,
+        context_tokens: 0,
+        tools: Default::default(),
+    };
+    let dollar = crate::config::Price { input_per_mtok: 1.0, output_per_mtok: 1.0, cache_read_per_mtok: None, cache_write_per_mtok: Some(1.0) };
+    let cfg = LoopConfig {
+        prices: std::collections::BTreeMap::from([("scripted".to_string(), dollar)]),
+        spend_gate: Some(Arc::clone(&gate)),
+        ..LoopConfig::default()
+    };
+    let mut api = ApiConversation::start(Arc::new(EngineHost(worker.engine.clone())), vec![slot], cfg).unwrap();
+    worker.converse(&mut ws, &mut api, "Build the app").unwrap();
+    assert!(gate.take_refused().is_some(), "the request was held back");
+    assert!(!worker.spend.last_turn_unaccounted, "nothing was sent, so nothing is unknown");
+}

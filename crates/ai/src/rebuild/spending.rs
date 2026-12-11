@@ -37,6 +37,12 @@ pub(super) struct SpendWatch {
     pub cap: Option<Arc<AtomicU64>>,
     /// A turn the agent ended at that cap, for the run to ask about.
     pub capped: Option<Spend>,
+    /// The cap given to the agent's next turn, held in the project's spending ledger so another
+    /// build of the project isn't given the same money; settled at what the turn reports.
+    pub cap_hold: Option<super::ledger::HoldTicket>,
+    /// The agent's last try reported no cost it was billed (R5.3): one more isn't started without
+    /// the check on a cost that isn't known.
+    pub last_try_cost_unknown: bool,
 }
 
 impl SpendWatch {
@@ -62,11 +68,37 @@ impl SpendWatch {
         super::ledger::left(root).map(|usd| (usd - self.unsaved_billed_usd).max(0.0))
     }
 
-    /// Give the agent's next turn what is left of the limit at `root` as its cap.
-    pub(super) fn set_cap(&self, root: &Path) {
-        if let Some(cell) = &self.cap {
-            let cents = self.agent_left(root).map_or(NO_SPENDING_CAP, |usd| (usd * 100.0).floor().clamp(0.0, 1e12) as u64);
-            cell.store(cents, Ordering::SeqCst);
+    /// Give the agent's next turn what is left of the limit at `root` as its cap. With the run's
+    /// `gate`, that is held in the ledger for the turn ([`super::ledger::SpendGate::hold_rest`]); a
+    /// cap held before and never used by a turn is let go first.
+    pub(super) fn set_cap(&mut self, root: &Path, gate: Option<&Arc<super::ledger::SpendGate>>) {
+        let Some(cell) = self.cap.clone() else { return };
+        self.release_cap();
+        let usd = match gate {
+            Some(gate) => gate.hold_rest(self.unsaved_billed_usd).map(|(usd, ticket)| {
+                self.cap_hold = ticket;
+                usd
+            }),
+            None => self.agent_left(root),
+        };
+        let cents = usd.map_or(NO_SPENDING_CAP, |usd| (usd * 100.0).floor().clamp(0.0, 1e12) as u64);
+        cell.store(cents, Ordering::SeqCst);
+    }
+
+    /// Let go of a held cap no turn used.
+    fn release_cap(&mut self) {
+        if let Some(ticket) = self.cap_hold.take() {
+            ticket.settle(Some(0.0));
+        }
+    }
+
+    /// A turn ended, reporting `e`: its held cap is settled at what it says it cost, or kept at the
+    /// whole cap until the run ends when it says nothing.
+    pub(super) fn turn_reported(&mut self, e: &AgentEvent) {
+        let cost = reported_cost(e);
+        self.last_try_cost_unknown = cost.is_none();
+        if let Some(ticket) = self.cap_hold.take() {
+            ticket.settle(cost);
         }
     }
 
@@ -85,7 +117,13 @@ impl SpendWatch {
             return None;
         }
         let limit = craft_anything_engine::workspace::Workspace::open(root).ok()?.manifest.build_budget()?;
-        if self.agent_left(root)? >= 0.01 {
+        // A capped agent was given what is left (and it is held for it): that is what it has.
+        let left = match self.cap.as_ref().map(|c| c.load(Ordering::SeqCst)) {
+            Some(NO_SPENDING_CAP) => return None,
+            Some(cents) => cents as f64 / 100.0,
+            None => self.agent_left(root)?,
+        };
+        if left >= 0.01 {
             return None;
         }
         let s = super::ledger::standing(root);
@@ -95,7 +133,8 @@ impl SpendWatch {
 
     /// Let the agent's next turn go on without a cap: the person allowed it to carry on with the
     /// limit as it is, which can't be raised further.
-    pub(super) fn lift_cap(&self) {
+    pub(super) fn lift_cap(&mut self) {
+        self.release_cap();
         if let Some(cell) = &self.cap {
             cell.store(NO_SPENDING_CAP, Ordering::SeqCst);
         }
@@ -119,6 +158,15 @@ impl SpendWatch {
 
 /// The smallest cap a failed turn is taken to have ended at for having spent about all of it.
 const SPENT_CAP_MIN: f64 = 0.10;
+
+/// What a finished turn's report says it cost, when it says (not an estimate): the saved report
+/// then carries a cost.
+pub(super) fn reported_cost(e: &AgentEvent) -> Option<f64> {
+    match e {
+        AgentEvent::TurnDone { cost_usd: Some(c), cost_is_estimate: false, .. } if c.is_finite() && *c >= 0.0 => Some(*c),
+        _ => None,
+    }
+}
 
 /// What a finished turn's report says a key was billed, when it says (not an estimate).
 pub(super) fn billed_in(e: &AgentEvent) -> f64 {
@@ -454,7 +502,7 @@ fn held_words(held: f64, unsure: f64) -> String {
         (false, _) => String::new(),
         (true, false) => format!(", besides {} reserved by requests under way", usd(held)),
         (true, true) => format!(
-            ", besides {} reserved by requests under way; {} of it is for requests that were cut off before their cost was known, counted at their most until this build ends",
+            ", besides {} reserved by requests under way; {} of it is for requests whose cost couldn't be recorded (cut off before it was known, or in a turn with no price), counted until this build ends",
             usd(held),
             usd(unsure)
         ),
@@ -574,13 +622,23 @@ mod tests {
         ws.set_person(|m| m.build_budget_usd = Some(10.0)).unwrap();
         ProjectUsage::update(&ws.root, |u| u.add_turn(1, 1, Some(4.0), false)).unwrap();
         let mut agent = SpendWatch { agent_on_key: true, cap: Some(Arc::new(AtomicU64::new(NO_SPENDING_CAP))), ..SpendWatch::default() };
-        agent.set_cap(&ws.root);
+        let gate = super::super::ledger::SpendGate::new(&ws.root);
+        agent.set_cap(&ws.root, Some(&gate));
         let roomy = agent.cap_usd().unwrap();
         assert!(roomy > 5.0 && agent.used_up(&ws.root).is_none(), "{roomy}");
         agent.unsaved_billed_usd = 3.0;
-        agent.set_cap(&ws.root);
-        assert!(agent.cap_usd().unwrap() < roomy - 2.9, "a turn that couldn't be saved is off the cap");
+        agent.set_cap(&ws.root, Some(&gate));
+        assert!(agent.cap_usd().unwrap() < roomy - 2.9, "a turn that couldn't be saved is off the cap, and an unused cap isn't held twice");
+        // A turn that reports no cost keeps its whole cap held until the run ends.
+        let silent =
+            AgentEvent::TurnDone { backend: "x".into(), input_tokens: 0, output_tokens: 0, tokens_unknown: true, cost_usd: None, cost_is_estimate: false };
+        agent.turn_reported(&silent);
+        assert!(agent.last_try_cost_unknown);
+        agent.set_cap(&ws.root, Some(&gate));
+        assert!(agent.cap_usd().unwrap() < 0.01, "what the silent turn may have spent is still held");
+        drop(gate);
         agent.unsaved_billed_usd = 5.995;
+        agent.set_cap(&ws.root, None);
         let uncapped = SpendWatch { agent_on_key: true, unsaved_billed_usd: 5.995, ..SpendWatch::default() };
         for watch in [&agent, &uncapped] {
             let spend = watch.used_up(&ws.root).expect("less than a cent left");
@@ -601,7 +659,7 @@ mod tests {
         let (_, a) = plain.card();
         let (_, b) = unsure.card();
         assert!(a.contains("could cost up to $3.00") && a.contains("reserved by requests under way") && !a.contains("cut off"), "{a}");
-        assert!(b.contains("$1.50 of it is for requests that were cut off"), "{b}");
+        assert!(b.contains("$1.50 of it is for requests whose cost couldn't be recorded"), "{b}");
         assert!(unsure.stopped(Path::new("p")).message.contains("cut off"));
         assert!(!b.contains("next turn"), "a request mid-turn isn't a turn not started");
     }

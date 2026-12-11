@@ -6,11 +6,21 @@
 //! then settled one of two ways:
 //!
 //! - at a known cost (what the answer cost, or nothing for a request the service turned away or
-//!   never got), and it leaves the ledger once the turn's cost is in `usage.json`;
+//!   never got), and it leaves the ledger once the turn's cost is in `usage.json`. When the turn's
+//!   saved report has no cost (another of its requests had no price), its known costs aren't in
+//!   `usage.json` either: they are kept as below;
 //! - at its worst case when what it cost can't be known (an answer cut off, a wait that ran out
-//!   after the request was sent, a stop). No turn's report includes that cost, so it stays until
+//!   after the request was sent, a stop). No turn's report includes that cost, so it is kept until
 //!   the build run that made it ends: a few such requests can use up the rest of the limit, and
 //!   the card that then asks says so.
+//!
+//! A coding agent on a key that takes a cap of its own (R5.3) is given what is left, and that is
+//! reserved here the same way for its turn, settled at the cost the turn reports.
+//!
+//! A request is held at its estimated input and the output bound it is sent with. A service whose
+//! requests carry no output bound (an OpenAI-compatible one; only OpenRouter's are capped, after it
+//! says what a key can afford) may write a longer answer: the request can then go over what was
+//! held by the difference, which is counted when it is settled at its real cost.
 //!
 //! The ledger is `inbox/spending-holds.json`, changed only under the OS lock on
 //! `inbox/spending.lock` (builds run in their own process, #1972, beside the app's questions). A
@@ -76,8 +86,9 @@ struct Hold {
     /// The answer came (or the request failed): this is spent.
     #[serde(default)]
     settled: bool,
-    /// Settled at its worst case because what it cost isn't known: no turn's report includes it,
-    /// so it stays until its run ends rather than leaving when the turn's cost is saved.
+    /// No saved report includes it: settled at its worst case because what it cost isn't known, or
+    /// at a known cost in a turn whose saved report carried none. It stays until its run ends
+    /// rather than leaving when a turn's cost is saved.
     #[serde(default)]
     unknown: bool,
 }
@@ -331,11 +342,50 @@ impl SpendGate {
         state.unpriced_allowed = false;
     }
 
-    /// Save a finished turn's cost with `save`, under the ledger's lock, and when it was saved drop
-    /// this run's reservations settled at a known cost: that cost is in `usage.json` now, and is
-    /// counted there. One whose cost isn't known stays (no report includes it).
+    /// Whether a request was held back and not yet asked about.
+    pub(super) fn has_refused(&self) -> bool {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).refused.is_some()
+    }
+
+    /// Hold what is left of the limit, less `unsaved` (billed but not in usage.json), for a coding
+    /// agent's next turn, which is given it as its cap: another build of the project then sees only
+    /// what isn't held. Read and held under the lock, so two can't both be given the same money.
+    /// `None`: the project has no limit. What can't be read leaves nothing; under a cent nothing is
+    /// held. The ticket is settled at what the turn reports it cost.
+    pub(super) fn hold_rest(self: &Arc<Self>, unsaved: f64) -> Option<(f64, Option<HoldTicket>)> {
+        let limit = match Workspace::open(&self.root) {
+            Ok(ws) => ws.manifest.build_budget()?,
+            Err(_) => return Some((0.0, None)),
+        };
+        let id = format!("{}-{}", self.owner, craft_anything_engine::inbox::next_counter());
+        let rest = change(&self.root, |ledger| {
+            let billed = ProjectUsage::read(&self.root).known()?.api_billed_usd;
+            let rest = ((limit - billed - unsaved - held_in(ledger).0).max(0.0) * 100.0).floor() / 100.0;
+            if rest >= 0.01 {
+                let hold =
+                    Hold { id: id.clone(), owner: self.owner.clone(), pid: std::process::id(), at_ms: now_ms(), usd: rest, settled: false, unknown: false };
+                ledger.holds.push(hold);
+            }
+            Some(rest)
+        });
+        match rest {
+            Ok(Some(rest)) if rest >= 0.01 => Some((rest, Some(HoldTicket { gate: Arc::clone(self), id, worst: rest, settled: false }))),
+            Ok(_) => Some((0.0, None)),
+            Err(e) => {
+                log::warn!("The spending ledger couldn't be changed: {}", e.message);
+                Some((0.0, None))
+            }
+        }
+    }
+
+    /// Save a finished turn's cost with `save`, under the ledger's lock. When it was saved, this
+    /// run's reservations settled at a known cost are in `usage.json` now if the saved report
+    /// `carried` a cost: they leave, as they are counted there. If it carried none (another request
+    /// of the turn had no price), their cost isn't in `usage.json`, so they are kept until the run
+    /// ends, as one whose cost isn't known is; a later turn's save, which never includes them,
+    /// doesn't take them away.
     /// A ledger that can't be locked doesn't stop the save; the reservations then wait for the next.
-    pub(super) fn recorded_with(&self, save: impl FnOnce() -> Result<(), ToolError>) -> Result<(), ToolError> {
+    pub(super) fn recorded_with(&self, carried: bool, save: impl FnOnce() -> Result<(), ToolError>) -> Result<(), ToolError> {
         let _lock = match lock(&self.root) {
             Ok(l) => Some(l),
             Err(e) => {
@@ -346,9 +396,14 @@ impl SpendGate {
         save()?;
         match read(&self.root) {
             Ok(mut ledger) => {
-                let before = ledger.holds.len();
-                ledger.holds.retain(|h| !(h.owner == self.owner && h.settled && !h.unknown));
-                if ledger.holds.len() != before
+                let before = ledger.clone();
+                let saved_here = |h: &Hold| h.owner == self.owner && h.settled && !h.unknown;
+                if carried {
+                    ledger.holds.retain(|h| !saved_here(h));
+                } else {
+                    ledger.holds.iter_mut().filter(|h| saved_here(h)).for_each(|h| h.unknown = true);
+                }
+                if ledger != before
                     && let Err(e) = write(&self.root, &ledger)
                 {
                     log::warn!("The spending ledger couldn't drop the settled reservations: {}", e.message);
@@ -386,6 +441,7 @@ impl Drop for SpendGate {
 
 /// One request's reservation, settled when its answer comes. Dropped without one (the request
 /// failed or was stopped), it keeps its worst case until the run ends: what it cost isn't known.
+#[derive(Debug)]
 pub(crate) struct HoldTicket {
     gate: Arc<SpendGate>,
     id: String,
@@ -532,7 +588,7 @@ mod tests {
         million(&gate).unwrap().unwrap().settle(Some(0.5));
         let s = standing(&root).unwrap();
         assert!(s.unsure > 0.9 && s.held > s.unsure, "{s:?}");
-        gate.recorded_with(|| ProjectUsage::update(&root, |u| u.add_turn(1, 1, Some(0.5), false))).unwrap();
+        gate.recorded_with(true, || ProjectUsage::update(&root, |u| u.add_turn(1, 1, Some(0.5), false))).unwrap();
         let after = standing(&root).unwrap();
         assert!((after.held - s.unsure).abs() < 1e-9 && (after.unsure - after.held).abs() < 1e-9, "only the cut-off request is left: {after:?}");
         let other = SpendGate::new(&root);
@@ -558,13 +614,52 @@ mod tests {
         million(&gate).unwrap().unwrap().settle(Some(0.5));
         let before = reserved(&root).unwrap();
         assert!(before > 0.0, "spent but not yet recorded");
-        gate.recorded_with(|| ProjectUsage::update(&root, |u| u.add_turn(1, 1, Some(0.5), false))).unwrap();
+        gate.recorded_with(true, || ProjectUsage::update(&root, |u| u.add_turn(1, 1, Some(0.5), false))).unwrap();
         assert!(reserved(&root).unwrap() < before);
         let open = million(&gate).unwrap();
         drop(open);
         assert!(reserved(&root).unwrap() > 0.0, "a request that never settled keeps its worst case");
         drop(gate);
         assert_eq!(reserved(&root), Some(0.0), "the run's reservations went with it");
+    }
+
+    /// A turn whose saved report carried no cost (one of its requests had no price) didn't put its
+    /// priced requests' costs in usage.json: they are kept, and a later turn's save that does carry
+    /// a cost (its own) doesn't take them away.
+    #[test]
+    fn known_costs_a_save_did_not_carry_are_kept_for_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path(), Some(10.0), 0.0);
+        let gate = SpendGate::new(&root);
+        million(&gate).unwrap().unwrap().settle(Some(0.5));
+        gate.recorded_with(false, || ProjectUsage::update(&root, |u| u.add_turn(1, 1, None, false))).unwrap();
+        assert!((reserved(&root).unwrap() - 0.5).abs() < 1e-9, "not in usage.json, so still held");
+        million(&gate).unwrap().unwrap().settle(Some(0.25));
+        gate.recorded_with(true, || ProjectUsage::update(&root, |u| u.add_turn(1, 1, Some(0.25), false))).unwrap();
+        assert!((reserved(&root).unwrap() - 0.5).abs() < 1e-9, "the later turn's own cost left; the earlier one stays");
+        drop(gate);
+        assert_eq!(reserved(&root), Some(0.0));
+    }
+
+    /// What is left is held for a coding agent's turn, so a second build of the project, in
+    /// another process, isn't given the same money; the turn's reported cost replaces the hold.
+    #[test]
+    fn the_rest_held_for_an_agents_turn_isnt_given_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path(), Some(5.0), 1.0);
+        let (one, two) = (SpendGate::new(&root), SpendGate::new(&root));
+        let other = tempfile::tempdir().unwrap();
+        let (unsaved, _held) = SpendGate::new(&project(other.path(), Some(5.0), 1.0)).hold_rest(0.5).unwrap();
+        assert!((unsaved - 3.5).abs() < 1e-9, "the limit less what was billed, saved or not: {unsaved}");
+        let (rest, ticket) = one.hold_rest(0.0).unwrap();
+        assert!((rest - 4.0).abs() < 1e-9, "{rest}");
+        let (second, none) = two.hold_rest(0.0).unwrap();
+        assert!(second < 0.01 && none.is_none(), "the other build is given nothing: {second}");
+        ticket.unwrap().settle(Some(1.0));
+        one.recorded_with(true, || ProjectUsage::update(&root, |u| u.add_turn(1, 1, Some(1.0), false))).unwrap();
+        let (after, _) = two.hold_rest(0.0).unwrap();
+        assert!((after - 3.0).abs() < 1e-9, "only what the turn reported is spent: {after}");
+        assert_eq!(SpendGate::new(&project(tempfile::tempdir().unwrap().path(), None, 1.0)).hold_rest(0.0).map(|(r, _)| r), None, "no limit, no cap");
     }
 
     /// No limit holds nothing; an unknown price or an unreadable ledger never counts as money left.
