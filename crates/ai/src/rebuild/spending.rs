@@ -70,18 +70,45 @@ impl SpendWatch {
         (cents != NO_SPENDING_CAP).then(|| cents as f64 / 100.0)
     }
 
+    /// The agent is given a cap, and less than a cent of it is left: its next turn isn't started.
+    pub(super) fn cap_used_up(&self) -> bool {
+        self.cap.as_ref().is_some_and(|c| c.load(Ordering::SeqCst) == 0)
+    }
+
+    /// Let the agent's next turn go on without a cap: the person allowed it to carry on with the
+    /// limit as it is, which can't be raised further.
+    pub(super) fn lift_cap(&self) {
+        if let Some(cell) = &self.cap {
+            cell.store(NO_SPENDING_CAP, Ordering::SeqCst);
+        }
+    }
+
     /// A failed agent turn that ended at its cap: it spent about all of it (`spent`, at least nine
     /// tenths, the agent's own figure for one turn being close but not exact), or said its budget
-    /// ran out. What the limit then says, read from `root`.
+    /// ran out. What the limit then says, read from `root`. The first rule needs a cap of at least
+    /// [`SPENT_CAP_MIN`]: under it, any failure would have spent "about all of it".
     pub(super) fn ended_at_cap(&self, root: &Path, spent: f64, error: &str) -> Option<Spend> {
         let cap = self.cap_usd()?;
-        if !(error.to_lowercase().contains("budget") || spent + 0.01 >= cap * 0.9) {
+        let spent_it = cap >= SPENT_CAP_MIN && spent + 0.01 >= cap * 0.9;
+        if !(error.to_lowercase().contains("budget") || spent_it) {
             return None;
         }
         let limit = craft_anything_engine::workspace::Workspace::open(root).ok()?.manifest.build_budget()?;
         let billed = craft_anything_engine::workspace::ProjectUsage::read(root).known().map_or(limit, |u| u.api_billed_usd);
         Some(Spend::AgentCap { limit, billed, cap })
     }
+}
+
+/// The smallest cap a failed turn is taken to have ended at for having spent about all of it.
+const SPENT_CAP_MIN: f64 = 0.10;
+
+/// Less than a cent of the limit is left for a capped agent's next turn (R5.3): what the limit says
+/// at `root`, asked about or stopped at as a limit reached. `None` when the project has no limit.
+pub(super) fn nothing_left(root: &Path) -> Option<Spend> {
+    let limit = craft_anything_engine::workspace::Workspace::open(root).ok()?.manifest.build_budget()?;
+    let billed = craft_anything_engine::workspace::ProjectUsage::read(root).known().map_or(limit, |u| u.api_billed_usd);
+    let held = super::ledger::reserved(root).unwrap_or(0.0);
+    Some(Spend::Next { limit, billed, held, next: 0.0 })
 }
 
 /// What a finished turn's report says a key was billed, when it says (not an estimate).
@@ -259,6 +286,18 @@ impl Spend {
                     usd(limit)
                 ),
             ),
+            Spend::Next { limit, billed, held, next } if next < 0.005 => (
+                format!("Keep building past this project's {} spending limit", usd(limit)),
+                format!(
+                    "Less than a cent is left of this project's spending limit: {} billed to API keys for its builds{}. The builder's next turn wasn't started. {}",
+                    usd(billed),
+                    held_words(held),
+                    match raised(limit, billed + held) {
+                        Some(to) => format!("Allow to raise the limit to {} and carry on; don't allow to stop the build here.", usd(to)),
+                        None => "The limit can't be raised further. Allow to carry on for one more turn, with the limit as it is; don't allow to stop the build here.".to_string(),
+                    }
+                ),
+            ),
             Spend::Next { limit, billed, held, next } => (
                 format!("Keep building past this project's {} spending limit", usd(limit)),
                 format!(
@@ -343,6 +382,16 @@ impl Spend {
                 ),
             )
             .with_remediation(format!("Set it aside and start counting again with {USAGE_RESET_TOOL} (the project screen offers it too), then press Try again.")),
+            Spend::Next { limit, billed, held, next } if next < 0.005 => ToolError::new(
+                ErrorCode::OverLimit,
+                format!(
+                    "The build stopped at this project's {} spending limit: less than a cent of it is left, with {} billed to API keys for its builds{}.",
+                    usd(limit),
+                    usd(billed),
+                    held_words(held)
+                ),
+            )
+            .with_remediation(raise(raised(limit, billed + held))),
             Spend::Next { limit, billed, held, next } => ToolError::new(
                 ErrorCode::OverLimit,
                 format!(
@@ -472,6 +521,11 @@ mod tests {
         assert_eq!(watch.ended_at_cap(&ws.root, 5.0, "stopped"), None, "no cap was given");
         watch.cap = Some(Arc::new(AtomicU64::new(500)));
         assert!(matches!(watch.ended_at_cap(&ws.root, 4.99, "stopped"), Some(Spend::AgentCap { .. })), "spent it");
+        // A cap of a few cents (or none left) isn't "spent" by a failure that cost nothing.
+        let tiny = SpendWatch { agent_on_key: true, cap: Some(Arc::new(AtomicU64::new(0))), ..SpendWatch::default() };
+        assert_eq!(tiny.ended_at_cap(&ws.root, 0.0, "Failed to authenticate"), None);
+        assert!(tiny.cap_used_up());
+        assert!(matches!(nothing_left(&ws.root), Some(Spend::Next { next, .. }) if next == 0.0));
         assert!(watch.ended_at_cap(&ws.root, 0.2, "Reached the maximum budget").is_some(), "said so");
         assert_eq!(watch.ended_at_cap(&ws.root, 0.2, "Failed to authenticate"), None, "failed early for another reason");
         let (_, detail) = watch.ended_at_cap(&ws.root, 5.0, "").unwrap().card();

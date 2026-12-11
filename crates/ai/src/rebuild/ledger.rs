@@ -23,9 +23,9 @@ use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 /// The ledger of reservations, in the project folder.
-pub const LEDGER_FILE: &str = "inbox/spending-holds.json";
+pub const LEDGER_FILE: &str = craft_anything_engine::workspace::SPENDING_HOLDS;
 /// The lock every change to the ledger holds. Never removed.
-pub const LEDGER_LOCK: &str = "inbox/spending.lock";
+pub const LEDGER_LOCK: &str = craft_anything_engine::workspace::SPENDING_LOCK;
 /// The ledger's format version.
 pub const LEDGER_VERSION: u32 = 1;
 /// How long a reservation counts when its process never settles it: longer than any one request
@@ -92,19 +92,10 @@ pub(crate) fn worst_case(model: &str, input_tokens: u64, max_tokens: u32, prices
     usd.is_finite().then_some(usd)
 }
 
-/// Make `<root>/inbox` if it isn't there (never its parents), refusing one that is a link or not a
-/// folder, then hold the ledger's lock, waiting up to [`LOCK_WAIT`].
+/// Make `<root>/inbox` as the other inbox records do (never its parents, never through a link),
+/// then hold the ledger's lock, waiting up to [`LOCK_WAIT`].
 fn lock(root: &Path) -> Result<std::fs::File, ToolError> {
-    let inbox = root.join("inbox");
-    match std::fs::DirBuilder::new().recursive(false).create(&inbox) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(ToolError::io(inbox.display(), e)),
-    }
-    let about = std::fs::symlink_metadata(&inbox).map_err(|e| ToolError::io(inbox.display(), e))?;
-    if !about.is_dir() || about.file_type().is_symlink() {
-        return Err(ToolError::invalid("This project's inbox isn't a regular folder, so its spending can't be held."));
-    }
+    craft_anything_engine::inbox::ensure_dir(root)?;
     let path = root.join(LEDGER_LOCK);
     let file = craft_anything_platform::fs::open_lock_file(&path, true)?;
     let started = std::time::Instant::now();

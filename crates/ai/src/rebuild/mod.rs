@@ -1198,6 +1198,7 @@ impl Worker {
                 }
                 self.hold_spending_limit(ws)?;
                 self.spend.set_cap(&ws.root);
+                self.hold_agent_cap(ws)?;
                 let doing = match (round, carrying_on) {
                     (0, false) => "Building the first version…",
                     (0, true) => "Carrying on with the build…",
@@ -1584,6 +1585,28 @@ impl Worker {
         Err(ToolError::internal("the spending limit was checked without a decision"))
     }
 
+    /// A coding agent given a cap with less than a cent of the limit left isn't started on its next
+    /// turn (R5.3): asked about, or stopped at, as a limit reached. A raise gives it room; carrying
+    /// on at a limit that can't be raised further lets the turn go without a cap.
+    fn hold_agent_cap(&mut self, ws: &mut Workspace) -> Result<(), ToolError> {
+        for _ in 0..SPENDING_CARDS {
+            if !self.spend.cap_used_up() {
+                return Ok(());
+            }
+            let Some(spend) = spending::nothing_left(&ws.root) else { return Ok(()) };
+            self.answer_held_back(ws, &spend)?;
+            if spend.raise().and_then(|(_, to)| to).is_none() {
+                self.spend.lift_cap();
+                return Ok(());
+            }
+            self.spend.set_cap(&ws.root);
+        }
+        match spending::nothing_left(&ws.root) {
+            Some(spend) if self.spend.cap_used_up() => Err(spend.stopped(&ws.root)),
+            _ => Ok(()),
+        }
+    }
+
     /// Raise the spending limit from `limit` to `to`, as the person allowed on the card; a limit they
     /// changed while the card waited is theirs, and is kept (the caller checks again).
     fn raise_limit(ws: &mut Workspace, limit: f64, to: f64) -> Result<(), ToolError> {
@@ -1813,6 +1836,7 @@ impl Worker {
             if let Some(spend) = self.gate.as_ref().and_then(|g| g.take_refused()).or_else(|| self.spend.capped.take()) {
                 self.answer_held_back(ws, &spend)?;
                 self.spend.set_cap(&ws.root);
+                self.hold_agent_cap(ws)?;
                 retry = true;
                 continue;
             }

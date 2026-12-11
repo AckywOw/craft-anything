@@ -805,6 +805,10 @@ impl AgentLoop {
                 r.message.text()
             }
             Some(Err(e)) => {
+                // Turned away or never sent: nothing was billed. Otherwise its worst case stays.
+                if let Some(t) = ticket.filter(|_| crate::http::never_answered(&e)) {
+                    t.settle(Some(0.0));
+                }
                 self.host.journal("error", json!({"kind": "summary", "message": e.message}));
                 String::new()
             }
@@ -906,10 +910,15 @@ impl AgentLoop {
                 },
                 &stop,
             );
-            // Settled at what the answer cost; a request that failed keeps its worst case until the
-            // turn's cost is recorded, since what it cost isn't known.
-            if let (Some(t), Ok(r)) = (ticket, &r) {
-                t.settle(price::cost(&r.model, &r.usage, &self.cfg.prices, local));
+            // Settled at what the answer cost, and at nothing for a request the service turned away
+            // or never got. Any other failure keeps its worst case until the turn's cost is
+            // recorded, since what it cost isn't known.
+            if let Some(t) = ticket {
+                match &r {
+                    Ok(r) => t.settle(price::cost(&r.model, &r.usage, &self.cfg.prices, local)),
+                    Err(e) if crate::http::never_answered(e) => t.settle(Some(0.0)),
+                    Err(_) => drop(t),
+                }
             }
             match r {
                 Ok(r) => return Some(r),

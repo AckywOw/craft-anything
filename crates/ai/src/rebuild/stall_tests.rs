@@ -1153,3 +1153,61 @@ fn without_a_limit_nothing_is_held_back() {
     assert!(sent > 1, "{error:?}");
     assert!(!error.message.contains("spending limit"), "{error:?}");
 }
+
+/// R5.3: requests the service turned away (an HTTP error status in place of an answer) or never
+/// got were billed nothing, so a turn tried again after several of them has as much left as before;
+/// one whose answer was cut off may have been billed, and keeps its worst case.
+#[test]
+fn refused_requests_do_not_shrink_what_is_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = held_project(dir.path(), 0.0);
+    let worker = check_worker(&ws, false);
+    let gate = ledger::SpendGate::new(&ws.root);
+    let unsent = ToolError::new(ErrorCode::EngineMissing, "Couldn't reach Paid").with_details(serde_json::json!({ crate::http::UNSENT_KEY: true }));
+    let turns = [
+        crate::http::status_error("Paid", 429, "{}"),
+        crate::http::status_error("Paid", 503, "{}"),
+        unsent,
+        ToolError::new(ErrorCode::ProgramFailed, "The answer was cut off."),
+    ]
+    .into_iter()
+    .map(Err)
+    .collect();
+    let slot = ModelSlot {
+        name: "Paid".into(),
+        model: Box::new(Scripted { turns, seen: Arc::default() }),
+        local: false,
+        effort: None,
+        max_turns: 10,
+        context_tokens: 0,
+        tools: Default::default(),
+    };
+    let dollar = crate::config::Price { input_per_mtok: 1.0, output_per_mtok: 1.0, cache_read_per_mtok: None, cache_write_per_mtok: Some(1.0) };
+    let cfg = LoopConfig {
+        prices: std::collections::BTreeMap::from([("scripted".to_string(), dollar)]),
+        spend_gate: Some(Arc::clone(&gate)),
+        ..LoopConfig::default()
+    };
+    let mut api = ApiConversation::start(Arc::new(EngineHost(worker.engine.clone())), vec![slot], cfg).unwrap();
+    let turn_once = |api: &mut ApiConversation, first: bool| {
+        if first {
+            api.send("Build the app");
+        } else {
+            api.retry("");
+        }
+        for _ in 0..400 {
+            if api.poll().iter().any(|e| matches!(e, AgentEvent::TurnDone { .. })) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the turn didn't end");
+    };
+    let before = ledger::left(&ws.root).unwrap();
+    for first in [true, false, false] {
+        turn_once(&mut api, first);
+    }
+    assert!((ledger::left(&ws.root).unwrap() - before).abs() < 1e-9, "three refused or unsent requests left as much as before");
+    turn_once(&mut api, false);
+    assert!(ledger::left(&ws.root).unwrap() < before, "an answer cut off keeps its worst case");
+}
