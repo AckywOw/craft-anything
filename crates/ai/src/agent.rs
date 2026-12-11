@@ -450,6 +450,11 @@ pub struct AgentLoop {
     last_input: u64,
     /// Estimated history size sent with that turn, before its reply and tool results were added.
     last_history_estimate: u64,
+    /// Estimated size of the system prompt and tool schemas sent with that turn: a toolset enabled
+    /// since adds its schemas to the next request (R5.3 holds the whole of it).
+    last_overhead_estimate: u64,
+    /// The same, for the request now being sent; it becomes the measured one when its answer comes.
+    sent_overhead_estimate: u64,
     failure: Arc<Mutex<Option<TurnFailure>>>,
     asked: Arc<Mutex<Asked>>,
     /// Build commands that failed in a row in this step (see [`MAX_FAILED_BUILDS`]).
@@ -593,6 +598,7 @@ impl AgentLoop {
             let Some(result) = self.one_turn(&mut msg_usage, &mut msg_cost) else { break };
             self.last_input = result.usage.input_tokens + result.usage.cache_read_tokens + result.usage.cache_write_tokens;
             self.last_history_estimate = context::estimate_tokens(&self.history).max(1);
+            self.last_overhead_estimate = self.sent_overhead_estimate;
             let (slot_name, local, model_id) = match self.chain.get(self.current) {
                 Some(s) => (s.name.clone(), s.local, result.model.clone()),
                 None => break,
@@ -828,15 +834,19 @@ impl AgentLoop {
     }
 
     /// The input tokens the next request takes, as far as they can be known before it is sent: the
-    /// last reported input and what the history grew since, or, with no report, the history, system
-    /// prompt and tool schemas counted from their text.
+    /// last reported input and what the history and the tool schemas grew since, or, with no
+    /// report, the history, system prompt and tool schemas counted from their text.
     fn input_size(&self, system: &str, tools: &[ToolDef]) -> u64 {
         let estimate = context::estimate_tokens(&self.history).max(1);
+        let overhead = context::estimate_overhead(system, tools);
         // Reported input includes prompt/tool overhead. Add the history accumulated since it
-        // was measured; comparing only with the current estimate can miss that growth.
+        // was measured, and the schemas of a toolset enabled since; comparing only with the
+        // current estimate can miss that growth.
         match self.last_input {
-            0 => estimate.saturating_add(context::estimate_overhead(system, tools)),
-            last => last.saturating_add(estimate.saturating_sub(self.last_history_estimate)),
+            0 => estimate.saturating_add(overhead),
+            last => {
+                last.saturating_add(estimate.saturating_sub(self.last_history_estimate)).saturating_add(overhead.saturating_sub(self.last_overhead_estimate))
+            }
         }
     }
 
@@ -887,6 +897,7 @@ impl AgentLoop {
             // Held to the spending limit before it is sent; held back, the turn ends here and the
             // build asks the person (R5.3).
             let ticket = self.hold(self.input_size(system, tools), crate::anthropic::MAX_TOKENS).ok()?;
+            self.sent_overhead_estimate = context::estimate_overhead(system, tools);
             let events = self.events.clone();
             let mut produced = false;
             let stop = self.stop.clone();
@@ -948,6 +959,7 @@ impl AgentLoop {
                             // The refused request was larger than the window, whatever else is known.
                             self.last_input = detail("prompt_tokens").unwrap_or(0).max(window.saturating_add(1));
                             self.last_history_estimate = before;
+                            self.last_overhead_estimate = self.sent_overhead_estimate;
                         }
                         self.emit(AgentEvent::Status { text: format!("{name} has room for {window} tokens; making room…") });
                         if let Some((usage, cost)) = self.fit_context(&system, &tools).ok()? {
@@ -1158,6 +1170,8 @@ impl ApiConversation {
             meter: Meter::default(),
             last_input: 0,
             last_history_estimate: 0,
+            last_overhead_estimate: 0,
+            sent_overhead_estimate: 0,
             failure: failure.clone(),
             asked: asked.clone(),
             failed_builds: 0,
@@ -1895,6 +1909,8 @@ pub(crate) mod tests {
             meter: Meter::default(),
             last_input: 0,
             last_history_estimate: 0,
+            last_overhead_estimate: 0,
+            sent_overhead_estimate: 0,
             failure: Arc::default(),
             asked: Arc::default(),
             failed_builds: 0,
@@ -1957,6 +1973,8 @@ pub(crate) mod tests {
             meter: Meter::default(),
             last_input: 0,
             last_history_estimate: 0,
+            last_overhead_estimate: 0,
+            sent_overhead_estimate: 0,
             failure: Arc::default(),
             asked: Arc::default(),
             failed_builds: 0,
@@ -1976,6 +1994,55 @@ pub(crate) mod tests {
         agent.fit_system();
         assert!(agent.system_lean, "a 24k budget gets the lean list");
         assert_eq!((agent.last_input, agent.last_history_estimate), (0, 0), "the full list's count is forgotten");
+    }
+
+    /// R5.3: a measured request's input grows by the schemas of a toolset enabled after it, so the
+    /// next request is held for all it sends.
+    #[test]
+    fn a_toolset_enabled_after_a_measured_request_counts_in_the_next_ones_size() {
+        let (events, _) = std::sync::mpsc::channel();
+        let mut agent = AgentLoop {
+            host: Arc::new(FakeHost { calls: Mutex::default(), journal: Mutex::default() }),
+            chain: vec![ModelSlot {
+                name: "Paid".into(),
+                model: Box::new(Scripted { turns: VecDeque::new(), seen: Arc::new(Mutex::new(Vec::new())) }),
+                local: false,
+                effort: None,
+                max_turns: 5,
+                context_tokens: 0,
+                tools: ToolList::Auto,
+            }],
+            current: 0,
+            history: vec![Msg::user_text("Build it")],
+            system: None,
+            system_lean: false,
+            enabled: BTreeSet::from([Toolset::Core]),
+            cfg: LoopConfig::default(),
+            events,
+            waiters: Arc::default(),
+            stop: Stop::default(),
+            cancel: Arc::new(Mutex::new(CancelToken::default())),
+            meter: Meter::default(),
+            last_input: 0,
+            last_history_estimate: 0,
+            last_overhead_estimate: 0,
+            sent_overhead_estimate: 0,
+            failure: Arc::default(),
+            asked: Arc::default(),
+            failed_builds: 0,
+            server_windows: BTreeMap::new(),
+            read_windows: BTreeMap::new(),
+            resend: false,
+            held: Duration::ZERO,
+        };
+        let (system, few) = agent.offer();
+        agent.last_overhead_estimate = context::estimate_overhead(&system, &few);
+        (agent.last_input, agent.last_history_estimate) = (10_000, context::estimate_tokens(&agent.history).max(1));
+        assert_eq!(agent.input_size(&system, &few), 10_000, "nothing grew: the measurement holds");
+        agent.enabled.insert(Toolset::Runtime);
+        let more = agent.tool_defs();
+        assert!(more.len() > few.len());
+        assert!(agent.input_size(&system, &more) > 10_000, "the new schemas are sent and counted");
     }
 
     #[test]

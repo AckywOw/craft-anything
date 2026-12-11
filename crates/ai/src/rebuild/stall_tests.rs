@@ -1211,3 +1211,96 @@ fn refused_requests_do_not_shrink_what_is_left() {
     turn_once(&mut api, false);
     assert!(ledger::left(&ws.root).unwrap() < before, "an answer cut off keeps its worst case");
 }
+
+/// Answer the spending cards posted in `ws`'s inbox with `allow`, until `done`.
+fn answer_cards(ws: &Workspace, allow: bool, done: Arc<std::sync::atomic::AtomicBool>) -> std::thread::JoinHandle<usize> {
+    let inbox = Inbox::new(ws.inbox_dir());
+    std::thread::spawn(move || {
+        let mut answered = 0;
+        for _ in 0..400 {
+            if done.load(Ordering::SeqCst) {
+                break;
+            }
+            if let Some(r) = inbox.pending().first() {
+                inbox.answer(&r.id, &Answer { allow: Some(allow), ..Default::default() }).unwrap();
+                answered += 1;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        answered
+    })
+}
+
+/// R5.3: a coding agent on a key with less than a cent of the limit left isn't started, capped or
+/// not. Under Auto mode the build stops and says why; asked and allowed, the limit is raised and
+/// the agent's cap is the room the raise left.
+#[test]
+fn an_agent_with_less_than_a_cent_left_asks_before_it_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = held_project(dir.path(), 0.995);
+    let mut worker = check_worker(&ws, false);
+    let cap = Arc::new(AtomicU64::new(crate::cli_agents::NO_SPENDING_CAP));
+    worker.spend = spending::SpendWatch { key_billed: true, agent_on_key: true, cap: Some(Arc::clone(&cap)), ..Default::default() };
+    worker.engine.session().settings.auto_mode = true;
+    let stopped = worker.refresh_agent_cap(&mut ws).unwrap_err();
+    assert_eq!(stopped.code, ErrorCode::OverLimit);
+    assert!(stopped.message.contains("less than a cent"), "{}", stopped.message);
+    worker.engine.session().settings.auto_mode = false;
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let person = answer_cards(&ws, true, Arc::clone(&done));
+    worker.refresh_agent_cap(&mut ws).unwrap();
+    done.store(true, Ordering::SeqCst);
+    assert_eq!(person.join().unwrap(), 1, "asked once");
+    assert!(saved_budget(&ws).unwrap() > 1.0, "raised");
+    let cents = cap.load(Ordering::SeqCst);
+    assert!(cents > 100 && cents != crate::cli_agents::NO_SPENDING_CAP, "the cap is the raise's room: {cents}");
+    // Not allowed: stopped before the turn, nothing raised.
+    let other = tempfile::tempdir().unwrap();
+    let mut ws = held_project(other.path(), 0.995);
+    let mut worker = check_worker(&ws, false);
+    worker.engine.session().settings.auto_mode = false;
+    worker.spend = spending::SpendWatch { key_billed: true, agent_on_key: true, ..Default::default() };
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let person = answer_cards(&ws, false, Arc::clone(&done));
+    assert!(worker.refresh_agent_cap(&mut ws).is_err(), "an agent with no cap of its own is held too");
+    done.store(true, Ordering::SeqCst);
+    person.join().unwrap();
+    assert_eq!(saved_budget(&ws), Some(1.0));
+}
+
+/// R5.3: an extractor billed to a key whose request the limit holds back stops taking the files
+/// out, and says so; the build goes on. Its gate is its own when the builder isn't on a key.
+#[test]
+fn an_extractor_held_at_the_limit_stops_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let game = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::create(dir.path(), "Held game", "Rebuild it", TargetRef::Local { path: game.path().to_path_buf() }).unwrap();
+    ws.set_person(|m| m.build_budget_usd = Some(1.0)).unwrap();
+    ProjectUsage::update(&ws.root, |u| u.add_turn(10, 10, Some(0.99), false)).unwrap();
+    let mut worker = check_worker(&ws, true);
+    let gate = ledger::SpendGate::new(&ws.root);
+    let seen = Arc::default();
+    let slot = ModelSlot {
+        name: "Extractor".into(),
+        model: Box::new(Scripted {
+            turns: vec![turn(vec![Block::Text { text: "Took them out.".into() }], StopReason::EndTurn)].into(),
+            seen: Arc::clone(&seen),
+        }),
+        local: false,
+        effort: None,
+        max_turns: 10,
+        context_tokens: 0,
+        tools: Default::default(),
+    };
+    let dollar = crate::config::Price { input_per_mtok: 1.0, output_per_mtok: 1.0, cache_read_per_mtok: None, cache_write_per_mtok: Some(1.0) };
+    let cfg = LoopConfig {
+        prices: std::collections::BTreeMap::from([("scripted".to_string(), dollar)]),
+        spend_gate: Some(Arc::clone(&gate)),
+        ..LoopConfig::default()
+    };
+    let ex = ApiConversation::start(Arc::new(EngineHost(worker.engine.clone())), vec![slot], cfg).unwrap();
+    assert!(worker.gate.is_none(), "the builder isn't on a key");
+    worker.extract(&mut ws, &kinds::GameKind, "Extractor", ex, Some(gate)).unwrap();
+    assert!(ws.manifest.note.contains("stopped taking the files out"), "{}", ws.manifest.note);
+    assert!(seen.lock().unwrap().is_empty(), "the held request wasn't sent");
+}

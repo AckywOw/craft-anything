@@ -2,14 +2,24 @@
 //! billed to an API key (a builder step, a summary that makes room, a retry), it reserves what the
 //! request could cost at most, its estimated input plus all the output it may write, in a ledger
 //! the project's processes share. A request that would take what API keys were billed and what is
-//! reserved past the project's limit isn't sent. After the answer the reservation is settled to
-//! the real cost, and it leaves the ledger once that cost is in `usage.json`.
+//! reserved past the project's limit isn't sent. A reservation is open while its request runs,
+//! then settled one of two ways:
+//!
+//! - at a known cost (what the answer cost, or nothing for a request the service turned away or
+//!   never got), and it leaves the ledger once the turn's cost is in `usage.json`;
+//! - at its worst case when what it cost can't be known (an answer cut off, a wait that ran out
+//!   after the request was sent, a stop). No turn's report includes that cost, so it stays until
+//!   the build run that made it ends: a few such requests can use up the rest of the limit, and
+//!   the card that then asks says so.
 //!
 //! The ledger is `inbox/spending-holds.json`, changed only under the OS lock on
 //! `inbox/spending.lock` (builds run in their own process, #1972, beside the app's questions). A
-//! reservation records the process and when it was made. One left by a process that ended without
-//! settling it stops counting [`HOLD_LIFETIME_MS`] after it was made (no request runs that long);
-//! one this process made but no longer holds stops counting at once.
+//! reservation records the process and when it was last confirmed. This process's reservations
+//! count while the run that made them is alive here, and stop counting at once after. Another
+//! process's count until [`HOLD_LIFETIME_MS`] after that process last changed the ledger (each
+//! change confirms all its live runs' reservations): one that ended without dropping them is
+//! only seen that way. A run that waits that long without a request (a question nobody answers
+//! for two hours) may have its unrecorded spending missed by another build of the same project.
 
 use super::spending::{LimitRead, Spend};
 use crate::config::Price;
@@ -28,9 +38,8 @@ pub const LEDGER_FILE: &str = craft_anything_engine::workspace::SPENDING_HOLDS;
 pub const LEDGER_LOCK: &str = craft_anything_engine::workspace::SPENDING_LOCK;
 /// The ledger's format version.
 pub const LEDGER_VERSION: u32 = 1;
-/// How long a reservation counts when its process never settles it: longer than any one request
-/// runs (a whole answer at its output limit, streamed slowly), so only a process that ended
-/// leaves one this old.
+/// How long another process's reservation counts after that process last changed the ledger:
+/// longer than any one request runs (a whole answer at its output limit, streamed slowly).
 pub const HOLD_LIFETIME_MS: u64 = 2 * 60 * 60 * 1000;
 /// How long a change waits for another process's before it gives up.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
@@ -59,14 +68,18 @@ struct Hold {
     owner: String,
     /// The process that made it.
     pid: u32,
-    /// When it was made (milliseconds since 1970, UTC).
+    /// When its process last confirmed it (milliseconds since 1970, UTC).
     at_ms: u64,
     /// What it counts: the request's worst case until it is settled, then its real cost (still the
     /// worst case when the real cost isn't known).
     usd: f64,
-    /// The answer came (or the request failed): this is spent, and waits to be in `usage.json`.
+    /// The answer came (or the request failed): this is spent.
     #[serde(default)]
     settled: bool,
+    /// Settled at its worst case because what it cost isn't known: no turn's report includes it,
+    /// so it stays until its run ends rather than leaving when the turn's cost is saved.
+    #[serde(default)]
+    unknown: bool,
 }
 
 /// The gates alive in this process: a reservation of this process whose gate is gone is stale.
@@ -76,11 +89,15 @@ fn now_ms() -> u64 {
     craft_anything_engine::inbox::now_ms()
 }
 
-/// Whether `h` still counts at `now`.
+/// Whether `h` still counts at `now`: this process's while its run is alive here, another's while
+/// that process confirmed it recently.
 fn counts(h: &Hold, now: u64, pid: u32, live: &BTreeSet<String>) -> bool {
+    let sane = h.usd.is_finite() && h.usd >= 0.0;
+    if h.pid == pid {
+        return sane && live.contains(&h.owner);
+    }
     let fresh = now.saturating_sub(h.at_ms) <= HOLD_LIFETIME_MS && h.at_ms <= now.saturating_add(HOLD_LIFETIME_MS);
-    let orphan = h.pid == pid && !live.contains(&h.owner);
-    fresh && !orphan && h.usd.is_finite() && h.usd >= 0.0
+    fresh && sane
 }
 
 /// What a request could cost at most: `input_tokens` at the dearer of the input and cache-write
@@ -131,7 +148,8 @@ fn write(root: &Path, ledger: &Ledger) -> Result<(), ToolError> {
     craft_anything_platform::fs::write_atomic(&root.join(LEDGER_FILE), &json)
 }
 
-/// Under the lock: read the ledger, drop what no longer counts, let `f` change it, and save it when
+/// Under the lock: read the ledger, drop what no longer counts, confirm this process's live
+/// reservations (so other processes keep counting them), let `f` change it, and save it when
 /// anything changed.
 fn change<T>(root: &Path, f: impl FnOnce(&mut Ledger) -> T) -> Result<T, ToolError> {
     let _lock = lock(root)?;
@@ -142,6 +160,9 @@ fn change<T>(root: &Path, f: impl FnOnce(&mut Ledger) -> T) -> Result<T, ToolErr
         let live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
         ledger.holds.retain(|h| counts(h, now, pid, &live));
     }
+    for h in ledger.holds.iter_mut().filter(|h| h.pid == pid) {
+        h.at_ms = now;
+    }
     let out = f(&mut ledger);
     if ledger != before {
         ledger.version = LEDGER_VERSION;
@@ -150,13 +171,39 @@ fn change<T>(root: &Path, f: impl FnOnce(&mut Ledger) -> T) -> Result<T, ToolErr
     Ok(out)
 }
 
+/// What the ledger's reservations that still count add up to: all of them, and those settled at
+/// their worst case because their cost isn't known.
+fn held_in(ledger: &Ledger) -> (f64, f64) {
+    let (now, pid) = (now_ms(), std::process::id());
+    let live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+    let counting = || ledger.holds.iter().filter(|h| counts(h, now, pid, &live));
+    (counting().map(|h| h.usd).sum(), counting().filter(|h| h.unknown).map(|h| h.usd).sum())
+}
+
 /// What every process has reserved for this project and not yet seen in `usage.json`, as the ledger
 /// says now. Read without the lock (a reader that only shows it).
 pub fn reserved(root: &Path) -> Option<f64> {
+    read(root).ok().map(|ledger| held_in(&ledger).0)
+}
+
+/// What API keys were billed for a project's builds and what requests under way have reserved,
+/// read together under the ledger's lock, so a turn's cost moving from one to the other can't be
+/// counted twice or missed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Standing {
+    pub billed: f64,
+    pub held: f64,
+    /// The part of `held` for requests whose cost isn't known.
+    pub unsure: f64,
+}
+
+/// The project's [`Standing`] now; `None` when usage.json or the ledger can't be read or locked.
+pub(super) fn standing(root: &Path) -> Option<Standing> {
+    let _lock = lock(root).ok()?;
     let ledger = read(root).ok()?;
-    let (now, pid) = (now_ms(), std::process::id());
-    let live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
-    Some(ledger.holds.iter().filter(|h| counts(h, now, pid, &live)).map(|h| h.usd).sum())
+    let billed = ProjectUsage::read(root).known()?.api_billed_usd;
+    let (held, unsure) = held_in(&ledger);
+    Some(Standing { billed, held, unsure })
 }
 
 /// What is left of the project's spending limit: the limit less what API keys were billed and what
@@ -167,11 +214,7 @@ pub fn left(root: &Path) -> Option<f64> {
         Ok(ws) => ws.manifest.build_budget()?,
         Err(_) => return Some(0.0),
     };
-    let billed = ProjectUsage::read(root).known().map(|u| u.api_billed_usd);
-    match (billed, reserved(root)) {
-        (Some(billed), Some(held)) => Some((limit - billed - held).max(0.0)),
-        _ => Some(0.0),
-    }
+    Some(standing(root).map_or(0.0, |s| (limit - s.billed - s.held).max(0.0)))
 }
 
 /// A build run's hold on its project's spending limit: the reservations of its API loops (the
@@ -242,11 +285,13 @@ impl SpendGate {
         let id = format!("{}-{}", self.owner, craft_anything_engine::inbox::next_counter());
         let decided = change(&self.root, |ledger| {
             let Some(usage) = ProjectUsage::read(&self.root).known() else { return Err(Spend::Unreadable { limit }) };
-            let (billed, held) = (usage.api_billed_usd, ledger.holds.iter().map(|h| h.usd).sum::<f64>());
+            let billed = usage.api_billed_usd;
+            let (held, unsure) = held_in(ledger);
             if billed + held + next > limit + 1e-9 {
-                return Err(Spend::Next { limit, billed, held, next });
+                return Err(Spend::Next { limit, billed, held, unsure, next });
             }
-            ledger.holds.push(Hold { id: id.clone(), owner: self.owner.clone(), pid: std::process::id(), at_ms: now_ms(), usd: next, settled: false });
+            let hold = Hold { id: id.clone(), owner: self.owner.clone(), pid: std::process::id(), at_ms: now_ms(), usd: next, settled: false, unknown: false };
+            ledger.holds.push(hold);
             Ok(())
         });
         match decided {
@@ -287,7 +332,8 @@ impl SpendGate {
     }
 
     /// Save a finished turn's cost with `save`, under the ledger's lock, and when it was saved drop
-    /// this run's settled reservations: their cost is in `usage.json` now, and is counted there.
+    /// this run's reservations settled at a known cost: that cost is in `usage.json` now, and is
+    /// counted there. One whose cost isn't known stays (no report includes it).
     /// A ledger that can't be locked doesn't stop the save; the reservations then wait for the next.
     pub(super) fn recorded_with(&self, save: impl FnOnce() -> Result<(), ToolError>) -> Result<(), ToolError> {
         let _lock = match lock(&self.root) {
@@ -301,7 +347,7 @@ impl SpendGate {
         match read(&self.root) {
             Ok(mut ledger) => {
                 let before = ledger.holds.len();
-                ledger.holds.retain(|h| !(h.owner == self.owner && h.settled));
+                ledger.holds.retain(|h| !(h.owner == self.owner && h.settled && !h.unknown));
                 if ledger.holds.len() != before
                     && let Err(e) = write(&self.root, &ledger)
                 {
@@ -313,11 +359,12 @@ impl SpendGate {
         Ok(())
     }
 
-    fn settle(&self, id: &str, usd: f64) {
+    fn settle(&self, id: &str, usd: f64, unknown: bool) {
         let settled = change(&self.root, |ledger| {
             if let Some(h) = ledger.holds.iter_mut().find(|h| h.id == id) {
                 h.usd = usd;
                 h.settled = true;
+                h.unknown = unknown;
             }
         });
         if let Err(e) = settled {
@@ -338,7 +385,7 @@ impl Drop for SpendGate {
 }
 
 /// One request's reservation, settled when its answer comes. Dropped without one (the request
-/// failed or was stopped), it keeps its worst case: what it cost isn't known.
+/// failed or was stopped), it keeps its worst case until the run ends: what it cost isn't known.
 pub(crate) struct HoldTicket {
     gate: Arc<SpendGate>,
     id: String,
@@ -347,18 +394,20 @@ pub(crate) struct HoldTicket {
 }
 
 impl HoldTicket {
-    /// Settle it at what the answer cost; an unknown cost keeps the worst case.
+    /// Settle it at what the answer cost; an unknown cost keeps the worst case until the run ends.
     pub(crate) fn settle(mut self, cost: Option<f64>) {
         self.settled = true;
-        let usd = cost.filter(|c| c.is_finite() && *c >= 0.0).unwrap_or(self.worst);
-        self.gate.settle(&self.id, usd);
+        match cost.filter(|c| c.is_finite() && *c >= 0.0) {
+            Some(usd) => self.gate.settle(&self.id, usd, false),
+            None => self.gate.settle(&self.id, self.worst, true),
+        }
     }
 }
 
 impl Drop for HoldTicket {
     fn drop(&mut self) {
         if !self.settled {
-            self.gate.settle(&self.id, self.worst);
+            self.gate.settle(&self.id, self.worst, true);
         }
     }
 }
@@ -440,7 +489,7 @@ mod tests {
         let root = project(dir.path(), Some(1.5), 0.0);
         let left = |age: u64| Ledger {
             version: LEDGER_VERSION,
-            holds: vec![Hold { id: "x".into(), owner: "gone".into(), pid: u32::MAX, at_ms: now_ms() - age, usd: 1.0, settled: false }],
+            holds: vec![Hold { id: "x".into(), owner: "gone".into(), pid: u32::MAX, at_ms: now_ms() - age, usd: 1.0, settled: false, unknown: false }],
         };
         write(&root, &left(60_000)).unwrap();
         assert!(million(&SpendGate::new(&root)).is_err(), "a minute-old reservation still counts");
@@ -449,10 +498,54 @@ mod tests {
         // This process's reservation whose run is gone doesn't wait for that.
         let orphan = Ledger {
             version: LEDGER_VERSION,
-            holds: vec![Hold { id: "y".into(), owner: "ended".into(), pid: std::process::id(), at_ms: now_ms(), usd: 1.0, settled: false }],
+            holds: vec![Hold { id: "y".into(), owner: "ended".into(), pid: std::process::id(), at_ms: now_ms(), usd: 1.0, settled: false, unknown: false }],
         };
         write(&root, &orphan).unwrap();
         assert!(matches!(million(&SpendGate::new(&root)), Ok(Some(_))));
+    }
+
+    /// A live run's spending that isn't in usage.json yet keeps counting however long the run waits
+    /// (a question answered hours later), and another process's is kept fresh while it changes the
+    /// ledger.
+    #[test]
+    fn a_live_runs_reservations_do_not_lapse_with_age() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path(), Some(1.5), 0.0);
+        let gate = SpendGate::new(&root);
+        million(&gate).unwrap().unwrap().settle(Some(1.0));
+        // Hours pass before the turn's cost is saved.
+        let mut ledger = read(&root).unwrap();
+        ledger.holds.iter_mut().for_each(|h| h.at_ms = now_ms() - HOLD_LIFETIME_MS - 60_000);
+        write(&root, &ledger).unwrap();
+        assert!(million(&SpendGate::new(&root)).is_err(), "the waiting run's dollar still counts");
+        assert!(read(&root).unwrap().holds.iter().all(|h| now_ms() - h.at_ms < 60_000), "and was confirmed when the ledger changed");
+    }
+
+    /// A request whose cost isn't known keeps its worst case when the turn's (known) cost is saved,
+    /// and leaves with its run; the turn's known costs leave with the save.
+    #[test]
+    fn a_reservation_whose_cost_is_unknown_stays_until_the_run_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path(), Some(4.0), 0.0);
+        let gate = SpendGate::new(&root);
+        drop(million(&gate).unwrap());
+        million(&gate).unwrap().unwrap().settle(Some(0.5));
+        let s = standing(&root).unwrap();
+        assert!(s.unsure > 0.9 && s.held > s.unsure, "{s:?}");
+        gate.recorded_with(|| ProjectUsage::update(&root, |u| u.add_turn(1, 1, Some(0.5), false))).unwrap();
+        let after = standing(&root).unwrap();
+        assert!((after.held - s.unsure).abs() < 1e-9 && (after.unsure - after.held).abs() < 1e-9, "only the cut-off request is left: {after:?}");
+        let other = SpendGate::new(&root);
+        for _ in 0..8 {
+            let _ = million(&other).map(|t| t.map(|t| t.settle(Some(0.0))));
+        }
+        assert!(other.take_refused().is_none(), "room was left");
+        drop(million(&gate).unwrap());
+        drop(million(&gate).unwrap());
+        assert!(million(&other).is_err());
+        assert!(matches!(other.take_refused(), Some(Spend::Next { unsure, .. }) if unsure > 2.9), "the card can say why");
+        drop(gate);
+        assert_eq!(reserved(&root), Some(0.0), "they went with their run");
     }
 
     /// A settled reservation counts until the turn's cost is in usage.json, then leaves; a run that

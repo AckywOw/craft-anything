@@ -388,7 +388,7 @@ impl RebuildRun {
                 let _ = std::fs::remove_file(ws.root.join(EXTRACT_TRANSCRIPT));
                 // Held against the same limit, by the builder's gate or one of its own.
                 let held = gate.clone().or_else(|| spending::key_billed(&e.config).then(|| ledger::SpendGate::new(&ws.root)));
-                Some((e.config.name.clone(), hub.start_extractor(&e, opts.beginner, Some(ws.root.join(EXTRACT_TRANSCRIPT)), held)?))
+                Some((e.config.name.clone(), hub.start_extractor(&e, opts.beginner, Some(ws.root.join(EXTRACT_TRANSCRIPT)), held.clone())?, held))
             }
             _ => None,
         };
@@ -696,6 +696,9 @@ const USAGE_FLUSH: Duration = Duration::from_secs(60);
 const LEAVING_REFRESH_WAIT: Duration = Duration::from_secs(2);
 
 /// Said when a coding agent on an API key that takes no cap of its own starts a build (R5.3).
+/// Said when a coding agent runs over SSH on a project with a spending limit (R5.3).
+const REMOTE_UNHELD: &str = "This builder runs on another computer over SSH, where Craft Anything doesn't check whether it uses an API key, so this project's spending limit doesn't hold it.";
+
 const BETWEEN_TURNS: &str = "This builder uses an API key, so what it reports spending counts against this project's spending limit. It is checked between the builder's turns, so one turn may go over the limit.";
 
 /// How long a card about the spending limit waits for the person before the build stops.
@@ -996,7 +999,7 @@ impl Worker {
         ws: &mut Workspace,
         entry: crate::BackendEntry,
         api: Option<crate::agent::ApiConversation>,
-        extractor: Option<(String, crate::agent::ApiConversation)>,
+        extractor: Option<(String, crate::agent::ApiConversation, Option<Arc<ledger::SpendGate>>)>,
         kept_without_api: KeptHistory,
         opts: &RunOptions,
     ) -> Result<String, ToolError> {
@@ -1078,6 +1081,10 @@ impl Worker {
                 self.emit(RunEvent::Agent(AgentEvent::Status { text: BETWEEN_TURNS.into() }));
             }
         }
+        // An agent on another computer isn't asked what it is billed to: said, not promised.
+        if api.is_none() && remote && ws.manifest.build_budget().is_some() {
+            self.emit(RunEvent::Agent(AgentEvent::Status { text: REMOTE_UNHELD.into() }));
+        }
         self.tell_limits(ws, &entry.config)?;
         let api_resumed = api.as_ref().is_some_and(crate::agent::ApiConversation::resumed);
         let kept = KeptHistory { in_mode: kept_without_api.in_mode || api_resumed, elsewhere: kept_without_api.elsewhere };
@@ -1085,8 +1092,8 @@ impl Worker {
         let first = starts_with_study(opts, kept, capture_in_mode(ws, run_deep));
         if first {
             self.study(ws, kind, run_deep)?;
-            if let Some((name, ex)) = extractor {
-                self.extract(ws, kind, &name, ex)?;
+            if let Some((name, ex, held)) = extractor {
+                self.extract(ws, kind, &name, ex, held)?;
             }
         } else {
             // An API builder over SSH still calls tools in this process, so only a coding agent
@@ -1197,8 +1204,7 @@ impl Worker {
                     progress.save(&ws.root)?;
                 }
                 self.hold_spending_limit(ws)?;
-                self.spend.set_cap(&ws.root);
-                self.hold_agent_cap(ws)?;
+                self.refresh_agent_cap(ws)?;
                 let doing = match (round, carrying_on) {
                     (0, false) => "Building the first version…",
                     (0, true) => "Carrying on with the build…",
@@ -1418,7 +1424,14 @@ impl Worker {
     /// three times. Problems only the person can fix (sign-in, credit, a missing app) end the run.
     /// Deep mode on a game: the chosen extractor takes the game's own files out into app/Original/
     /// before the build (the person owns the game and chose this; nothing is decrypted).
-    fn extract(&mut self, ws: &mut Workspace, kind: &dyn kinds::TargetKind, name: &str, mut ex: crate::agent::ApiConversation) -> Result<(), ToolError> {
+    fn extract(
+        &mut self,
+        ws: &mut Workspace,
+        kind: &dyn kinds::TargetKind,
+        name: &str,
+        mut ex: crate::agent::ApiConversation,
+        gate: Option<Arc<ledger::SpendGate>>,
+    ) -> Result<(), ToolError> {
         let TargetRef::Local { path } = ws.manifest.target.clone() else { return Ok(()) };
         if kind.id() != kinds::GameKind::ID || self.engine.session().clean_room() {
             return Ok(());
@@ -1428,8 +1441,9 @@ impl Worker {
         std::fs::create_dir_all(ws.app_dir().join("Original")).map_err(|e| ToolError::io(ws.app_dir().display(), e))?;
         // A failed extraction doesn't stop the build: it says why, and the builder uses what's there.
         let result = self.converse(ws, &mut ex, &extract_brief(&folder));
-        // A request the spending limit held back ends the extraction, not the build (R5.3).
-        let held = self.gate.as_ref().and_then(|g| g.take_refused());
+        // A request the spending limit held back ends the extraction, not the build (R5.3). Its gate
+        // is the builder's, or its own when only the extractor is billed to a key.
+        let held = gate.as_ref().and_then(|g| g.take_refused());
         match result {
             Err(e) if e.code == ErrorCode::Cancelled => Err(e),
             _ if let Some(spend) = held => {
@@ -1585,15 +1599,14 @@ impl Worker {
         Err(ToolError::internal("the spending limit was checked without a decision"))
     }
 
-    /// A coding agent given a cap with less than a cent of the limit left isn't started on its next
-    /// turn (R5.3): asked about, or stopped at, as a limit reached. A raise gives it room; carrying
-    /// on at a limit that can't be raised further lets the turn go without a cap.
-    fn hold_agent_cap(&mut self, ws: &mut Workspace) -> Result<(), ToolError> {
+    /// Before a coding agent on a key is started (a turn, or a retry of one): give it what is left
+    /// of the limit as its cap, and with less than a cent left, don't start it (R5.3). That is asked
+    /// about, or stopped at, as a limit reached. A raise gives it room; carrying on at a limit that
+    /// can't be raised further lets it go without a cap.
+    fn refresh_agent_cap(&mut self, ws: &mut Workspace) -> Result<(), ToolError> {
+        self.spend.set_cap(&ws.root);
         for _ in 0..SPENDING_CARDS {
-            if !self.spend.cap_used_up() {
-                return Ok(());
-            }
-            let Some(spend) = spending::nothing_left(&ws.root) else { return Ok(()) };
+            let Some(spend) = self.spend.used_up(&ws.root) else { return Ok(()) };
             self.answer_held_back(ws, &spend)?;
             if spend.raise().and_then(|(_, to)| to).is_none() {
                 self.spend.lift_cap();
@@ -1601,9 +1614,9 @@ impl Worker {
             }
             self.spend.set_cap(&ws.root);
         }
-        match spending::nothing_left(&ws.root) {
-            Some(spend) if self.spend.cap_used_up() => Err(spend.stopped(&ws.root)),
-            _ => Ok(()),
+        match self.spend.used_up(&ws.root) {
+            Some(spend) => Err(spend.stopped(&ws.root)),
+            None => Ok(()),
         }
     }
 
@@ -1830,22 +1843,22 @@ impl Worker {
         self.taken_in_turn.clear();
         loop {
             let result = self.converse_turn(ws, agent, &prompt, retry, tries >= TRANSIENT_RETRIES);
-            // Our own loop held a request back at the spending limit: it was never sent, and the
-            // turn carries on from it once the person allows (R5.3).
-            // A coding agent that ended its turn at its cap is asked about the same way.
-            if let Some(spend) = self.gate.as_ref().and_then(|g| g.take_refused()).or_else(|| self.spend.capped.take()) {
-                self.answer_held_back(ws, &spend)?;
-                self.spend.set_cap(&ws.root);
-                self.hold_agent_cap(ws)?;
-                retry = true;
-                continue;
-            }
+            // Kept first, so a card about spending that nobody answers doesn't lose it.
             let lost = result.is_err() && agent.session_lost();
             if lost {
                 // The id is for a session this computer doesn't have: never ask for it again.
                 Self::remember_session(ws, None, deep).map_err(|e| self.give_back_taken(ws, e))?;
             } else if let Some(id) = agent.session_id() {
                 Self::remember_session(ws, Some(id), deep)?;
+            }
+            // Our own loop held a request back at the spending limit: it was never sent, and the
+            // turn carries on from it once the person allows (R5.3).
+            // A coding agent that ended its turn at its cap is asked about the same way.
+            if let Some(spend) = self.gate.as_ref().and_then(|g| g.take_refused()).or_else(|| self.spend.capped.take()) {
+                self.answer_held_back(ws, &spend)?;
+                self.refresh_agent_cap(ws)?;
+                retry = true;
+                continue;
             }
             match result {
                 Err(_) if lost && let Some(f) = fresh.take() => {
@@ -1857,6 +1870,7 @@ impl Worker {
                     )
                     .map_err(|e| self.give_back_taken(ws, e))?;
                     prompt = f + &taken_prompt(&self.taken_in_turn);
+                    self.refresh_agent_cap(ws)?;
                     retry = false;
                 }
                 // Nothing to start a new conversation from: the run ends, and the next one sends them.
@@ -1911,6 +1925,8 @@ impl Worker {
                     drop(shown);
                     self.stop.check()?;
                     agent.waited_to_retry(began.elapsed());
+                    // What the failed try was billed is off the next one's cap.
+                    self.refresh_agent_cap(ws)?;
                     retry = true;
                 }
                 r => return r,

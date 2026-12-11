@@ -545,14 +545,19 @@ Every round spends the person's money or quota. One that can't do anything shoul
       the real cost. Claude Code on an API key gets the rest of the budget as
       `--max-budget-usd`. Other agents are checked between turns, and the app says one turn may
       go over. The ledger is `inbox/spending-holds.json` under `inbox/spending.lock`
-      (`rebuild/ledger.rs`; a run's settled reservations leave once its turn's cost is in
-      usage.json, one a dead process left lapses after two hours); a held-back request asks on the
+      (`rebuild/ledger.rs`; a run's reservations settled at a known cost leave once its turn's
+      cost is in usage.json, one whose cost isn't known stays until the run ends, a request
+      turned away or never sent settles at nothing, and one a dead process left lapses two hours
+      after that process last changed the ledger); a held-back request asks on the
       spending card mid-turn (or stops under Auto mode) and the turn carries on from it. A coding
       agent counts as on a key when its own sign-in check says so (`claude auth status` for
       Claude Code); its reported cost then counts as billed, Claude Code is given what is left as
       `--max-budget-usd` and a turn it ends there asks on the same card, and an agent with no cap
       of its own is said in the feed, the limits card, the project page and Settings to be checked
       between turns, one of which may go over
+- [ ] Hold a coding agent run over SSH to the limit: ask the agent on the other computer what it
+      is billed to (its sign-in check, run over ssh) and hold it as a local one. Until then the
+      project page, Settings and the feed say the limit doesn't hold it
 - [ ] Check live that the stop fires on a real API-backend build and the message reads well. It
       fired on a local Ollama build (the same built-in loop) after two turns that changed nothing
       in `app/` ("The build stopped after two builder turns changed no files in app/…"); an
