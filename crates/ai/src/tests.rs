@@ -2529,6 +2529,19 @@ fn a_bound_the_service_says_is_too_large_is_lowered_to_what_it_states_once() {
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 3);
     assert_eq!(sent_bound(&seen[2].body), None, "lowered once, then no bound");
+    drop(seen);
+
+    // The same words as an error inside a stream, after text and usage arrived: the answer was
+    // already being written (and counted), so it isn't asked again.
+    let streamed = chat_sse(&[
+        json!({"choices":[{"delta":{"content":"partly"}}]}),
+        json!({"usage":{"prompt_tokens":10,"completion_tokens":5}}),
+        json!({"error":{"code":400,"message":"max_tokens is too large: 64000. This model supports at most 16384 completion tokens."}}),
+    ]);
+    let (url, seen) = mock(vec![(200, "text/event-stream", streamed), chat_reply()]);
+    let mut model = openai::OpenAi::compatible("Service", &url, Some("k".into()), "m");
+    assert!(model.turn(&request, &mut |_| {}, &Stop::default()).is_err());
+    assert_eq!(seen.lock().unwrap().len(), 1, "a streamed error isn't a refusal of the bound");
 }
 
 /// R5.3: a request too long for the model's context with the bound counted in is asked again
@@ -2552,4 +2565,23 @@ fn a_bound_that_overflows_the_context_is_dropped_for_that_request_only() {
     assert!(sent_bound(&seen[0].body).is_some());
     assert_eq!(sent_bound(&seen[1].body), None);
     assert!(sent_bound(&seen[2].body).is_some(), "the next request is bounded again");
+    drop(seen);
+
+    // On OpenRouter the request without a bound is held at the model's whole output limit and can
+    // be refused for credit: the answer it can afford is then what is asked for, bound and all.
+    let affords = |n: u64| {
+        let message = format!("This request requires more credits, or fewer max_tokens. You requested up to 131072 tokens, but can only afford {n}.");
+        (402, "application/json", json!({"error": {"code": 402, "message": message}}).to_string())
+    };
+    let overflow = refused(
+        400,
+        "This model's maximum context length is 32768 tokens. However, you requested 70000 tokens (6000 in the messages, 64000 in the completion).",
+    );
+    let (url, seen) = mock(vec![overflow, affords(20_000), chat_reply()]);
+    let mut model = openai::OpenAi::openrouter(Some(&url), "k".into(), "m");
+    assert!(model.turn(&request, &mut |_| {}, &Stop::default()).is_ok());
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert_eq!(sent_bound(&seen[1].body), None);
+    assert_eq!(sent_bound(&seen[2].body), Some(20_000), "the affordable cap is sent");
 }

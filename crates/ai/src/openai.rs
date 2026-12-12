@@ -476,7 +476,9 @@ enum BoundRefusal {
 /// Read a 400/422 refusal of a request sent `field`: `None` when it names neither bound field, so
 /// it isn't about the bound.
 fn bound_refusal(e: &ToolError, field: BoundField) -> Option<BoundRefusal> {
-    let status = e.details.as_ref().and_then(|d| d.get("status")).and_then(Value::as_u64);
+    // Only an HTTP status counts: an error inside a stream may come after text and usage already
+    // arrived, and asking again would lose that answer's count.
+    let status = e.details.as_ref().and_then(|d| d.get(http::HTTP_STATUS_KEY)).and_then(Value::as_u64);
     if !matches!(status, Some(400 | 422)) {
         return None;
     }
@@ -514,12 +516,14 @@ fn stated_maximum(message: &str, sent: u64) -> Option<u64> {
         }
         let before = i.checked_sub(1).and_then(at);
         let joined_before = word(before) || (matches!(before, Some('-' | '.')) && word(i.checked_sub(2).and_then(at)));
+        // "[1,512]" lists two numbers: a comma there separates them.
+        let listed = matches!(before, Some('[' | '('));
         let mut digits = String::new();
         while let Some(d) = at(i) {
             if d.is_ascii_digit() {
                 digits.push(d);
                 i += 1;
-            } else if d == ',' && (1..=3).all(|k| at(i + k).is_some_and(|c| c.is_ascii_digit())) && !at(i + 4).is_some_and(|c| c.is_ascii_digit()) {
+            } else if d == ',' && !listed && (1..=3).all(|k| at(i + k).is_some_and(|c| c.is_ascii_digit())) && !at(i + 4).is_some_and(|c| c.is_ascii_digit()) {
                 i += 1;
             } else {
                 break;
@@ -601,6 +605,8 @@ impl OpenAi {
         if self.openrouter && !*afforded && affords.is_some_and(|n| n >= MIN_AFFORDABLE_ANSWER.min(asked) && self.answer_cap.is_none_or(|c| n < c)) {
             self.answer_cap = affords;
             *afforded = true;
+            // The cap is what is asked for next, even after a context overflow dropped the bound.
+            *unbounded = false;
             log::info!("{} can afford an answer of {:?} tokens; asking for that", self.label, self.answer_cap);
             return true;
         }
@@ -1730,6 +1736,7 @@ mod tests {
     #[test]
     fn a_stated_maximum_is_a_standalone_number_below_what_was_sent() {
         assert_eq!(stated_maximum("the valid range of max_tokens is [1, 8192]", 64_000), Some(8192));
+        assert_eq!(stated_maximum("the valid range of max_tokens is [1,512]", 64_000), Some(512), "a range's comma separates");
         assert_eq!(stated_maximum("max_tokens: 64000 > 16,384, the most gpt-4o-2024-08-06 takes", 64_000), Some(16_384));
         assert_eq!(stated_maximum("max_tokens is too large for llama3.1:8b or a 32k model", 64_000), None);
         assert_eq!(stated_maximum("max_tokens must be at most 128000.", 64_000), None, "not below what was sent");
