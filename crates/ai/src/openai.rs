@@ -516,8 +516,10 @@ fn stated_maximum(message: &str, sent: u64) -> Option<u64> {
         }
         let before = i.checked_sub(1).and_then(at);
         let joined_before = word(before) || (matches!(before, Some('-' | '.')) && word(i.checked_sub(2).and_then(at)));
-        // "[1,512]" lists two numbers: a comma there separates them.
-        let listed = matches!(before, Some('[' | '('));
+        // "[1,512]" lists two numbers: a comma there separates them. A parenthesis doesn't count:
+        // "(16,384)" read as 384 would be taken and cut every answer short, while a misread range
+        // is only refused again, and the bound dropped.
+        let listed = before == Some('[');
         let mut digits = String::new();
         while let Some(d) = at(i) {
             if d.is_ascii_digit() {
