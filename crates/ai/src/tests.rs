@@ -2522,6 +2522,14 @@ fn a_bound_the_service_says_is_too_large_is_lowered_to_what_it_states_once() {
     assert!(model.turn(&request, &mut |_| {}, &Stop::default()).is_ok());
     assert_eq!(sent_bound(&seen.lock().unwrap()[1].body), None);
 
+    // The field still works after that: what OpenRouter then says the key can afford is sent.
+    let affords =
+        (402, "application/json", json!({"error": {"code": 402, "message": "You requested up to 131072 tokens, but can only afford 20000."}}).to_string());
+    let (url, seen) = mock(vec![refused(400, "max_tokens is too large for this model"), affords, chat_reply()]);
+    let mut model = openai::OpenAi::openrouter(Some(&url), "k".into(), "m");
+    assert!(model.turn(&request, &mut |_| {}, &Stop::default()).is_ok());
+    assert_eq!(sent_bound(&seen.lock().unwrap()[2].body), Some(20_000), "the affordable answer is asked for");
+
     // Still too large after lowering: no second lowering, but one ask without a bound.
     let (url, seen) = mock(vec![too_large(16_384), too_large(8_192), chat_reply()]);
     let mut model = openai::OpenAi::compatible("Service", &url, Some("k".into()), "m");

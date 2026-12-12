@@ -94,6 +94,9 @@ pub struct OpenAi {
     pub(crate) bound_field: Option<BoundField>,
     /// The bound has been lowered once to the most the service said it takes.
     pub(crate) bound_lowered: bool,
+    /// The service refused the bound's value as too large and stated none it takes: none is sent
+    /// until it says what the key can afford. The field itself still works (R5.3).
+    pub(crate) bound_too_large: bool,
     /// Send the request's effort as the reasoning level: only once the person chose one, since
     /// a model that doesn't reason may refuse the field (#1813).
     pub sends_effort: bool,
@@ -221,6 +224,7 @@ impl OpenAi {
             answer_cap: None,
             bound_field: Some(BoundField::MaxTokens),
             bound_lowered: false,
+            bound_too_large: false,
             sends_effort: false,
             asks_window: false,
             on_this_network: false,
@@ -251,7 +255,7 @@ impl OpenAi {
     /// on this computer or its network gets none: nothing is held for it, and a bound could cut a
     /// long local answer short.
     pub(crate) fn bound(&self, req: &TurnRequest<'_>) -> Option<(BoundField, u64)> {
-        if self.on_this_network {
+        if self.on_this_network || self.bound_too_large {
             return None;
         }
         let asked = u64::from(req.max_tokens);
@@ -519,7 +523,7 @@ fn stated_maximum(message: &str, sent: u64) -> Option<u64> {
         // "[1,512]" lists two numbers: a comma there separates them. A parenthesis doesn't count:
         // "(16,384)" read as 384 would be taken and cut every answer short, while a misread range
         // is only refused again, and the bound dropped.
-        let listed = before == Some('[');
+        let listed = chars.get(..i).and_then(|c| c.iter().rev().find(|c| !c.is_whitespace())) == Some(&'[');
         let mut digits = String::new();
         while let Some(d) = at(i) {
             if d.is_ascii_digit() {
@@ -574,7 +578,7 @@ impl OpenAi {
                         // Its own limit is lower than ours, so an answer can't run past ours.
                         None => {
                             log::warn!("{} refused the answer bound and didn't say one it takes; asking without one", self.label);
-                            self.bound_field = None;
+                            self.bound_too_large = true;
                         }
                     }
                     return true;
@@ -607,8 +611,10 @@ impl OpenAi {
         if self.openrouter && !*afforded && affords.is_some_and(|n| n >= MIN_AFFORDABLE_ANSWER.min(asked) && self.answer_cap.is_none_or(|c| n < c)) {
             self.answer_cap = affords;
             *afforded = true;
-            // The cap is what is asked for next, even after a context overflow dropped the bound.
+            // The cap is what is asked for next, even after a context overflow or a value the
+            // service called too large dropped the bound.
             *unbounded = false;
+            self.bound_too_large = false;
             log::info!("{} can afford an answer of {:?} tokens; asking for that", self.label, self.answer_cap);
             return true;
         }
@@ -1739,6 +1745,7 @@ mod tests {
     fn a_stated_maximum_is_a_standalone_number_below_what_was_sent() {
         assert_eq!(stated_maximum("the valid range of max_tokens is [1, 8192]", 64_000), Some(8192));
         assert_eq!(stated_maximum("the valid range of max_tokens is [1,512]", 64_000), Some(512), "a range's comma separates");
+        assert_eq!(stated_maximum("the valid range of max_tokens is [ 1,512 ]", 64_000), Some(512), "with a space after the bracket too");
         assert_eq!(stated_maximum("max_tokens: 64000 > 16,384, the most gpt-4o-2024-08-06 takes", 64_000), Some(16_384));
         assert_eq!(stated_maximum("max_tokens is too large for llama3.1:8b or a 32k model", 64_000), None);
         assert_eq!(stated_maximum("max_tokens must be at most 128000.", 64_000), None, "not below what was sent");
