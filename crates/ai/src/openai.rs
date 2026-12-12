@@ -178,7 +178,14 @@ impl ListedModel {
 
 impl OpenAi {
     pub fn official(base: Option<&str>, key: String, model: &str) -> Self {
-        Self::compatible("OpenAI", base.unwrap_or(OPENAI_BASE), Some(key), if model.is_empty() { OPENAI_DEFAULT_MODEL } else { model })
+        let mut o = Self::compatible("OpenAI", base.unwrap_or(OPENAI_BASE), Some(key), if model.is_empty() { OPENAI_DEFAULT_MODEL } else { model });
+        // OpenAI's own API takes `max_completion_tokens` on every chat model and refuses `max_tokens`
+        // on its newer ones, so starting there saves each run a refused request. Another address
+        // behind this kind starts as any compatible service does.
+        if base.is_none() {
+            o.bound_field = Some(BoundField::MaxCompletionTokens);
+        }
+        o
     }
 
     pub fn openrouter(base: Option<&str>, key: String, model: &str) -> Self {

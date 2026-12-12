@@ -564,7 +564,8 @@ Every round spends the person's money or quota. One that can't do anything shoul
       project page, Settings and the feed say the limit doesn't hold it
 - [x] Send an output bound on OpenAI-compatible services, so an answer can't run past the size
       its spending hold priced: every request to a remote one (OpenAI, Gemini, OpenRouter and any
-      other service) carries the request's bound as `max_tokens`, or less once the service says
+      other service) carries the request's bound as `max_tokens` (`max_completion_tokens` at
+      OpenAI's own address), or less once the service says
       it takes or affords less; a server on this computer or its network gets none, as nothing is
       held for it. A service that refuses `max_tokens` or names `max_completion_tokens` is asked
       again with that field; one that says the bound is too large is asked again at the most it
