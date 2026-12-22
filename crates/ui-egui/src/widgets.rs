@@ -2,7 +2,8 @@
 
 use crate::i18n::tr;
 use crate::icons;
-use crate::theme::{self, ControlSize, Tokens, confidence_color, confidence_label};
+use crate::motion::{self, Motion};
+use crate::theme::{self, ControlSize, Tokens, confidence_label};
 use craft_anything_engine::evidence::Confidence;
 use egui::{Color32, Frame, Response, RichText, Sense, Stroke, Ui, Vec2};
 
@@ -18,7 +19,7 @@ pub fn label_galley(ui: &Ui, text: &str, size: f32, color: Color32) -> std::sync
 
 /// 0..1 as the pointer rests on `resp` (a short ease, so hover states don't snap).
 pub fn hover_t(ui: &Ui, resp: &Response) -> f32 {
-    ui.ctx().animate_bool_with_time(resp.id.with("hover-t"), resp.hovered() || resp.has_focus(), 0.12)
+    ui.ctx().animate_bool_with_time(resp.id.with("hover-t"), resp.hovered() || resp.has_focus(), motion::duration(ui.ctx(), Motion::Hover))
 }
 
 /// The frame every text field uses: a field-coloured box with the edge every control has at
@@ -97,7 +98,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
         *on = !*on;
         resp.mark_changed();
     }
-    let how = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
+    let how = ui.ctx().animate_bool_with_time(resp.id, *on, motion::duration(ui.ctx(), Motion::Hover));
     let sw = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.top() + 3.0), Vec2::new(32.0, 18.0));
     ui.painter().rect(sw, 9.0, theme::mix(t.field, t.accent, how), Stroke::new(1.0, theme::mix(t.field_border, t.accent, how)), egui::StrokeKind::Inside);
     let knob = egui::pos2(egui::lerp(sw.left() + 9.0..=sw.right() - 9.0, how), sw.center().y);
@@ -157,18 +158,20 @@ pub fn combo<R>(
     .inner
 }
 
-/// How long a dropdown's list takes to fade in.
-const POPUP_FADE: f64 = 0.12;
-
-/// How visible the list `ui` belongs to is as it fades in. The fade starts again when the list
-/// wasn't drawn on the frame before (by frame, not by the clock: frames can be far apart).
+/// How visible the list `ui` belongs to is as it fades in, over [`Motion::Hover`]. The fade starts
+/// again when the list wasn't drawn on the frame before (by frame, not by the clock: frames can be
+/// far apart). With motion reduced the list shows at once.
 fn popup_fade(ui: &Ui) -> f32 {
+    let fade = f64::from(motion::duration(ui.ctx(), Motion::Hover));
+    if fade <= 0.0 {
+        return 1.0;
+    }
     let (now, frame) = (ui.input(|i| i.time), ui.ctx().cumulative_frame_nr());
     let id = ui.scope_id().with("popup-fade");
     let (since, seen) = ui.data(|d| d.get_temp::<(f64, u64)>(id)).unwrap_or((now, frame));
     let since = if frame.saturating_sub(seen) > 1 { now } else { since };
     ui.data_mut(|d| d.insert_temp(id, (since, frame)));
-    let how = ((now - since) / POPUP_FADE).clamp(0.0, 1.0) as f32;
+    let how = ((now - since) / fade).clamp(0.0, 1.0) as f32;
     if how < 1.0 {
         ui.ctx().request_repaint();
     }
@@ -448,9 +451,6 @@ pub fn focus_ring(ui: &Ui, resp: &Response, rect: egui::Rect) {
     }
 }
 
-/// How long a focus edge takes to fade in or out.
-pub const FOCUS_FADE: f32 = 0.12;
-
 /// A text field with no box of its own (it sits in a bigger one that shows focus itself): the
 /// ring [`text_focus_ring`] draws would hug its bare text, so it gets none.
 pub fn frameless_field(resp: &Response) {
@@ -530,7 +530,7 @@ pub fn text_focus_ring(ctx: &egui::Context) {
         ctx.memory(|m| m.focused()).filter(|id| ctx.text_edit_focused() && !ctx.data(|d| d.get_temp::<bool>(id.with("frameless-field")).unwrap_or(false)));
     // The field that had it last fades out.
     let Some(id) = focused.or_else(|| ctx.data(|d| d.get_temp::<egui::Id>(key))) else { return };
-    let how = ctx.animate_bool_with_time(id.with("focus-ring"), focused == Some(id), FOCUS_FADE);
+    let how = ctx.animate_bool_with_time(id.with("focus-ring"), focused == Some(id), motion::duration(ctx, Motion::Hover));
     match focused {
         Some(now) => {
             ctx.data_mut(|d| d.insert_temp(key, now));
@@ -739,7 +739,8 @@ pub fn segmented_scaled(ui: &mut Ui, options: &[&str], selected: usize, height: 
     // The row scopes its controls with push_id. Keep the same animation as the layout moves,
     // while letting rows with identical options slide independently.
     let before: f32 = widths.iter().take(selected).sum();
-    let slide = |part: &str, to: f32| ui.ctx().animate_value_with_time(ui.scope_id().with(("seg-slide", part, options)), to, SLIDE);
+    let time = motion::duration(ui.ctx(), Motion::Segment);
+    let slide = |part: &str, to: f32| ui.ctx().animate_value_with_time(ui.scope_id().with(("seg-slide", part, options)), to, time);
     let (card_x, card_w) = (slide("x", before), slide("w", widths.get(selected).copied().unwrap_or_default()));
     let card = egui::Rect::from_min_size(egui::pos2(rect.left() + pad + card_x, rect.top() + pad), Vec2::new(card_w, height - 2.0 * pad));
     ui.painter().rect(card, t.radius_sm, t.field, Stroke::new(scale, t.card_border), egui::StrokeKind::Inside);
@@ -759,9 +760,6 @@ pub fn segmented_scaled(ui: &mut Ui, options: &[&str], selected: usize, height: 
 
 /// The room between the track's edge and the chosen segment's card.
 const SEGMENT_INSET: f32 = 4.0;
-
-/// How long the chosen segment's card takes to slide to another segment.
-const SLIDE: f32 = 0.2;
 
 /// The room around a segment's label, both sides together.
 fn segment_pad(text: f32) -> f32 {
@@ -814,12 +812,12 @@ pub fn status_chip(ui: &mut Ui, label: &str, fg: Color32, bg: Color32) -> Respon
 
 /// The "how sure are we" badge: a coloured dot and the plain label.
 pub fn confidence_badge(ui: &mut Ui, c: Option<Confidence>) -> Response {
-    let col = confidence_color(c);
+    let col = Tokens::get(ui.ctx()).confidence(c);
     let font = theme::medium(theme::CAPTION);
     let g = ui.painter().layout_no_wrap(tr(confidence_label(c)), font, col);
     let size = Vec2::new(g.size().x + 26.0, g.size().y + 7.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
-    let bg = col.gamma_multiply(0.13);
+    let bg = col.gamma_multiply(theme::CONFIDENCE_TINT);
     ui.painter().rect(rect, rect.height() / 2.0, bg, Stroke::new(1.0, col.gamma_multiply(0.45)), egui::StrokeKind::Inside);
     ui.painter().circle_filled(egui::pos2(rect.left() + 10.0, rect.center().y), 3.5, col);
     ui.painter().galley_with_override_text_color(egui::pos2(rect.left() + 18.0, rect.center().y - g.size().y / 2.0), g, col);
@@ -886,7 +884,7 @@ pub fn big_card(ui: &mut Ui, size: Vec2, icon: &str, title: &str, blurb: &str, b
     let fill = t.card;
     let stroke = Stroke::new(1.0, if hovered { t.field_border } else { t.card_border });
     if hovered {
-        ui.painter().add(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: t.shadow }.as_shape(rect, t.r_lg()));
+        ui.painter().add(t.shadow_md.as_shape(rect, t.r_lg()));
     }
     ui.painter().rect(rect, t.radius_lg, fill, stroke, egui::StrokeKind::Inside);
     let icon_rect = egui::Rect::from_min_size(rect.min + Vec2::new(22.0, 22.0), Vec2::splat(52.0));
@@ -929,9 +927,11 @@ pub fn glossary_word(ui: &mut Ui, word: &str, meaning: &str, font: egui::FontId)
 
 /// Draw an animation's next frame in `every` (about 15 a second is smooth enough for a spinner),
 /// or once a second while the window is in the background: a build can run for an hour, and
-/// redrawing the whole window 30 times a second for it costs the battery.
+/// redrawing the whole window 30 times a second for it costs the battery. With motion reduced the
+/// animation is still ([`motion::clock`]); it is drawn again twice a second, for a clock beside it.
 pub fn animate(ui: &Ui, every: std::time::Duration) {
     let focused = ui.input(|i| i.viewport().focused.unwrap_or(true));
+    let every = if motion::reduced(ui.ctx()) { every.max(std::time::Duration::from_millis(500)) } else { every };
     ui.ctx().request_repaint_after(if focused { every } else { std::time::Duration::from_secs(1) });
 }
 
@@ -1001,7 +1001,7 @@ impl egui::Widget for ProgressBar {
                     }
                 }
                 None => {
-                    sweep(ui.painter(), rect, ui.input(|i| i.time), track, color);
+                    sweep(ui.painter(), rect, motion::clock(ui.ctx()), track, color);
                     animate(ui, FRAME);
                 }
             }
@@ -1046,7 +1046,7 @@ impl egui::Widget for Spinner {
             let color = self.color.unwrap_or_else(|| ui.visuals().strong_text_color());
             let radius = (rect.height().min(rect.width()) / 2.0) - 2.0;
             let n_points = (radius.round() as u32).clamp(8, 128);
-            let time = ui.input(|i| i.time);
+            let time = motion::clock(ui.ctx());
             let start = time * std::f64::consts::TAU;
             let end = start + 240f64.to_radians() * time.sin();
             let points: Vec<egui::Pos2> = (0..n_points)
@@ -1066,7 +1066,7 @@ impl egui::Widget for Spinner {
 /// A spinner-ish dot row for "thinking".
 pub fn thinking(ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
-    let time = ui.input(|i| i.time);
+    let time = motion::clock(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(36.0, 14.0), Sense::hover());
     for i in 0..3 {
         let phase = ((time * 3.0 - i as f64 * 0.5).sin() * 0.5 + 0.5) as f32;
@@ -1128,8 +1128,9 @@ pub fn working_since(ui: &mut Ui, title: &str, detail: Option<&str>, began: Opti
             let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
             let (c, radius) = (r.center(), 9.0);
             ui.painter().circle_stroke(c, radius, Stroke::new(2.5, t.separator));
-            let start = (now * 4.0) as f32;
-            let sweep = std::f32::consts::PI * (0.9 + 0.5 * (now * 1.7).sin() as f32);
+            let spin = motion::clock(ui.ctx());
+            let start = (spin * 4.0) as f32;
+            let sweep = std::f32::consts::PI * (0.9 + 0.5 * (spin * 1.7).sin() as f32);
             let arc = (0..=20).map(|i| c + radius * Vec2::angled(start + sweep * i as f32 / 20.0)).collect();
             ui.painter().add(egui::Shape::line(arc, Stroke::new(2.5, t.accent)));
             ui.add_space(theme::space::XS);
@@ -1147,7 +1148,7 @@ pub fn working_since(ui: &mut Ui, title: &str, detail: Option<&str>, began: Opti
         // An indeterminate sweep along the bottom: movement even when nothing new has arrived.
         ui.add_space(theme::space::MD);
         let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 2.0), Sense::hover());
-        sweep(ui.painter(), bar, now, t.separator, t.accent);
+        sweep(ui.painter(), bar, motion::clock(ui.ctx()), t.separator, t.accent);
     });
     animate(ui, FRAME);
 }

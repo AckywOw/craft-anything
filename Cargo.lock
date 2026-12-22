@@ -1706,6 +1706,7 @@ dependencies = [
  "craft-anything-platform",
  "craft-anything-setup",
  "craft-anything-testkit",
+ "craft-platform",
  "craft-ui",
  "craft-update",
  "eframe",

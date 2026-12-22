@@ -1,7 +1,7 @@
 //! Evidence: proof cards ("Show me the proof"), a pretty JSON viewer and compact ledger rows.
 
 use crate::i18n::tr;
-use crate::theme::{self, Tokens, confidence_color};
+use crate::theme::{self, Tokens};
 use crate::{icons, widgets};
 use craft_anything_engine::evidence::{CoverageStatus, Evidence};
 use egui::{Margin, RichText, Ui};
@@ -10,7 +10,7 @@ use serde_json::Value;
 /// A proof card: summary + confidence up top, the details behind an expander.
 pub fn proof_card(ui: &mut Ui, e: &Evidence, dense: bool, open: bool) {
     let t = Tokens::get(ui.ctx());
-    let col = confidence_color(Some(e.confidence));
+    let col = t.confidence(Some(e.confidence));
     let frame = egui::Frame::new().fill(t.card).stroke(egui::Stroke::new(1.0, t.card_border)).corner_radius(t.r_lg()).inner_margin(Margin::same(if dense {
         10
     } else {
@@ -174,8 +174,8 @@ pub fn json_tree(ui: &mut Ui, key: &str, v: &Value, depth: usize) {
                 let (text, col) = match leaf {
                     Value::String(s) => (format!("\"{}\"", truncate(s, 400)), t.text),
                     Value::Null => ("null".into(), t.text_faint),
-                    Value::Bool(b) => (b.to_string(), theme::WORKED_OUT),
-                    other => (other.to_string(), theme::SEEN_IT),
+                    Value::Bool(b) => (b.to_string(), t.worked_out),
+                    other => (other.to_string(), t.seen_it),
                 };
                 ui.add(egui::Label::new(RichText::new(text).font(theme::mono(theme::CODE)).color(col)).wrap());
             });
@@ -203,7 +203,7 @@ pub fn truncate(s: &str, max: usize) -> String {
 /// A compact ledger row; returns true when clicked.
 pub fn ledger_row(ui: &mut Ui, e: &Evidence, selected: bool) -> bool {
     let t = Tokens::get(ui.ctx());
-    let col = confidence_color(Some(e.confidence));
+    let col = t.confidence(Some(e.confidence));
     let resp = egui::Frame::new()
         .fill(if selected { t.accent_soft } else { t.card })
         .corner_radius(t.r_sm())

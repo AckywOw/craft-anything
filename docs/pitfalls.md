@@ -1390,6 +1390,14 @@ backends from older versions or found from a key got a new id on every run. A fa
 run is a workaround, not a fix: give each saved provider backend its id once, at startup, before
 any session lock is held (`AiHub::ensure_session_id`), and test a restart keeps the same id.
 
+**A segmented switch with long choices widened Settings in other languages.** Reduce motion's
+first choices were "Follow the system", "On" and "Off" in a segmented switch, placed between
+Theme and Language. A segmented switch never wraps, so its translated labels pushed the dialog
+wider in Georgian, French and Spanish (`responsive_settings`), and the new row moved the Language
+drop-down that `tests/i18n.rs` opens. Keep a segmented switch's labels to a word or two (or use a
+drop-down, which keeps its width), add new Settings rows below the ones tests find by place, and
+run `responsive_settings` and `i18n` after any change to the General page.
+
 ## Agent tooling
 
 **A tool that loosens what the person allows took any caller's word.** `project_approvals_set`

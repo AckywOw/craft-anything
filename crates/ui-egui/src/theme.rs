@@ -4,7 +4,9 @@
 //! lightly rounded cards and controls, sentence-case Figtree throughout, and ink-filled main buttons.
 //! Indigo is the app colour for highlights, progress, links and selection.
 //! Widgets read [`Tokens::get`] instead of hard-coding colours, so a theme switch applies everywhere.
-//! Confidence has its own fixed palette so "how sure are we" reads the same in both themes.
+//! Surfaces come in four levels ([`Surface`]), each a visible step from the next; status colours
+//! (success, warning, danger, info) and the confidence colours each have a value per theme that
+//! reads as text on every surface, and status colours a soft wash for their background.
 
 use craft_anything_engine::evidence::Confidence;
 use craft_ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, Stack, UiFonts};
@@ -65,17 +67,43 @@ pub fn resolve(choice: &str, system: Option<egui::Theme>) -> ThemeKind {
     }
 }
 
+/// The four surface levels, lowest first: each is at least [`SURFACE_STEP`] in contrast from the
+/// next, in every theme, so a pane, a page, a card on it and a chip on that read as separate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    /// Title bar, rails and side panes (`Tokens::chrome`), a step below the page.
+    Pane,
+    /// The main reading surface behind cards (`Tokens::canvas`).
+    Page,
+    /// A card on the page (`Tokens::card`).
+    Card,
+    /// A step from a card: chips, pills and hovered cards (`Tokens::raised`).
+    Raised,
+}
+
+impl Surface {
+    /// Every level, lowest first: neighbours in this list are the ones drawn on each other.
+    pub const ALL: [Surface; 4] = [Surface::Pane, Surface::Page, Surface::Card, Surface::Raised];
+}
+
+/// The least contrast between two neighbouring surface levels.
+pub const SURFACE_STEP: f32 = 1.15;
+
+/// How strongly a confidence colour tints the badge it labels.
+pub const CONFIDENCE_TINT: f32 = 0.13;
+
 /// Colour and shape tokens.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tokens {
     pub kind: ThemeKind,
-    /// Title bar, rails, panels.
+    /// Title bar, rails, panels ([`Surface::Pane`]).
     pub chrome: Color32,
-    /// The main reading surface behind cards.
+    /// The main reading surface behind cards ([`Surface::Page`]).
     pub canvas: Color32,
+    /// [`Surface::Card`].
     pub card: Color32,
     pub card_border: Color32,
-    /// A card a step above `card` (hovered cards, chips).
+    /// A step from `card`: hovered cards, chips ([`Surface::Raised`]).
     pub raised: Color32,
     /// What can be typed in or pressed: a shade lighter than the card it sits on, so it reads
     /// as something to use.
@@ -96,10 +124,30 @@ pub struct Tokens {
     /// Text drawn on an `accent` fill.
     pub on_accent: Color32,
     pub separator: Color32,
+    /// The colour every shadow is drawn in.
     pub shadow: Color32,
+    /// Under something that sits just above its surface: the prompt box.
+    pub shadow_sm: egui::Shadow,
+    /// Under menus, popups and the cards that float over others.
+    pub shadow_md: egui::Shadow,
+    /// Under windows and dialogs.
+    pub shadow_lg: egui::Shadow,
+    /// Status colours: text and icons in them read on every surface.
     pub danger: Color32,
     pub warning: Color32,
     pub success: Color32,
+    pub info: Color32,
+    /// Soft washes of the status colours, for the background of a status label or a notice; the
+    /// status colour reads as text on them.
+    pub danger_soft: Color32,
+    pub warning_soft: Color32,
+    pub success_soft: Color32,
+    pub info_soft: Color32,
+    /// Confidence ("how sure are we"): seen it, worked it out, best guess, unknown.
+    pub seen_it: Color32,
+    pub worked_out: Color32,
+    pub best_guess: Color32,
+    pub unknown: Color32,
     pub code_bg: Color32,
     pub radius_sm: f32,
     pub radius: f32,
@@ -110,67 +158,101 @@ pub struct Tokens {
 /// bright accent (#2d81ff, used for hover) it doesn't.
 pub const BRAND: Color32 = Color32::from_rgb(0x16, 0x59, 0xc4);
 
-pub const SEEN_IT: Color32 = Color32::from_rgb(0x3f, 0xb2, 0x7f);
-pub const WORKED_OUT: Color32 = Color32::from_rgb(0x5b, 0x8d, 0xef);
-pub const BEST_GUESS: Color32 = Color32::from_rgb(0xe0, 0xa2, 0x3a);
-pub const UNKNOWN: Color32 = Color32::from_rgb(0x8a, 0x8a, 0x93);
-
-/// The colour for a confidence level (`None` = unknown).
-pub fn confidence_color(c: Option<Confidence>) -> Color32 {
-    match c {
-        Some(Confidence::Observed) => SEEN_IT,
-        Some(Confidence::Derived) => WORKED_OUT,
-        Some(Confidence::Inferred) => BEST_GUESS,
-        None => UNKNOWN,
-    }
-}
-
 pub fn confidence_label(c: Option<Confidence>) -> &'static str {
     c.map(Confidence::plain_label).unwrap_or("Unknown")
 }
 
+/// A soft wash of `c` at `alpha`: the background a status label in `c` sits on.
+fn soft(c: Color32, alpha: f32) -> Color32 {
+    c.gamma_multiply(alpha)
+}
+
+/// How strong a status colour's soft wash is: dark surfaces take a stronger one before it shows.
+const SOFT_DARK: f32 = 0.16;
+const SOFT_LIGHT: f32 = 0.10;
+
+/// The three shadows, by elevation, in a theme's shadow colour.
+fn shadows(color: Color32) -> [egui::Shadow; 3] {
+    [
+        egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color },
+        egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color },
+        egui::Shadow { offset: [0, 10], blur: 28, spread: 0, color },
+    ]
+}
+
+/// The colours a theme chooses; [`Tokens::from_palette`] derives the rest (shadows, soft washes)
+/// and adds what every theme shares (the brand accent, the corner radii).
+struct Palette {
+    chrome: Color32,
+    canvas: Color32,
+    card: Color32,
+    card_border: Color32,
+    raised: Color32,
+    field: Color32,
+    field_border: Color32,
+    hover: Color32,
+    pressed: Color32,
+    text: Color32,
+    text_dim: Color32,
+    text_faint: Color32,
+    icon: Color32,
+    accent_ink: Color32,
+    accent_soft: Color32,
+    separator: Color32,
+    shadow: Color32,
+    /// Danger, warning, success, info.
+    status: [Color32; 4],
+    /// How strong the status colours' soft washes are.
+    soft: f32,
+    /// Seen it, worked it out, best guess, unknown.
+    confidence: [Color32; 4],
+    code_bg: Color32,
+}
+
 impl Tokens {
     pub fn for_kind(kind: ThemeKind) -> Self {
-        match kind {
-            // getartcraft.com's dark: warm near-black (#121316), its #101014 for the sidebar, cards
-            // and controls its warm ink (#f2f1ee) laid over the background at 4-15%.
-            ThemeKind::Studio => Tokens {
-                kind,
-                chrome: Color32::from_rgb(0x10, 0x10, 0x14),
-                canvas: Color32::from_rgb(0x12, 0x13, 0x16),
-                card: Color32::from_rgb(0x1b, 0x1c, 0x1f),
+        let palette = match kind {
+            // getartcraft.com's dark: warm near-black, a darker one for the sidebar, cards and
+            // controls its warm ink (#f2f1ee) laid over the background.
+            ThemeKind::Studio => Palette {
+                chrome: Color32::from_rgb(0x02, 0x02, 0x06),
+                canvas: Color32::from_rgb(0x16, 0x17, 0x1a),
+                card: Color32::from_rgb(0x23, 0x24, 0x27),
                 card_border: Color32::from_rgb(0x34, 0x34, 0x36),
-                raised: Color32::from_rgb(0x22, 0x23, 0x25),
-                field: Color32::from_rgb(0x22, 0x23, 0x26),
+                raised: Color32::from_rgb(0x2e, 0x2f, 0x31),
+                field: Color32::from_rgb(0x2a, 0x2b, 0x2e),
                 field_border: Color32::from_rgb(0x6c, 0x6c, 0x6c),
-                hover: Color32::from_rgb(0x2a, 0x2b, 0x2e),
-                pressed: Color32::from_rgb(0x33, 0x34, 0x37),
+                hover: Color32::from_rgb(0x36, 0x37, 0x3a),
+                pressed: Color32::from_rgb(0x3f, 0x40, 0x43),
                 text: Color32::from_rgb(0xf2, 0xf1, 0xee),
                 text_dim: Color32::from_rgb(0xb3, 0xb3, 0xb2),
-                text_faint: Color32::from_rgb(0x8d, 0x8d, 0x8d),
+                text_faint: Color32::from_rgb(0x96, 0x96, 0x96),
                 icon: Color32::from_rgb(0xa8, 0xa8, 0xa6),
-                accent: BRAND,
-                accent_hover: Color32::from_rgb(0x2d, 0x81, 0xff),
                 accent_ink: Color32::from_rgb(0x74, 0xaa, 0xff),
                 accent_soft: Color32::from_rgba_unmultiplied(0x2d, 0x81, 0xff, 44),
-                on_accent: Color32::WHITE,
-                separator: Color32::from_rgb(0x24, 0x25, 0x27),
+                separator: Color32::from_rgb(0x2c, 0x2d, 0x2f),
                 shadow: Color32::from_black_alpha(120),
-                danger: Color32::from_rgb(0xff, 0x62, 0x59),
-                warning: BEST_GUESS,
-                success: Color32::from_rgb(0x5b, 0xbf, 0x8f),
+                status: [
+                    Color32::from_rgb(0xff, 0x71, 0x69),
+                    Color32::from_rgb(0xe0, 0xa2, 0x3a),
+                    Color32::from_rgb(0x5b, 0xbf, 0x8f),
+                    Color32::from_rgb(0x74, 0xaa, 0xff),
+                ],
+                soft: SOFT_DARK,
+                confidence: [
+                    Color32::from_rgb(0x3f, 0xb2, 0x7f),
+                    Color32::from_rgb(0x6d, 0x9a, 0xf1),
+                    Color32::from_rgb(0xe0, 0xa2, 0x3a),
+                    Color32::from_rgb(0x9b, 0x9b, 0xa3),
+                ],
                 code_bg: Color32::from_rgb(0x06, 0x06, 0x07),
-                radius_sm: RADIUS_SM,
-                radius: RADIUS,
-                radius_lg: RADIUS_LG,
             },
-            // getartcraft.com's light: warm paper (#f2f1ee), its sunken #e9e8e4 for the sidebar,
-            // raised #faf9f7 for cards, ink #101014.
-            ThemeKind::StudioLight => Tokens {
-                kind,
-                chrome: Color32::from_rgb(0xe9, 0xe8, 0xe4),
-                canvas: Color32::from_rgb(0xf2, 0xf1, 0xee),
-                card: Color32::from_rgb(0xfa, 0xf9, 0xf7),
+            // getartcraft.com's light: warm paper, a sunken shade of it for the sidebar, a lighter
+            // one for cards, ink #101014.
+            ThemeKind::StudioLight => Palette {
+                chrome: Color32::from_rgb(0xdd, 0xdc, 0xd8),
+                canvas: Color32::from_rgb(0xed, 0xec, 0xe9),
+                card: Color32::from_rgb(0xfd, 0xfc, 0xfa),
                 card_border: Color32::from_rgb(0xce, 0xcd, 0xcb),
                 raised: Color32::from_rgb(0xe9, 0xe8, 0xe4),
                 field: Color32::WHITE,
@@ -181,21 +263,94 @@ impl Tokens {
                 text_dim: Color32::from_rgb(0x3d, 0x3d, 0x40),
                 text_faint: Color32::from_rgb(0x5d, 0x5c, 0x5e),
                 icon: Color32::from_rgb(0x4f, 0x4f, 0x52),
-                accent: BRAND,
-                accent_hover: Color32::from_rgb(0x2d, 0x81, 0xff),
                 accent_ink: BRAND,
                 accent_soft: Color32::from_rgba_unmultiplied(0x2d, 0x81, 0xff, 28),
-                on_accent: Color32::WHITE,
                 separator: Color32::from_rgb(0xdb, 0xda, 0xd8),
                 shadow: Color32::from_black_alpha(20),
-                danger: Color32::from_rgb(0xb3, 0x26, 0x1e),
-                warning: Color32::from_rgb(0x9a, 0x67, 0x00),
-                success: Color32::from_rgb(0x12, 0x75, 0x36),
+                status: [
+                    Color32::from_rgb(0xa7, 0x24, 0x1c),
+                    Color32::from_rgb(0x78, 0x50, 0x00),
+                    Color32::from_rgb(0x10, 0x65, 0x2f),
+                    Color32::from_rgb(0x14, 0x52, 0xb5),
+                ],
+                soft: SOFT_LIGHT,
+                confidence: [
+                    Color32::from_rgb(0x22, 0x60, 0x45),
+                    Color32::from_rgb(0x36, 0x54, 0x8e),
+                    Color32::from_rgb(0x6f, 0x50, 0x1d),
+                    Color32::from_rgb(0x55, 0x55, 0x5a),
+                ],
                 code_bg: Color32::from_rgb(0xe9, 0xe8, 0xe4),
-                radius_sm: RADIUS_SM,
-                radius: RADIUS,
-                radius_lg: RADIUS_LG,
             },
+        };
+        Self::from_palette(kind, palette)
+    }
+
+    fn from_palette(kind: ThemeKind, p: Palette) -> Self {
+        let [shadow_sm, shadow_md, shadow_lg] = shadows(p.shadow);
+        let [danger, warning, success, info] = p.status;
+        let [seen_it, worked_out, best_guess, unknown] = p.confidence;
+        Tokens {
+            kind,
+            chrome: p.chrome,
+            canvas: p.canvas,
+            card: p.card,
+            card_border: p.card_border,
+            raised: p.raised,
+            field: p.field,
+            field_border: p.field_border,
+            hover: p.hover,
+            pressed: p.pressed,
+            text: p.text,
+            text_dim: p.text_dim,
+            text_faint: p.text_faint,
+            icon: p.icon,
+            accent: BRAND,
+            accent_hover: Color32::from_rgb(0x2d, 0x81, 0xff),
+            accent_ink: p.accent_ink,
+            accent_soft: p.accent_soft,
+            on_accent: Color32::WHITE,
+            separator: p.separator,
+            shadow: p.shadow,
+            shadow_sm,
+            shadow_md,
+            shadow_lg,
+            danger,
+            warning,
+            success,
+            info,
+            danger_soft: soft(danger, p.soft),
+            warning_soft: soft(warning, p.soft),
+            success_soft: soft(success, p.soft),
+            info_soft: soft(info, p.soft),
+            seen_it,
+            worked_out,
+            best_guess,
+            unknown,
+            code_bg: p.code_bg,
+            radius_sm: RADIUS_SM,
+            radius: RADIUS,
+            radius_lg: RADIUS_LG,
+        }
+    }
+
+    /// The colour of a surface level.
+    pub fn surface(&self, s: Surface) -> Color32 {
+        match s {
+            Surface::Pane => self.chrome,
+            Surface::Page => self.canvas,
+            Surface::Card => self.card,
+            Surface::Raised => self.raised,
+        }
+    }
+
+    /// The colour for a confidence level (`None` = unknown).
+    pub fn confidence(&self, c: Option<Confidence>) -> Color32 {
+        match c {
+            Some(Confidence::Observed) => self.seen_it,
+            Some(Confidence::Derived) => self.worked_out,
+            Some(Confidence::Inferred) => self.best_guess,
+            None => self.unknown,
         }
     }
 
@@ -546,8 +701,8 @@ pub fn apply(ctx: &egui::Context, kind: ThemeKind) {
     v.error_fg_color = t.danger;
     v.window_corner_radius = t.r_lg();
     v.menu_corner_radius = t.r();
-    v.window_shadow = egui::Shadow { offset: [0, 10], blur: 28, spread: 0, color: t.shadow };
-    v.popup_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: t.shadow };
+    v.window_shadow = t.shadow_lg;
+    v.popup_shadow = t.shadow_md;
     v.text_edit_bg_color = Some(t.field);
     v.selection.bg_fill = t.accent_soft;
     v.selection.stroke = Stroke::new(1.0, t.accent);
@@ -1096,23 +1251,69 @@ mod tests {
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
     }
 
+    /// `c` (premultiplied, maybe see-through) drawn over the opaque `bg`, as the painter blends it.
+    fn over(c: Color32, bg: Color32) -> Color32 {
+        let a = f32::from(c.a()) / 255.0;
+        let m = |f: u8, b: u8| (f32::from(f) + f32::from(b) * (1.0 - a)).round().min(255.0) as u8;
+        Color32::from_rgb(m(c.r(), bg.r()), m(c.g(), bg.g()), m(c.b(), bg.b()))
+    }
+
+    /// Each surface level is a visible step from its neighbours, in every theme.
+    #[test]
+    fn neighbouring_surface_levels_differ_by_at_least_the_step_in_every_theme() {
+        for k in ThemeKind::ALL {
+            let t = Tokens::for_kind(k);
+            for pair in Surface::ALL.windows(2) {
+                let (a, b) = (t.surface(pair[0]), t.surface(pair[1]));
+                assert!(contrast(a, b) >= SURFACE_STEP, "{k:?} {:?} and {:?}: {:.3}", pair[0], pair[1], contrast(a, b));
+            }
+        }
+    }
+
     #[test]
     fn contrast_meets_wcag_aa_in_both_themes() {
         for k in ThemeKind::ALL {
             let t = Tokens::for_kind(k);
-            // `success` is text too (the Clean room and Ready pills), and so is `danger` (warnings
-            // in words).
-            let inks = [
+            // `success` is text too (the Clean room and Ready pills), and so are `danger` (warnings
+            // in words), `warning` (Needs you), `info`, and the confidence colours (badges, the
+            // values in evidence, code in the workbench).
+            let mut inks = vec![
                 ("text", t.text),
                 ("text_dim", t.text_dim),
                 ("text_faint", t.text_faint),
                 ("accent_ink", t.accent_ink),
                 ("success", t.success),
                 ("danger", t.danger),
+                ("warning", t.warning),
+                ("info", t.info),
             ];
+            for c in [Some(Confidence::Observed), Some(Confidence::Derived), Some(Confidence::Inferred), None] {
+                inks.push((confidence_label(c), t.confidence(c)));
+            }
             for (name, fg) in inks {
-                for bg in [t.canvas, t.card, t.chrome, t.raised] {
-                    assert!(contrast(fg, bg) >= 4.5, "{k:?} {name} on {bg:?}: {:.2}", contrast(fg, bg));
+                for s in Surface::ALL {
+                    let bg = t.surface(s);
+                    assert!(contrast(fg, bg) >= 4.5, "{k:?} {name} on {s:?}: {:.2}", contrast(fg, bg));
+                }
+            }
+            // A soft wash, or a confidence badge's tint, lies on a pane, the page or a card (a chip
+            // on `raised` is its own fill); the colour it is made from reads as text on it.
+            let washes = [
+                ("success", t.success, t.success_soft),
+                ("danger", t.danger, t.danger_soft),
+                ("warning", t.warning, t.warning_soft),
+                ("info", t.info, t.info_soft),
+            ]
+            .into_iter()
+            .chain([Some(Confidence::Observed), Some(Confidence::Derived), Some(Confidence::Inferred), None].map(|c| {
+                let fg = t.confidence(c);
+                (confidence_label(c), fg, fg.gamma_multiply(CONFIDENCE_TINT))
+            }));
+            for (name, fg, wash) in washes {
+                assert!(wash.a() < 255, "{k:?} {name}: a wash lets its surface through");
+                for s in [Surface::Pane, Surface::Page, Surface::Card] {
+                    let bg = over(wash, t.surface(s));
+                    assert!(contrast(fg, bg) >= 4.5, "{k:?} {name} on its wash over {s:?}: {:.2}", contrast(fg, bg));
                 }
             }
             assert!(contrast(t.on_accent, t.accent) >= 4.5, "{k:?} text on the app colour: {:.2}", contrast(t.on_accent, t.accent));
@@ -1129,15 +1330,18 @@ mod tests {
 
     #[test]
     fn confidence_has_four_distinct_colours() {
-        let cs = [
-            confidence_color(Some(Confidence::Observed)),
-            confidence_color(Some(Confidence::Derived)),
-            confidence_color(Some(Confidence::Inferred)),
-            confidence_color(None),
-        ];
-        for (i, a) in cs.iter().enumerate() {
-            for b in cs.iter().skip(i + 1) {
-                assert_ne!(a, b);
+        for k in ThemeKind::ALL {
+            let t = Tokens::for_kind(k);
+            let cs = [
+                t.confidence(Some(Confidence::Observed)),
+                t.confidence(Some(Confidence::Derived)),
+                t.confidence(Some(Confidence::Inferred)),
+                t.confidence(None),
+            ];
+            for (i, a) in cs.iter().enumerate() {
+                for b in cs.iter().skip(i + 1) {
+                    assert_ne!(a, b, "{k:?}");
+                }
             }
         }
         assert_eq!(confidence_label(None), "Unknown");

@@ -1041,7 +1041,7 @@ pub fn progress_bar(ui: &mut Ui, fraction: Option<f32>, message: &str) {
     let (from, to) = match fraction {
         Some(f) => (0.0, f.clamp(0.0, 1.0)),
         None => {
-            let x = (ui.input(|i| i.time) * 0.6).fract() as f32;
+            let x = (crate::motion::clock(ui.ctx()) * 0.6).fract() as f32;
             ((x - 0.25).max(0.0), x)
         }
     };

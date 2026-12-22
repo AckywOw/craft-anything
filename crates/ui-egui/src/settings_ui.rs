@@ -403,6 +403,7 @@ fn general(app: &mut CraftApp, ui: &mut Ui) {
             }
         });
     });
+    reduce_motion(app, ui);
     // Only Windows picks its renderer; elsewhere the setting is kept but changes nothing.
     if cfg!(windows) {
         renderer(app, ui);
@@ -433,6 +434,33 @@ fn general(app: &mut CraftApp, ui: &mut Ui) {
             app.settings.first_run_done = false;
             app.state.first_run = crate::state::FirstRunStep::Welcome;
             app.state.settings_open = false;
+            app.settings_changed();
+        }
+    });
+}
+
+/// Reduce motion (R2.14): Auto follows the system; On and Off hold whatever it says. The help says what the
+/// system's setting is on this platform, and that the app moves when it can't be read.
+fn reduce_motion(app: &mut CraftApp, ui: &mut Ui) {
+    use craft_anything_engine::settings::ReduceMotion;
+    #[cfg(windows)]
+    let system = "Auto follows Windows' Animation effects setting (Settings › Accessibility › Visual effects).";
+    #[cfg(target_os = "macos")]
+    let system = "Auto follows macOS' Reduce motion setting (System Settings › Accessibility › Display).";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let system = "Auto follows your desktop's animation setting: the desktop portal's reduced motion, GNOME's animations or KDE's animation speed.";
+    #[cfg(target_arch = "wasm32")]
+    let system = "Auto follows your browser's reduced-motion preference.";
+    let sub = format!(
+        "{} {} {}",
+        tr("On keeps the app still: no fades, slides or spinning. Changes still happen at once."),
+        tr(system),
+        tr("When the system doesn't say, the app moves.")
+    );
+    row_with_subtitle(ui, "Reduce motion", &sub, |ui| {
+        let sel = ReduceMotion::ALL.iter().position(|c| *c == app.settings.reduce_motion).unwrap_or(0);
+        if let Some(choice) = widgets::segmented(ui, &["Auto", "On", "Off"], sel, theme::ControlSize::Medium).and_then(|i| ReduceMotion::ALL.get(i)) {
+            app.settings.reduce_motion = *choice;
             app.settings_changed();
         }
     });

@@ -151,14 +151,14 @@ pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBo
     let id = ui.make_persistent_id(("prompt-box", b.name));
     let focused = ui.memory(|m| m.has_focus(id));
     // The edge firms up as the box is typed in, eased like every other state.
-    let how = ui.ctx().animate_bool_with_time(id.with("focus-edge"), focused, widgets::FOCUS_FADE);
+    let how = ui.ctx().animate_bool_with_time(id.with("focus-edge"), focused, crate::motion::duration(ui.ctx(), crate::motion::Motion::Hover));
     let stroke = egui::Stroke::new(1.0, crate::theme::mix(t.card_border, t.field_border, how));
-    let frame = egui::Frame::new()
-        .fill(t.field)
-        .stroke(stroke)
-        .corner_radius(t.r_lg())
-        .shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: t.shadow })
-        .inner_margin(Margin { left: 16, right: 10, top: 14, bottom: 10 });
+    let frame = egui::Frame::new().fill(t.field).stroke(stroke).corner_radius(t.r_lg()).shadow(t.shadow_sm).inner_margin(Margin {
+        left: 16,
+        right: 10,
+        top: 14,
+        bottom: 10,
+    });
     // Stacked top to bottom whatever the caller's layout (it's often placed in a row).
     frame.show(ui, |ui| {
         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
