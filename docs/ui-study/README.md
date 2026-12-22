@@ -627,3 +627,86 @@ The first mock-up still read as a lot of text. Rule added to section D: **where 
 shape, draw it.** Status is an icon with its word; progress is a drawn bar or ring, not a
 sentence; counts sit beside an icon; a check shows its two pictures; every repeated action has
 an icon. Words stay for what only words can say: the conversation and the question being asked.
+
+## Rounds: metrics, a change list, and when to build
+
+Added 22 December 2026 from the owner's review of the mock-up. Facts are from reading
+`crates/ai/src/rebuild` and `crates/engine/src/workspace`; nothing was run.
+
+### Metrics
+
+The mock-up's likeness ring with its history was liked; the app should show more of this kind.
+
+| Metric | Recorded today? | Where, or what is needed |
+| --- | --- | --- |
+| Rounds so far, and the limit | Yes | `CheckResult.round`; `max_rounds` |
+| Likeness per check and per page | Yes | `CheckResult.similarity`, `pages[]` |
+| Requirements met and not met | Yes | `CheckResult.claims[]` |
+| When each check finished | Yes | `CheckResult.at_ms` |
+| Time, tokens and cost for the project | Yes, totals only | `usage.json` |
+| Builder turns | Last run only | `RunUsage.turns` |
+| Files changed per round | No | File digests exist in memory for one run; save them per round |
+| Lines added and removed per round | No | Derive from the same saved digests and file contents |
+| Time, tokens and cost per round | No | Snapshot the usage totals at each round |
+| Commands run and failures per round | Partly | In the activity log and feed work items, not counted per round |
+
+Overview shows: rounds (2 of 6), likeness with its history across checks, files changed, time,
+cost. Checks shows the same per round. All of it is also returned by the project's tools, so the
+CLI and MCP report the same numbers (AGENTS.md rule 14).
+
+### A change list per round
+
+There is no changelog today. What exists: the builder's closing summary (`last_reply`), a
+"Ready" line, and in refining rounds the builder is already asked for one or two plain sentences
+on what it changed. Nothing is stored per round, and the project's `app/` folder is described as
+a git repository but no code was found that creates or commits to it.
+
+Proposed: each round stores a short list of changes in plain words, written for the person and
+not as commit messages.
+
+- **Shape:** three to six lines, each with a kind (added, changed, fixed, removed) and one
+  sentence. The kind gives each line its icon.
+- **Source:** the builder writes it as the end of its turn, in a fixed form, so it costs no
+  extra request. The saved file digests give the facts to check it against: a line that names a
+  file no round touched is dropped, and a round with changed files but no list falls back to
+  "Changed 6 files", never to an invented sentence (rule 15).
+- **Where it shows:** under each check in the Checks tab ("What changed since check 1"), and as
+  one line in the feed at the end of the round. Advanced mode adds the files behind each line.
+- **Restore points** use the same per-round record: "go back to this version" needs the round's
+  files, so the two are one piece of engine work.
+
+### When to build and check
+
+Today, every "Change it" message sent while nothing is running starts a whole run: at least one
+builder turn, then always a check round, then refining up to the limit (6 by default) until the
+result is good enough. The one saving is that an unchanged result reuses the last passing
+check. No setting skips the check, and even a limit of 0 runs one turn and one check. "Just ask"
+never builds. A check is not cheap: a website check serves the build, captures every studied
+page at every width and compares them; app and game checks build and launch the program, with
+timeouts measured in minutes to hours.
+
+So "make the button blue" costs the same ceremony as the first build. Proposed: the amount of
+checking follows the size of the change.
+
+| Level | What runs | When it is the default |
+| --- | --- | --- |
+| Change only | One builder turn. No check, no refining | A follow-up message on a project that has already passed a check |
+| Change and check | One turn, one check, no refining | When the builder says the change was large, or several unchecked changes have built up |
+| Full | Turn, check, refine until good enough | The first build, and whenever the person asks for it |
+
+- **The person can always choose.** The send button offers the three levels; the default is
+  shown on it. A "Check now" action is always available in the header and the Checks tab.
+- **A check is never silently skipped for long.** One runs before a build is pinned, exported
+  or marked done, and after a set number of unchecked changes.
+- **An unchecked result is never shown as verified** (rule 15). The status reads "Changed, not
+  checked yet", and likeness is shown greyed with "as of check 2" until the next check.
+- **Several messages can be one change.** While a run is going, messages already wait and are
+  folded in. The same should be possible when idle: "Add to the next change" collects messages
+  and one "Build" sends them together.
+- **One setting per project**, in "How this project runs": check after every change (today's
+  behaviour), or check when it matters (the table above).
+- **Engine first.** The level is a parameter of the run, set through the same tools the CLI and
+  MCP use; the app only chooses a default.
+
+Open decision: whether "check when it matters" becomes the default for everyone, or stays opt-in
+for a release while its effect on results is watched.
