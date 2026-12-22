@@ -256,3 +256,5 @@ The builder
 Show more
 Show less
 Jump to latest
+Show {n} more
+Show fewer
