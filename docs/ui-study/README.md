@@ -335,7 +335,7 @@ Three layers, so the common things need no learning and the rest reward it.
 | Keys (Cmd on macOS) | Does |
 | --- | --- |
 | Ctrl+F | Search this project's feed; Enter and Shift+Enter step through matches; Esc returns |
-| Ctrl+L, or `/` outside a text field | Focus the prompt box |
+| Ctrl+L | Focus the prompt box |
 | Esc in the prompt box | Move focus to the feed (a second Esc no longer leaves the project) |
 | Ctrl+N, Ctrl+O, Ctrl+, | New project, Open, Settings (today macOS only) |
 | Ctrl+B, Ctrl+Alt+B | Fold the left pane, the right pane |
@@ -347,19 +347,25 @@ Three layers, so the common things need no learning and the rest reward it.
 | Ctrl+Enter | Take the main action of "Needs you" (Allow once, Continue) |
 | Ctrl+/ or F1 | Show all shortcuts |
 
-**Sequences for people who live in the app.** Two keys pressed one after the other, active only
-when focus is not in a text field. A small hint appears after the first key listing what can
-follow, so they teach themselves.
+**Chords for people who live in the app.** Every chord starts with a modifier, so nothing here
+can fire while someone is typing a message: the prompt box is the main control of this app, and
+a bare letter must always be a letter. A chord is a modified key, then one more key; a small hint
+appears after the first listing what can follow, so they teach themselves.
 
-| Keys | Does |
+| Keys (Cmd on macOS) | Does |
 | --- | --- |
-| `g` then `o`, `c`, `p`, `f` | Right pane: Overview, Checks, Pinned, Files |
-| `g` then `h`, `s` | Go Home, Settings |
-| `j`, `k` | Next, previous item in the feed (moves real focus) |
-| `o` or Enter | Fold or unfold the focused item |
-| `p` | Pin the focused item |
-| `c` | Copy the focused item |
-| `a`, `d` | Allow once, Don't allow, when an approval is focused |
+| Ctrl+G then `o`, `c`, `p`, `f` | Right pane: Overview, Checks, Pinned, Files |
+| Ctrl+G then `h`, `s` | Go Home, Settings |
+| Ctrl+G then `1` to `9` | Go to that turn's start |
+
+When a feed item itself has keyboard focus (reached with Alt+Up/Down or Tab, never while the
+caret is in a text field): Enter folds or unfolds it, and the menu key or Shift+F10 opens its
+actions (Copy, Pin, Link). Pin and Copy also have modified shortcuts: Ctrl+Shift+P and the
+usual Ctrl+C.
+
+No bare-letter shortcuts anywhere. An earlier draft had them (j, k, p, a, d outside text
+fields); they are dropped, because focus moves in and out of the prompt box constantly and a
+keystroke meant as text must never approve a command or pin a message.
 
 **The palette holds everything.** Every command above is in the command palette with its
 shortcut shown beside it, so the palette is also where shortcuts are discovered. Tooltips show a
@@ -369,8 +375,7 @@ Rules:
 
 - One table in code defines every command, its default keys and its name; the palette, menus,
   tooltips and the shortcut sheet read from it. Nothing binds a key anywhere else.
-- Keys can be changed, and the single-letter sequences can be turned off, in Settings
-  (single-key shortcuts must be remappable or switchable: WCAG 2.1.4).
+- Keys can be changed in Settings. Every default has a modifier or is a function key.
 - A shortcut never does what the person cannot also do with a visible control.
 - Nothing overrides the OS or a screen reader's keys; the defaults above need checking against
   Windows, macOS and the common Linux desktops, and against input methods, before they are
@@ -452,3 +457,95 @@ comes first because the tray and the panes need the contrast it provides.
   pick a new direction. This study assumes the first; mock-ups would settle it.
 - Whether full docking is wanted at all, and if so where (workbench only, or everywhere).
 - Whether to adopt a tiling crate (licence and accessibility would need checking first).
+
+## Design review, 22 December 2026
+
+An independent review in the role of a senior product designer: **pass with required changes**.
+The diagnosis stands; the remedy above is not to be built as written. Where this section and the
+proposals disagree, this section wins. A mock-up of the revised project page exists as a design
+canvas (not in this repository).
+
+### Accepted changes
+
+1. **One docked region above the prompt, with a height budget.** The plan card already sits
+   there and the proposals left it out. Plan, "needs you" and the prompt share one region capped
+   at about 40% of the pane; the plan folds to one line while something is pending; the region
+   scrolls inside itself. It must work at 760×520 and at 200% zoom.
+2. **The tray summarises; the feed keeps the full card.** Several pending items are a list with
+   the first open. A long command is fully readable before Allow can be reached. The tray must
+   not move text being read when the person has scrolled up. Buttons have a defined stacked
+   layout for long languages. It is announced politely and never takes focus from the prompt.
+3. **No keystroke grants an approval from a text field.** Ctrl+Enter as "Allow once" is dropped.
+   No bare-letter shortcuts (already removed above). Typing with nothing focused goes to the
+   prompt box.
+4. **Shortcut defaults to re-pick:** Ctrl+Alt+B (AltGr+B types a character on several layouts),
+   Ctrl+. (taken by an input method and, on macOS, by the system), Ctrl+End and Alt+arrows
+   (caret movement inside a text field). First round ships only: the command table, shortcuts
+   shown in the palette, F6, Ctrl+F, Ctrl+L.
+5. **No second header row.** The title bar already carries the project name; status, the result
+   button and the pane toggles join it. Stop sits beside Send while a build runs. Rare actions go
+   behind a labelled "more" button, not a clickable name.
+6. **Frequency per audience and phase.** The table above omits the most common beginner
+   activity: watching a long build and wondering whether it is still working. The right pane
+   keeps a plain "what is happening now" line with elapsed time; the stage display must still
+   say "stopped here". Advanced users read work, failures and evidence each turn. Check against
+   real sessions or logged counts before fixing the layout.
+7. **Two tabs, not four:** Overview and Checks. Pinned lives in Overview. Generated assets for
+   games need a home.
+8. **Speakers and turns defined before prose loses its box:** a gutter mark, a name and a role
+   per speaker; grouping by phase or check round as well as by message, because one message can
+   start hundreds of items.
+9. **Simple mode stays simple:** plain words in the folded work line (no command counts, no
+   recovered failures shown as alarms); only folding and jump to latest. Outline, filters, search
+   and pinning are Advanced, or later.
+10. **Section D needs a spec before it is built:** token names, values per theme, target ratios
+    (surface steps at least 1.15:1; 3:1 for edges that carry meaning), shadow recipes, where each
+    level may be used, and the anatomy of the notice component.
+
+### Corrections to the findings
+
+- Not every feed item is the same card: step rows are unboxed, and approvals and answered cards
+  have coloured edges. The point about weak hierarchy stands.
+- Tool calls in Advanced mode are already inside a fold titled with a step count; the proposal
+  changes its default and its summary.
+- The title bar shows cost, not status. Status is in the side panel, the feed and the sidebar.
+- The side panel moves into the feed below 860 px of pane width, which is about 1108 px of window
+  only while the sidebar is open.
+
+### What has to exist first
+
+`FeedItem` has no id, no time, no builder and no file counts, and feed items are keyed by
+position. Folding, pinning, turns and counted summaries all need stable ids and times, which is a
+feed file version change (an older app refuses a newer file). The feed's height cache is keyed on
+kind, text length and width, so per-item folding and animated pane widths both invalidate it:
+panes should slide over content, not squeeze it frame by frame.
+
+### Revised order
+
+1. Stable ids and times on feed items.
+2. Tokens, with reduced motion (D1, D2, D7), to the spec in point 10.
+3. Feed: speaker marks, work folded with plain-word summary, long prose folded, jump to latest.
+4. The docked region: plan, "needs you", prompt.
+5. Title bar merge; Stop beside Send; rare actions behind "more".
+6. Right pane: resize, collapse, Overview and Checks.
+
+Deferred: outline rail, filters, pinning, pop-outs, focus mode, reading-width setting, Settings
+as a screen, key remapping, high-contrast theme. Section F (peasant) is not UI work.
+
+### Not yet examined
+
+The make flow (with a game chosen, Start falls below the fold at 900 px), the empty home page,
+first run, a build that is streaming or stalled, the error card, the Ask screen, game files, the
+Advanced project page, the light theme beyond one page, right-to-left, and anything at other
+window sizes or in other languages.
+
+### Features suggested by the review, by value for effort
+
+Small: Stop where Send is; a plain "what is happening now" line with a stall warning; estimated
+cost and time before Start; type-anywhere goes to the prompt; suggested next requests after a
+finish; an approval explained in one sentence with a risk level; "tell me when it needs me"
+notification settings; sample projects on an empty home page.
+Medium: original and rebuild side by side with a swipe divider; restore points per check round;
+"what changed this round" in plain words; queue a follow-up while a build runs; export a build
+report; links from prose to the workbench item it is about.
+Large: click a spot on the preview to say "change this".
