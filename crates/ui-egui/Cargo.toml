@@ -18,7 +18,9 @@ craft-anything-ai = { workspace = true }
 craft-anything-setup = { workspace = true }
 craft-anything-platform = { workspace = true }
 craft-ui = { workspace = true }
-egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
+# Reads the system's reduced-motion preference (Settings › Reduce motion follows it).
+craft-platform = { workspace = true, features = ["appearance"] }
+egui ={ workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
 # SVG icons (Lucide) rasterised at the exact on-screen size with resvg (pure Rust).
 egui_extras = { workspace = true, features = ["svg"] }
 # `links`: without it `ctx.open_url` is a silent no-op, and `clipboard`: without it copy and paste

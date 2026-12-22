@@ -3250,6 +3250,74 @@ fn the_system_theme_follows_the_systems_appearance_as_it_changes() {
     }
 }
 
+/// R2.14: Reduce motion's System follows what the system says (the app's seam for it, never the
+/// real OS), frame by frame; On and Off hold whatever it says. Reduced, egui's own animation time
+/// is zero, so nothing the app or egui animates moves.
+#[test]
+fn reduce_motion_follows_the_system_unless_chosen() {
+    use craft_anything_engine::settings::ReduceMotion;
+    let mut h = harness(|| demo::app(demo::engine(Mode::Beginner, true)));
+    h.run_steps(2);
+    assert_eq!(h.state().settings.reduce_motion, ReduceMotion::System, "System is the default");
+    let still = |h: &Harness<'static, CraftApp>| h.ctx.global_style().animation_time == 0.0;
+    assert!(!still(&h), "things move while the system doesn't say");
+    for system in [Some(true), Some(false), Some(true), None] {
+        h.state_mut().system_reduced_motion = system;
+        h.run_steps(1);
+        assert_eq!(still(&h), system == Some(true), "System with the system saying {system:?}");
+    }
+    for (chosen, reduced) in [(ReduceMotion::On, true), (ReduceMotion::Off, false)] {
+        h.state_mut().settings.reduce_motion = chosen;
+        for system in [Some(true), Some(false), None] {
+            h.state_mut().system_reduced_motion = system;
+            h.run_steps(1);
+            assert_eq!(still(&h), reduced, "{chosen:?} with the system saying {system:?}");
+        }
+    }
+}
+
+/// R2.14: Reduce motion is a row of Settings › General reached by Tab after UI scale, chosen with
+/// the keyboard, and each choice says whether it is chosen; choosing On stills the app at once.
+#[test]
+fn reduce_motion_is_chosen_by_keyboard_and_says_its_state() {
+    use craft_anything_engine::settings::ReduceMotion;
+    let mut h = harness(|| {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.state.settings_open = true;
+        a
+    });
+    h.run_steps(3);
+    use egui_kittest::kittest::NodeT;
+    let selected = |h: &Harness<'static, CraftApp>, label: &str| {
+        let node = h.get_by_label(label).accesskit_node();
+        assert_eq!(node.role(), egui::accesskit::Role::Button, "{label} is a button");
+        // egui says a chosen segment is pressed (toggled), as for a toggle button.
+        node.toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    assert!(selected(&h, "Auto") && !selected(&h, "On") && !selected(&h, "Off"));
+    h.get_by_label("Reset UI scale").scroll_to_me();
+    h.run_steps(2);
+    h.get_by_label("Reset UI scale").focus();
+    h.run_steps(2);
+    for next in ["Auto", "On"] {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        assert!(h.get_by_label(next).is_focused(), "Tab reaches {next}");
+    }
+    h.key_press(egui::Key::Space);
+    h.run_steps(2);
+    assert_eq!(h.state().settings.reduce_motion, ReduceMotion::On);
+    assert!(selected(&h, "On") && !selected(&h, "Auto"), "the tree says On is chosen");
+    assert!(h.get_by_label("On").is_focused(), "focus stays on the choice");
+    assert_eq!(h.ctx.global_style().animation_time, 0.0, "the app is still at once");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().settings.reduce_motion, ReduceMotion::Off);
+    assert!(h.ctx.global_style().animation_time > 0.0, "Off lets things move again");
+}
+
 #[test]
 fn settings_window_tabs_draw() {
     let mut h = harness(|| {

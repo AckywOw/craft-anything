@@ -717,7 +717,7 @@ fn highlight(line: &str, t: &Tokens) -> egui::text::LayoutJob {
         let col = if KEYWORDS.contains(&word.as_str()) {
             t.accent_ink
         } else if word.starts_with("0x") || word.chars().all(|c| c.is_ascii_digit()) {
-            theme::SEEN_IT
+            t.seen_it
         } else {
             t.text
         };
@@ -730,7 +730,7 @@ fn highlight(line: &str, t: &Tokens) -> egui::text::LayoutJob {
         if in_str {
             s.push(c);
             if c == '"' {
-                job.append(&s, 0.0, egui::TextFormat { font_id: font.clone(), color: theme::BEST_GUESS, ..Default::default() });
+                job.append(&s, 0.0, egui::TextFormat { font_id: font.clone(), color: t.best_guess, ..Default::default() });
                 s.clear();
                 in_str = false;
             }
@@ -749,7 +749,7 @@ fn highlight(line: &str, t: &Tokens) -> egui::text::LayoutJob {
     }
     flush(&mut job, &mut word);
     if !s.is_empty() {
-        job.append(&s, 0.0, egui::TextFormat { font_id: font.clone(), color: theme::BEST_GUESS, ..Default::default() });
+        job.append(&s, 0.0, egui::TextFormat { font_id: font.clone(), color: t.best_guess, ..Default::default() });
     }
     if !rest.is_empty() {
         job.append(rest, 0.0, egui::TextFormat { font_id: font.clone(), color: t.text_faint, italics: true, ..Default::default() });

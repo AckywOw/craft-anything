@@ -124,6 +124,7 @@ const ACTIONS: &[Action] = &[
     a("Settings › Show the limits before a new project's first build", "a card naming a new project's limits before its first build, or a feed line", Tool(&["settings_set"])),
     a("Settings › Draw the window with", "the renderer the window starts with (Windows)", Tool(&["settings_set"])),
     a("Settings (all)",      "see every setting",                              Tool(&["settings_show"])),
+    a("Settings › Reduce motion", "keep the app still, or follow the system's setting", Tool(&["settings_set"])),
     a("Theme",               "light or dark",                                  UiOnly("a look, not a product action (it is stored in settings, so settings_set theme also works)")),
     a("set_ui_scale",        "magnify the app window or reset to 100%",       UiOnly("window presentation only; does not change documents or the system display scale")),
     a("Title bar › Request rate", "see the live request figures of this window", UiOnly("they belong to this window's process; project_ai_requests_show reads a project's saved records")),

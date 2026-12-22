@@ -287,7 +287,7 @@ fn download_pill(ui: &mut Ui, title: &str, fraction: Option<f32>) -> egui::Respo
     ui.painter().galley_with_override_text_color(egui::pos2(rect.left() + 26.0 * s, rect.center().y - g.size().y / 2.0), g, t.text);
     let track = egui::Rect::from_min_size(egui::pos2(rect.right() - 48.0 * s, rect.center().y - 1.5 * s), Vec2::new(38.0, 3.0) * s);
     ui.painter().rect_filled(track, 1.5 * s, t.separator);
-    let f = fraction.unwrap_or_else(|| (ui.input(|i| i.time) * 0.6).fract() as f32).clamp(0.0, 1.0);
+    let f = fraction.unwrap_or_else(|| (crate::motion::clock(ui.ctx()) * 0.6).fract() as f32).clamp(0.0, 1.0);
     ui.painter().rect_filled(egui::Rect::from_min_size(track.min, Vec2::new(track.width() * f, track.height())), 1.5 * s, t.accent);
     widgets::focus_ring(ui, &resp, rect);
     widgets::animate(ui, std::time::Duration::from_millis(250));

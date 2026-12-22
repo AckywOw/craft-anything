@@ -85,6 +85,34 @@ impl RendererChoice {
     }
 }
 
+/// Whether the desktop app keeps still, as the person chose in Settings › General › Reduce motion.
+/// `System` follows the operating system's reduced-motion preference where the app can read it, and
+/// lets things move where it can't. The words in config.toml are `system`, `on` and `off`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ReduceMotion {
+    #[default]
+    System,
+    /// Nothing moves: every fade, slide and spinner is still.
+    On,
+    /// Things move, whatever the system says.
+    Off,
+}
+
+impl ReduceMotion {
+    /// Every choice, in the order Settings lists them.
+    pub const ALL: [ReduceMotion; 3] = [ReduceMotion::System, ReduceMotion::On, ReduceMotion::Off];
+
+    /// Its word in config.toml and `settings_set`.
+    pub fn name(self) -> &'static str {
+        match self {
+            ReduceMotion::System => "system",
+            ReduceMotion::On => "on",
+            ReduceMotion::Off => "off",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GhidraSettings {
@@ -173,6 +201,8 @@ pub struct Settings {
     pub ui_scale: Option<f32>,
     /// How the desktop app draws its window on Windows; read when it starts.
     pub renderer: RendererChoice,
+    /// Whether the desktop app keeps still; an older config.toml without it follows the system.
+    pub reduce_motion: ReduceMotion,
     /// UI language (BCP 47), empty = system.
     pub language: String,
     pub first_run_done: bool,
@@ -483,6 +513,7 @@ impl Default for Settings {
             theme: "system".into(),
             ui_scale: None,
             renderer: RendererChoice::Automatic,
+            reduce_motion: ReduceMotion::System,
             language: String::new(),
             first_run_done: false,
             engines: EngineSettings::default(),

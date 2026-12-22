@@ -685,6 +685,26 @@ mod tests {
         assert!(with_setting(&old, "renderer", json!("metal")).is_err());
     }
 
+    /// R2.14: Reduce motion is read and set without the app, by its word, and survives a save and
+    /// a reload of config.toml; a config from before the setting follows the system.
+    #[test]
+    fn reduce_motion_is_set_by_its_word_saved_and_older_configs_follow_the_system() {
+        use crate::settings::ReduceMotion;
+        let old = crate::settings::read_settings("version = 3\ntheme = \"studio\"\n").unwrap();
+        assert_eq!(old.reduce_motion, ReduceMotion::System);
+        let s = crate::testing::session();
+        let config = s.config_dir().join("config.toml");
+        let e = Engine::new(s);
+        let call = |id: &str, p: Value| e.call(id, p, CallOptions::new(Caller::Cli)).map(|o| o.to_json()["result"].clone());
+        for choice in [ReduceMotion::On, ReduceMotion::Off, ReduceMotion::System] {
+            call("settings_set", json!({"key": "reduce_motion", "value": choice.name()})).unwrap();
+            assert_eq!(Settings::load_from(&config).reduce_motion, choice, "config.toml keeps {choice:?}");
+            assert_eq!(call("settings_show", json!({})).unwrap()["settings"]["reduce_motion"], json!(choice.name()), "settings_show reads {choice:?}");
+        }
+        assert!(call("settings_set", json!({"key": "reduce_motion", "value": "sometimes"})).is_err(), "a word the app doesn't know is refused");
+        assert_eq!(e.session().settings.reduce_motion, ReduceMotion::System, "a refused value changes nothing");
+    }
+
     /// Changing a setting rebuilds the settings from their saved form, which has no room for why
     /// config.toml wasn't loaded; dropping that would let defaults be saved over the unread file.
     #[test]

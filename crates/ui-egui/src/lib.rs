@@ -30,6 +30,7 @@ pub mod manage;
 #[cfg(target_os = "macos")]
 pub mod menu;
 pub mod model_pick;
+pub mod motion;
 pub mod palette;
 pub mod paste;
 pub mod pins;
@@ -772,6 +773,11 @@ pub struct CraftApp {
     applied_theme: Option<ThemeKind>,
     /// The system's light or dark appearance, read each frame: the System theme follows it.
     system_theme: Option<egui::Theme>,
+    /// Whether the system asks for reduced motion (`None`: it doesn't say), read each frame from
+    /// `motion_reader`: Reduce motion's System follows it. Tests set it, and start no reader.
+    pub system_reduced_motion: Option<bool>,
+    /// Reads the system's reduced-motion preference; started with the window, never headless.
+    motion_reader: Option<craft_platform::appearance::SystemReader>,
     started: bool,
 }
 
@@ -918,6 +924,8 @@ impl CraftApp {
             last_view: None,
             applied_theme: None,
             system_theme: None,
+            system_reduced_motion: None,
+            motion_reader: None,
             started: false,
         };
         // A config.toml that couldn't be read or set aside is said here, where the person is
@@ -2614,6 +2622,9 @@ impl CraftApp {
             }
             self.jobs.set_repaint(ctx);
             if !self.headless {
+                // Reduce motion's System follows it: a change the system reports redraws the window.
+                let wake = ctx.clone();
+                self.motion_reader = Some(craft_platform::appearance::SystemReader::start(move || wake.request_repaint()));
                 self.refresh_backends();
                 self.refresh_projects();
                 self.refresh_game_engines();
@@ -2630,6 +2641,10 @@ impl CraftApp {
             theme::apply(ctx, want);
             self.applied_theme = Some(want);
         }
+        if let Some(reader) = &self.motion_reader {
+            self.system_reduced_motion = reader.read().reduced_motion;
+        }
+        motion::apply(ctx, motion::resolve(self.settings.reduce_motion, self.system_reduced_motion));
         self.take_finished_jobs();
         if let Some(url) = self.open_url.take() {
             ctx.open_url(egui::OpenUrl::new_tab(url));
@@ -2820,7 +2835,7 @@ impl CraftApp {
                         .fill(t.field)
                         .stroke(egui::Stroke::new(1.0, t.card_border))
                         .corner_radius(t.r_lg())
-                        .shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: t.shadow })
+                        .shadow(t.shadow_md)
                         .inner_margin(theme::pad::PANEL)
                         .show(ui, |ui| {
                             ui.set_width(inner);

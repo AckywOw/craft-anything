@@ -149,7 +149,11 @@ fn toolbar(ui: &mut Ui, rect: egui::Rect, id: Id, look: &mut Look, run: &Rebuild
     let t = Tokens::get(ui.ctx());
     let focus_id = id.with("toolbar-focus");
     let had_focus = ui.data(|d| d.get_temp::<bool>(focus_id)).unwrap_or(false);
-    let shown = ui.ctx().animate_bool_with_time(id.with("toolbar"), !pop_out || had_focus || ui.rect_contains_pointer(rect), 0.12);
+    let shown = ui.ctx().animate_bool_with_time(
+        id.with("toolbar"),
+        !pop_out || had_focus || ui.rect_contains_pointer(rect),
+        crate::motion::duration(ui.ctx(), crate::motion::Motion::Hover),
+    );
     let n = if pop_out { 3.0 } else { 2.0 };
     let (gap, edge) = (theme::space::XXS, theme::space::XXS);
     let size = Vec2::new(BUTTON.height() * n + gap * (n - 1.0) + 2.0 * edge, BUTTON.height() + 2.0 * edge);
@@ -211,7 +215,11 @@ fn grip(ui: &mut Ui, id: Id, look: &mut Look, shown: f32, most: f32) {
     if resp.double_clicked() {
         look.height = Look::default().height;
     }
-    let lit = ui.ctx().animate_bool_with_time(id.with("grip"), resp.hovered() || resp.dragged() || resp.has_focus(), 0.12);
+    let lit = ui.ctx().animate_bool_with_time(
+        id.with("grip"),
+        resp.hovered() || resp.dragged() || resp.has_focus(),
+        crate::motion::duration(ui.ctx(), crate::motion::Motion::Hover),
+    );
     let colour = theme::mix(t.text_faint.gamma_multiply(0.5), t.text_dim, lit);
     for dy in [-1.5, 1.5] {
         let y = rect.center().y + dy;

@@ -1903,7 +1903,7 @@ fn steps(app: &CraftApp, ui: &mut Ui, ws: &Workspace) -> bool {
                 ui.painter().rect_filled(marker, round, t.accent);
                 let g = widgets::label_galley(ui, &number, theme::CAPTION, t.on_accent);
                 ui.painter().galley_with_override_text_color(marker.center() - g.size() / 2.0, g, t.on_accent);
-                let pulse = (ui.input(|i| i.time) as f32 * 2.5).sin().abs();
+                let pulse = (crate::motion::clock(ui.ctx()) as f32 * 2.5).sin().abs();
                 ui.painter().rect_stroke(
                     marker.expand(2.0 + pulse * 3.0),
                     round + 2.0 + pulse * 3.0,
