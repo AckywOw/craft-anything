@@ -177,6 +177,9 @@ const ACTIONS: &[Action] = &[
     a("Palette",             "find a command or tool",                         UiOnly("a view; `commands` and `tool <id> --help` list the same tools")),
     a("Panels and screens",  "Home, Ask, Workbench, Settings, panels",         UiOnly("navigation")),
     a("Project feed › a run of work's line", "open or fold the work between two messages", UiOnly("view state kept in memory; project_show gives every item, folded or not")),
+    a("Needs you › Go to what needs you", "move the keyboard to the oldest waiting approval", UiOnly("keyboard focus in this window; project_show lists what waits")),
+    a("Needs you › an approval's line", "open or fold an approval above the prompt box", UiOnly("view state kept in memory; project_show gives every request whole")),
+    a("Needs you › Plan line", "open or fold the plan while something waits", UiOnly("view state kept in memory; project_show gives the whole plan")),
     a("Project feed › Show more", "show a long message whole, or cut again",   UiOnly("view state kept in memory; project_show gives each message's whole text")),
     a("Project feed › Jump to latest", "scroll the feed back to its newest item", UiOnly("scrolling; project_show gives every item")),
 ];

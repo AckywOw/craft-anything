@@ -1688,3 +1688,15 @@ compile, because indexing stops at the first type with an `Index` impl instead o
 slice. A wrapper that keeps a slice's reads through `Deref` adds no `Index` of its own, and
 offers changes through named methods (`get_mut`, `iter_mut`) so it can keep its own bookkeeping
 (here, each item's id) in step.
+
+**A group drawn with `new_child` had no bounds in the accessibility tree.** The "Needs you"
+region is a `UiBuilder` child with a role and a name, and kittest stopped with "Every egui node
+should have a rect" the moment a test asked for it, because nothing gave the group's node a size.
+Set its bounds with `ctx.accesskit_node_builder(ui.unique_id(), |n| n.set_bounds(..))` from the
+rect it takes once drawn, and query a group by role and name in a test so a missing rect shows.
+
+**A test read an answer job's bookkeeping after the job had already finished.** An answer sent by
+a button is a job, and `conversation_jobs.answers` holds it only until the job reports back; a
+quick job can report back before the test looks, even one `h.step()` later. Count the jobs started
+under that title (`jobs.started`) instead of looking for the pending entry. A live region's text,
+like a label's, is the node's value, not its name: read `label().or_else(|| value())`.

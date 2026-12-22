@@ -32,6 +32,7 @@ pub mod manage;
 pub mod menu;
 pub mod model_pick;
 pub mod motion;
+pub mod needs_you;
 pub mod palette;
 pub mod paste;
 pub mod pins;

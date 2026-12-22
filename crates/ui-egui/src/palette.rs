@@ -18,6 +18,7 @@ pub(crate) enum AppCommand {
     Settings,
     ExportReport,
     Home,
+    NeedsYou,
 }
 
 const APP_COMMANDS: &[(AppCommand, &str, &str)] = &[
@@ -29,6 +30,7 @@ const APP_COMMANDS: &[(AppCommand, &str, &str)] = &[
     (AppCommand::Settings, "Settings", "settings"),
     (AppCommand::ExportReport, "Export a report (Markdown)", "download"),
     (AppCommand::Home, "Go home", "house"),
+    (AppCommand::NeedsYou, "Go to what needs you", "shield"),
 ];
 
 enum Entry {
@@ -242,6 +244,10 @@ pub(crate) fn run_app_command(app: &mut CraftApp, c: AppCommand) {
             app.set_mode(Mode::Beginner);
             app.state.screen = Screen::Home;
         }
+        // The project screen puts the keyboard on the first thing that needs the person, or says
+        // there's nothing (see `needs_you::ask_focus`).
+        AppCommand::NeedsYou if app.state.screen == Screen::Project && app.workspace.is_some() => app.state.focus_needs_you = true,
+        AppCommand::NeedsYou => app.toast(tr("Nothing needs you right now."), false),
     }
 }
 
