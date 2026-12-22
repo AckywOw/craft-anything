@@ -5790,7 +5790,9 @@ fn the_project_bar_has_the_status_and_result_and_the_side_panel_lost_them() {
         h.query_all_by_label("Open the website").filter(|n| n.rect().top() > more.bottom()).all(|n| n.rect().right() < side.left()),
         "no result button in the side panel"
     );
-    for gone in ["Rename", "Rename…", "Duplicate", "Delete the project", "Delete…", "Build limits…", "Spending limit", "Command time limit"] {
+    for gone in
+        ["Rename", "Rename…", "Duplicate", "Delete the project", "Delete…", "Build limits…", "Export a build report", "Spending limit", "Command time limit"]
+    {
         assert!(h.query_by_label(gone).is_none(), "{gone} is not on the page until More is opened");
     }
 }
@@ -5807,9 +5809,9 @@ fn the_more_menu_holds_the_rare_actions_with_delete_last() {
     assert_eq!(h.get_by_role_and_label(Role::Button, "More").accesskit_node().data().is_expanded(), Some(true), "it says it is open");
     let entries = more_entries(&h);
     let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, ["Rename…", "Duplicate", "Build limits…", "Delete…"], "the rare actions, delete last");
+    assert_eq!(names, ["Rename…", "Duplicate", "Build limits…", "Export a build report", "Delete…"], "the rare actions, delete last");
     let gap = |a: usize, b: usize| entries[b].1.top() - entries[a].1.bottom();
-    assert!(gap(2, 3) > gap(0, 1), "delete is set apart from the rest: {entries:?}");
+    assert!(gap(3, 4) > gap(0, 1), "delete is set apart from the rest: {entries:?}");
 }
 
 /// The More button is reached by Tab after the result button, opens with Enter or Space onto its
@@ -5933,6 +5935,16 @@ fn the_more_menu_and_the_palette_run_the_same_project_commands() {
     settle(&mut h);
     palette(&mut h, "Duplicate this project");
     assert!(wait(&mut h, |a| a.projects.iter().filter(|w| w.manifest.name.starts_with("Snake copy")).count() == 2), "the palette's copy too");
+    // The build report goes through project_report_export from either, into the project's folder.
+    let report = root.join(craft_anything_engine::workspace::rounds::REPORT_FILE);
+    settle(&mut h);
+    open_more(&mut h);
+    h.get_by_label("Export a build report").click();
+    assert!(wait(&mut h, |_| report.is_file()), "the menu writes the report");
+    std::fs::remove_file(&report).unwrap();
+    settle(&mut h);
+    palette(&mut h, "Export this project's build report");
+    assert!(wait(&mut h, |_| report.is_file()), "the palette writes it too");
     // Home: no project's page is open, so nothing is renamed or asked.
     h.state_mut().state.screen = Screen::Home;
     h.run_steps(2);

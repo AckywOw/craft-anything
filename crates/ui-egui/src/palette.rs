@@ -24,6 +24,7 @@ pub(crate) enum AppCommand {
     RenameProject,
     DuplicateProject,
     ProjectLimits,
+    ExportBuildReport,
     DeleteProject,
     /// The panes, as their tabs fold and show them (`crate::panes`).
     FoldSidebar,
@@ -45,6 +46,7 @@ const APP_COMMANDS: &[(AppCommand, &str, &str)] = &[
     (AppCommand::RenameProject, "Rename this project…", "pencil"),
     (AppCommand::DuplicateProject, "Duplicate this project", "copy"),
     (AppCommand::ProjectLimits, "This project's build limits…", "gauge"),
+    (AppCommand::ExportBuildReport, "Export this project's build report", "download"),
     (AppCommand::DeleteProject, "Delete this project…", "trash-2"),
     (AppCommand::FoldSidebar, "Fold the sidebar", "chevron-left"),
     (AppCommand::ShowSidebar, "Show the sidebar", "chevron-right"),
@@ -266,7 +268,9 @@ pub(crate) fn run_app_command(app: &mut CraftApp, c: AppCommand) {
         // there's nothing (see `needs_you::ask_focus`).
         AppCommand::NeedsYou if app.state.screen == Screen::Project && app.workspace.is_some() => app.state.focus_needs_you = true,
         AppCommand::NeedsYou => app.toast(tr("Nothing needs you right now."), false),
-        AppCommand::RenameProject | AppCommand::DuplicateProject | AppCommand::ProjectLimits | AppCommand::DeleteProject => project_command(app, c),
+        AppCommand::RenameProject | AppCommand::DuplicateProject | AppCommand::ProjectLimits | AppCommand::ExportBuildReport | AppCommand::DeleteProject => {
+            project_command(app, c)
+        }
         AppCommand::FoldSidebar | AppCommand::ShowSidebar => panes::set_open(app, Pane::Sidebar, c == AppCommand::ShowSidebar),
         // The side panel is a project's: away from one there is nothing to show.
         AppCommand::FoldSidePanel | AppCommand::ShowSidePanel if app.state.screen != Screen::Project => app.toast(tr("Open a project first."), true),
@@ -276,7 +280,8 @@ pub(crate) fn run_app_command(app: &mut CraftApp, c: AppCommand) {
 
 /// One of the open project's rare actions. Each goes through its tool, as the CLI and MCP do:
 /// rename (project_rename) and delete (project_delete) ask first, the limits open their dialog
-/// (project_build_budget, project_command_limit), duplicate (project_duplicate) runs at once.
+/// (project_build_budget, project_command_limit), duplicate (project_duplicate) and the build
+/// report (project_report_export) run at once.
 fn project_command(app: &mut CraftApp, c: AppCommand) {
     let Some(root) = app.workspace.as_ref().filter(|_| app.state.screen == Screen::Project).map(|w| w.root.clone()) else {
         return app.toast(tr("Open a project first."), true);
@@ -285,6 +290,7 @@ fn project_command(app: &mut CraftApp, c: AppCommand) {
         AppCommand::RenameProject => crate::manage::ask_rename(app, &root),
         AppCommand::DuplicateProject => app.duplicate_project(&root),
         AppCommand::ProjectLimits => app.state.modal = Some(crate::state::Modal::Limits(root)),
+        AppCommand::ExportBuildReport => app.export_build_report(&root),
         // Never one that's building: `delete_project` refuses it too, so the dialog isn't opened
         // to fail.
         AppCommand::DeleteProject if app.runs.is_busy(&root) => app.toast(tr("Pause the build first, then delete the project."), true),

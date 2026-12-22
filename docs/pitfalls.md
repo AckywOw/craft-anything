@@ -1246,6 +1246,11 @@ for it locally, and CI's `cargo xtask i18n-coverage` failed: the app shows tool 
 needs a translation in every catalog. Run `cargo xtask i18n-coverage` for any PR that adds a tool
 or changes a title, not only for UI changes.
 
+**A `tr` inside `format!` is invisible to the string check.** `cargo xtask i18n-coverage` reads
+`tr("…")` calls from the syntax tree and doesn't look inside macros, so a toast written as
+`format!("{} {}", tr("Couldn't save…"), why)` was reported as a string "not shown anywhere". Bind
+the translated words first (`let lead = tr("…");`), or use `trf` with a placeholder, then format.
+
 **An inserted name became another placeholder.** Filling `{saved}` and then `{used}` with repeated
 replacements rewrites a saved builder named `{used}`. Fill every placeholder in one pass over the
 template (`platform::text::fill`, which `i18n::trf` uses), never by chained `replace` calls, so

@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
 
 pub mod progress;
+pub mod rounds;
 
 pub const MANIFEST: &str = "craft.json";
 
@@ -1275,39 +1276,34 @@ pub struct Workspace {
 /// Take [`MANIFEST_LOCK`], waiting a moment for another save. The returned file holds the lock;
 /// dropping it releases it. Every caller keeps it from reading the manifest to writing it.
 fn lock_manifest(root: &Path) -> Result<std::fs::File, ToolError> {
-    crate::inbox::ensure_dir(root)?;
-    let path = root.join(MANIFEST_LOCK);
-    let file = craft_anything_platform::fs::open_lock_file(&path, true)?;
-    let started = std::time::Instant::now();
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < MANIFEST_LOCK_WAIT => std::thread::sleep(MANIFEST_LOCK_POLL),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(ToolError::new(ErrorCode::TimedOut, "Another writer is saving this project.")
-                    .with_remediation("Try again in a moment. Your change wasn't saved."));
-            }
-            Err(std::fs::TryLockError::Error(error)) => return Err(ToolError::io(path.display(), error)),
-        }
-    }
+    hold_lock(root, MANIFEST_LOCK, || {
+        ToolError::new(ErrorCode::TimedOut, "Another writer is saving this project.").with_remediation("Try again in a moment. Your change wasn't saved.")
+    })
 }
 
 /// Take [`USAGE_LOCK`], waiting a moment for another writer. The returned file holds the lock;
 /// dropping it releases it. Every caller keeps it across reading, changing and replacing
 /// [`USAGE_FILE`], so a writer in another process can't lose the change.
 fn lock_usage(root: &Path) -> Result<std::fs::File, ToolError> {
+    hold_lock(root, USAGE_LOCK, || {
+        ToolError::new(ErrorCode::TimedOut, "Another writer is saving this project's usage.")
+            .with_remediation("Try again in a moment. The run keeps those figures for its next save.")
+    })
+}
+
+/// Take the OS lock at `lock` (a path in the project's inbox), waiting a moment for another
+/// writer; `busy` is the error when it stays taken. The returned file holds the lock; dropping it
+/// releases it.
+pub(crate) fn hold_lock(root: &Path, lock: &str, busy: fn() -> ToolError) -> Result<std::fs::File, ToolError> {
     crate::inbox::ensure_dir(root)?;
-    let path = root.join(USAGE_LOCK);
+    let path = root.join(lock);
     let file = craft_anything_platform::fs::open_lock_file(&path, true)?;
     let started = std::time::Instant::now();
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
             Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < MANIFEST_LOCK_WAIT => std::thread::sleep(MANIFEST_LOCK_POLL),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(ToolError::new(ErrorCode::TimedOut, "Another writer is saving this project's usage.")
-                    .with_remediation("Try again in a moment. The run keeps those figures for its next save."));
-            }
+            Err(std::fs::TryLockError::WouldBlock) => return Err(busy()),
             Err(std::fs::TryLockError::Error(error)) => return Err(ToolError::io(path.display(), error)),
         }
     }
@@ -1852,6 +1848,8 @@ pub const OWN_NAMES: &[&str] = &[
     crate::questions::QUESTIONS_FILE,
     USAGE_FILE,
     USAGE_SET_ASIDE,
+    rounds::ROUNDS_FILE,
+    rounds::REPORT_FILE,
     ACTIVITY_LOG,
     ACTIVITY_LOG_OLD,
     ASSETS,
