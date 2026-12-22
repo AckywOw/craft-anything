@@ -325,12 +325,12 @@ pub enum Done {
         /// The folder already held a project: the request is its follow-up, not a new project's.
         attached: bool,
         /// Existing conversation and delivery receipts, read on the creation worker.
-        feed: Vec<state::FeedItem>,
+        feed: state::Feed,
     },
     /// A conversation's display copy was read or projected on a worker.
     ProjectFeed {
         root: PathBuf,
-        items: Vec<state::FeedItem>,
+        items: state::Feed,
     },
     /// A question's answer was saved and published on a worker.
     ProjectAnswer {

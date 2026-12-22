@@ -9,7 +9,7 @@ fn a_formatted_glossary_word_after_unicode_still_has_its_hover_hint() {
         CraftApp::setup_context(&cc.egui_ctx);
         let mut app = demo::app(demo::engine(Mode::Beginner, true));
         demo::fill_project(&mut app);
-        app.state.feed = vec![FeedItem::Agent { text: "ação **IPC** e `source.rs`".into(), streaming: false }];
+        app.state.feed = vec![FeedItem::Agent { text: "ação **IPC** e `source.rs`".into(), streaming: false }].into();
         app
     });
     h.run_steps(3);

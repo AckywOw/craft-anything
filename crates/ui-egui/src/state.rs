@@ -104,7 +104,7 @@ impl Default for MakeDraft {
     }
 }
 
-pub use craft_anything_ai::rebuild::feed::{FeedItem, PlanStatus, PlanStep, UserItem};
+pub use craft_anything_ai::rebuild::feed::{Feed, FeedItem, PlanStatus, PlanStep, UserItem};
 
 /// The first-run steps. Never more than five.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -484,8 +484,9 @@ pub struct UiState {
     /// dismissed, so a later message never hides one.
     pub toasts: Vec<(String, bool)>,
     pub make: MakeDraft,
-    /// The open project's activity.
-    pub feed: Vec<FeedItem>,
+    /// The open project's activity (read from the project each time it opens, so never kept here).
+    #[serde(skip)]
+    pub feed: Feed,
     /// The follow-up box on the project screen.
     pub project_input: String,
     /// Pictures attached to the next follow-up message.
@@ -724,7 +725,7 @@ impl Default for UiState {
             url_input: String::new(),
             toasts: Vec::new(),
             make: MakeDraft::default(),
-            feed: Vec::new(),
+            feed: Feed::new(),
             project_input: String::new(),
             project_attachments: Vec::new(),
             unsent: BTreeMap::new(),

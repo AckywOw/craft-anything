@@ -1654,3 +1654,10 @@ with the original capture before changing the content check; do not use the rebu
 declaration to decide that translation was requested. Missing original-language evidence stays
 unknown and keeps content comparison. Saved language choices, check-cache keys and the check
 itself must use the same workspace snapshot.
+
+**An `Index` impl on a type that derefs to a slice hid slice ranges.** The project feed's `Feed`
+reads as `[FeedItem]` through `Deref`; giving it `Index<usize>` as well made `feed[a..]` fail to
+compile, because indexing stops at the first type with an `Index` impl instead of reaching the
+slice. A wrapper that keeps a slice's reads through `Deref` adds no `Index` of its own, and
+offers changes through named methods (`get_mut`, `iter_mut`) so it can keep its own bookkeeping
+(here, each item's id) in step.
