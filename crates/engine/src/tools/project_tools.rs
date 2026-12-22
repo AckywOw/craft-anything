@@ -51,7 +51,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             id: "project_show",
             title: "Show a project",
-            summary: "One project: its request, target, stack, status, checks, questions still waiting for an answer, and its conversation (paged with offset/limit, newest last): each item as `{id, at_ms, item}`, where `id` stays the item's for its whole life and `at_ms` is when it was made (milliseconds since 1970, UTC; null when it isn't known, as for items saved before Craft Anything recorded it).",
+            summary: "One project: its request, target, stack, status, checks, questions still waiting for an answer, and its conversation (paged with offset/limit, newest last): each item as `{id, at_ms, item}`, where `id` stays the item's for its whole life (a number for a saved item; a text such as `question:<request id>` for a row that is only shown and not saved yet) and `at_ms` is when it was made (milliseconds since 1970, UTC; null when it isn't known, as for items saved before Craft Anything recorded it and rows only shown).",
             beginner: "Shows one project and what happened in it.",
             toolset: Toolset::Projects,
             effects: Effects::READ_ONLY,
@@ -1007,7 +1007,7 @@ mod tests {
         // manifest has no known time, the step just added has one.
         let show = e.call("project_show", json!({"project": ws.root}), CallOptions::new(Caller::Cli)).unwrap().to_json();
         let shown = show["result"]["conversation"]["items"].as_array().unwrap();
-        assert_eq!(shown.iter().map(|i| i["id"].as_u64()).collect::<Vec<_>>(), items.entries().map(|e| Some(e.id.get())).collect::<Vec<_>>(), "{show}");
+        assert_eq!(shown.iter().map(|i| i["id"].as_u64()).collect::<Vec<_>>(), items.entries().map(|e| e.id.number()).collect::<Vec<_>>(), "{show}");
         assert!(shown[0]["at_ms"].is_null() && shown[0]["item"]["User"] == "A website", "{show}");
         assert!(shown[1]["at_ms"].is_u64(), "{show}");
         let err = e.call("project_build_finish", json!({"project": d.path().join("nope")}), CallOptions::new(Caller::Cli)).unwrap_err();

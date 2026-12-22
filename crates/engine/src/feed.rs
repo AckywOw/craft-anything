@@ -129,13 +129,46 @@ pub enum FeedItem {
 /// A feed item's id: unique within its project's conversation, never given to another item, and
 /// kept for the item's whole life (saves, restarts, in-place updates, earlier items removed).
 /// Only a [`Feed`] makes one, so no item can join a conversation without its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
-#[serde(transparent)]
-pub struct FeedId(u64);
+///
+/// A saved item's id is a whole number. A row that is only shown, never saved (a waiting question
+/// not yet in the file, a reply's delivery notice, the history rebuilt from the project, a notice
+/// about the file itself), has a text id named after what it shows (`question:<request id>`), so
+/// it is the same on every read and never equals a saved id. Such a row that is later saved takes
+/// the next number from then on.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FeedId(Id);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Id {
+    Saved(u64),
+    Shown(Box<str>),
+}
 
 impl FeedId {
-    pub fn get(self) -> u64 {
-        self.0
+    fn saved(n: u64) -> FeedId {
+        FeedId(Id::Saved(n))
+    }
+
+    /// The saved item's number; `None` for a row that is only shown.
+    pub fn number(&self) -> Option<u64> {
+        match &self.0 {
+            Id::Saved(n) => Some(*n),
+            Id::Shown(_) => None,
+        }
+    }
+
+    /// A row that is only shown and isn't in the saved file.
+    pub fn is_shown(&self) -> bool {
+        matches!(self.0, Id::Shown(_))
+    }
+}
+
+impl Serialize for FeedId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match &self.0 {
+            Id::Saved(n) => serializer.serialize_u64(*n),
+            Id::Shown(key) => serializer.serialize_str(key),
+        }
     }
 }
 
@@ -143,16 +176,17 @@ impl FeedId {
 /// client reading `feed.json` or a tool's output never sees two ids merge.
 const MAX_NUMBER: u64 = (1 << 53) - 1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Meta {
     id: FeedId,
     /// When the item was first made (milliseconds since 1970, UTC); `None` when it isn't known,
-    /// as for every item saved before feeds recorded it (version 6 and earlier).
+    /// as for every item saved before feeds recorded it (version 6 and earlier) and every row
+    /// that is only shown.
     at_ms: Option<u64>,
 }
 
 /// One item with its id and time, as `feed.json` and the project tools give it.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FeedEntry<'a> {
     pub id: FeedId,
     /// `null` when unknown; never guessed.
@@ -164,13 +198,14 @@ pub struct FeedEntry<'a> {
 ///
 /// It reads as a slice of items. Items change in place (`iter_mut`, `last_mut`, `get_mut`) and keep
 /// their id; an item joins only through [`Feed::push`] or [`Feed::insert`] (a new id and the time
-/// now) or [`Feed::adopt`] (an item that already has one, from the same project). There is
-/// deliberately no way to reorder items in place, which would separate them from their ids.
+/// now), [`Feed::show`] (a row that is only shown) or [`Feed::adopt`] (an item that already has an
+/// id, from the same project). There is deliberately no way to reorder items in place, which
+/// would separate them from their ids.
 #[derive(Clone)]
 pub struct Feed {
     items: Vec<FeedItem>,
     meta: Vec<Meta>,
-    /// The id the next new item gets; never lowered, so removing items frees no id.
+    /// The number the next new item gets; never lowered, so removing items frees no id.
     next: u64,
     /// The latest time this feed gave a new item, so a clock that steps back can't put a new item
     /// before the one made just before it.
@@ -204,11 +239,11 @@ impl Deref for Feed {
     }
 }
 
-/// Items with no record of their ids or times (a file from before version 7, a rebuilt history):
-/// numbered from 1 in order, with no time.
+/// Items saved with no record of their ids or times (a file from before version 7): numbered
+/// from 1 in order, with no time. These numbers are what the next save keeps.
 impl From<Vec<FeedItem>> for Feed {
     fn from(items: Vec<FeedItem>) -> Self {
-        let meta = (1..=items.len() as u64).map(|id| Meta { id: FeedId(id), at_ms: None }).collect();
+        let meta = (1..=items.len() as u64).map(|id| Meta { id: FeedId::saved(id), at_ms: None }).collect();
         Feed { next: items.len() as u64 + 1, items, meta, latest_ms: None, clock: crate::inbox::now_ms }
     }
 }
@@ -228,9 +263,20 @@ impl FromIterator<FeedItem> for Feed {
     }
 }
 
+/// The shown-only id of the person's first request, as the history rebuilt from a project has it.
+const REQUEST_ROW: &str = "request";
+
 impl Feed {
     pub fn new() -> Self {
         Feed::from(Vec::new())
+    }
+
+    /// The conversation a new project starts with before anything is saved: its request, as the
+    /// history rebuilt from the project shows it (the same shown-only id).
+    pub fn with_request(text: String) -> Self {
+        let mut feed = Feed::new();
+        feed.show(0, REQUEST_ROW, FeedItem::User(UserItem::new(text, Vec::new())));
+        feed
     }
 
     /// Take new items' times from `clock` (milliseconds since 1970) instead of the system clock.
@@ -245,12 +291,12 @@ impl Feed {
 
     /// Each item with its id and time, in order.
     pub fn entries(&self) -> impl DoubleEndedIterator<Item = FeedEntry<'_>> + ExactSizeIterator {
-        self.items.iter().zip(&self.meta).map(|(item, meta)| FeedEntry { id: meta.id, at_ms: meta.at_ms, item })
+        self.items.iter().zip(&self.meta).map(|(item, meta)| FeedEntry { id: meta.id.clone(), at_ms: meta.at_ms, item })
     }
 
     /// The item's id at `index`.
     pub fn id(&self, index: usize) -> Option<FeedId> {
-        self.meta.get(index).map(|m| m.id)
+        self.meta.get(index).map(|m| m.id.clone())
     }
 
     /// When the item at `index` was made, if that's known.
@@ -259,8 +305,8 @@ impl Feed {
     }
 
     /// Where the item with this id is now.
-    pub fn position(&self, id: FeedId) -> Option<usize> {
-        self.meta.iter().position(|m| m.id == id)
+    pub fn position(&self, id: &FeedId) -> Option<usize> {
+        self.meta.iter().position(|m| &m.id == id)
     }
 
     pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, FeedItem> {
@@ -295,14 +341,31 @@ impl Feed {
         }
     }
 
+    /// Add a row that is only shown at `index`, with an id named by `key` after what it shows, so
+    /// every read gives it the same id, and no time. It takes no number: saved ids are unchanged.
+    /// If the row is saved later, it takes the next number then.
+    pub fn show(&mut self, index: usize, key: &str, item: FeedItem) {
+        let id = self.unused_shown(key);
+        self.items.insert(index, item);
+        self.meta.insert(index, Meta { id, at_ms: None });
+    }
+
     /// Put an item that already has an id in this project (one read back from its saved file, or
     /// moved from another copy of this conversation) at `index`, keeping its id and time. When
-    /// this feed already has that id, the item gets a new one instead, so ids stay unique.
+    /// this feed already has that id, the item gets a new one of the same kind instead, so ids
+    /// stay unique.
     pub fn adopt(&mut self, index: usize, id: FeedId, at_ms: Option<u64>, item: FeedItem) -> FeedId {
-        let id = if self.position(id).is_some() || id.0 > MAX_NUMBER { self.new_id() } else { id };
-        self.next = self.next.max(id.0.saturating_add(1));
+        let id = match &id.0 {
+            Id::Shown(key) if self.position(&id).is_some() => self.unused_shown(key),
+            Id::Shown(_) => id,
+            Id::Saved(n) if self.position(&id).is_some() || *n > MAX_NUMBER => self.new_id(),
+            Id::Saved(n) => {
+                self.next = self.next.max(n + 1);
+                id
+            }
+        };
         self.items.insert(index, item);
-        self.meta.insert(index, Meta { id, at_ms });
+        self.meta.insert(index, Meta { id: id.clone(), at_ms });
         id
     }
 
@@ -364,16 +427,52 @@ impl Feed {
         self.next = self.next.max(other.next);
     }
 
+    /// Give each row that was only shown the next number, in order, as it is about to be saved.
+    /// A writer that will save its copy (a run) does this when it opens it, so the items it adds
+    /// after them, and the copies shown from it, have the numbers they are saved with.
+    pub fn number_shown(&mut self) {
+        for index in 0..self.meta.len() {
+            if self.meta[index].id.is_shown() {
+                let id = self.new_id();
+                self.meta[index].id = id;
+            }
+        }
+    }
+
+    /// Give the shown-only row at `index` a saved row's id and time when this feed doesn't use it.
+    fn claim(&mut self, index: usize, saved: Meta) {
+        if self.meta.get(index).is_some_and(|m| m.id.is_shown())
+            && !saved.id.is_shown()
+            && self.position(&saved.id).is_none()
+            && let Some(n) = saved.id.number()
+        {
+            self.next = self.next.max(n + 1);
+            self.meta[index] = saved;
+        }
+    }
+
+    fn unused_shown(&self, key: &str) -> FeedId {
+        let mut id = FeedId(Id::Shown(key.into()));
+        let mut n = 2;
+        while self.position(&id).is_some() {
+            id = FeedId(Id::Shown(format!("{key}#{n}").into()));
+            n += 1;
+        }
+        id
+    }
+
     fn new_id(&mut self) -> FeedId {
         if self.next > MAX_NUMBER {
-            // Only a file that claims ids near the limit gets here: number the items again from 1,
-            // in order, rather than give one out twice.
-            for (n, meta) in self.meta.iter_mut().enumerate() {
-                meta.id = FeedId(n as u64 + 1);
+            // Only a file that claims ids near the limit gets here: number the saved items again
+            // from 1, in order, rather than give one out twice.
+            let mut n = 0;
+            for meta in self.meta.iter_mut().filter(|m| !m.id.is_shown()) {
+                n += 1;
+                meta.id = FeedId::saved(n);
             }
-            self.next = self.meta.len() as u64 + 1;
+            self.next = n + 1;
         }
-        let id = FeedId(self.next);
+        let id = FeedId::saved(self.next);
         self.next += 1;
         id
     }
@@ -395,7 +494,7 @@ impl Feed {
         feed.next = (largest + 1).max(next_id.filter(|n| *n <= MAX_NUMBER + 1).unwrap_or(0)).max(1);
         for (entry, id) in saved.into_iter().zip(kept) {
             let id = match id {
-                Some(id) => FeedId(id),
+                Some(id) => FeedId::saved(id),
                 None => feed.new_id(),
             };
             feed.items.push(entry.item);
@@ -491,6 +590,13 @@ pub struct LoadedFeed {
     items: Feed,
     not_loaded: Option<ToolError>,
     damaged: Option<Vec<u8>>,
+}
+
+impl LoadedFeed {
+    /// Whether a save may write this copy: false after a failed read, whose notice stays shown.
+    pub fn can_save(&self) -> bool {
+        self.not_loaded.is_none()
+    }
 }
 
 impl Deref for LoadedFeed {
@@ -610,11 +716,9 @@ pub fn project_deliveries_with(root: &Path, items: &mut Feed, mut notice: impl F
             Err(error) => notice(DeliveryNotice::ReadFailed { reason: &error.for_people() }),
             _ => notice(DeliveryNotice::Retry),
         };
-        notices.push(FeedItem::Error {
-            message: notice(DeliveryNotice::Unconfirmed { question: &request.title, reply: shown }),
-            remediation: Some(guidance),
-            log: None,
-        });
+        let row =
+            FeedItem::Error { message: notice(DeliveryNotice::Unconfirmed { question: &request.title, reply: shown }), remediation: Some(guidance), log: None };
+        notices.push((format!("delivery:{}", request.id), row));
         *answer = None;
         if withdrawn {
             withdrawn_rows.push(index);
@@ -629,13 +733,15 @@ pub fn project_deliveries_with(root: &Path, items: &mut Feed, mut notice: impl F
     // A historical or failed submission must not hide a request that is still waiting.
     for request in pending {
         if !items.iter().any(|item| matches!(item, FeedItem::Ask { request: shown, answer: None, .. } if shown.id == request.id)) {
-            items.push(FeedItem::Ask { request, answer: None, submission: None });
+            let end = items.len();
+            items.show(end, &question_row(&request.id), FeedItem::Ask { request, answer: None, submission: None });
         }
     }
     // Keep the most recent run event last. A display-only delivery notice must not look like
     // the error that explains a later Finished event when live events are folded into this copy.
-    for (index, notice) in notices.into_iter().enumerate() {
-        items.insert(index, notice);
+    // Both kinds of row are only shown: their ids name what they are about, and take no number.
+    for (index, (key, notice)) in notices.into_iter().enumerate() {
+        items.show(index, &key, notice);
     }
 }
 
@@ -648,8 +754,9 @@ pub fn load_for_write(ws: &Workspace) -> LoadedFeed {
             Some(items) => Ok((items, None)),
             None => {
                 let mut items = history(ws);
-                items.insert(
+                items.show(
                     0,
+                    "damaged",
                     FeedItem::Error {
                         message: DAMAGED_NOTICE.into(),
                         remediation: Some("The original is unchanged. A complete copy will be kept before saving a new conversation.".into()),
@@ -664,8 +771,9 @@ pub fn load_for_write(ws: &Workspace) -> LoadedFeed {
         Ok(loaded) => loaded,
         Err(error) => {
             let mut items = history(ws);
-            items.insert(
+            items.show(
                 0,
+                "unreadable",
                 FeedItem::Error {
                     message: format!("This project's conversation couldn't be loaded: {}", error.message),
                     remediation: Some(
@@ -688,11 +796,10 @@ pub fn load_for_write(ws: &Workspace) -> LoadedFeed {
     }
     number_saved_checks(&mut feed, &ws.manifest.checks);
     let shown: HashSet<String> = feed.iter().filter_map(|i| if let FeedItem::Ask { request, .. } = i { Some(request.id.clone()) } else { None }).collect();
-    feed.extend(Inbox::new(ws.inbox_dir()).pending().into_iter().filter(|r| !shown.contains(&r.id)).map(|request| FeedItem::Ask {
-        request,
-        answer: None,
-        submission: None,
-    }));
+    for request in Inbox::new(ws.inbox_dir()).pending().into_iter().filter(|r| !shown.contains(&r.id)) {
+        let end = feed.len();
+        feed.show(end, &question_row(&request.id), FeedItem::Ask { request, answer: None, submission: None });
+    }
     LoadedFeed { items: feed, not_loaded: None, damaged }
 }
 
@@ -711,19 +818,29 @@ fn number_saved_checks(feed: &mut Feed, recorded: &[CheckResult]) {
 
 /// A feed rebuilt from what a project saved: the request, the checks, the agent's last words,
 /// and anything still waiting for an answer.
-/// Its items' times aren't known: they are numbered in order, with no time.
+/// Nothing in it is saved yet: each row is only shown, with an id named after what it is and no
+/// time, until a save gives it a number.
 pub fn history(ws: &Workspace) -> Feed {
     let m = &ws.manifest;
-    let mut feed = vec![FeedItem::User(UserItem::new(m.request.clone(), Vec::new()))];
-    feed.extend(m.checks.iter().cloned().map(FeedItem::Check));
+    let mut feed = Feed::with_request(m.request.clone());
+    for (n, check) in m.checks.iter().enumerate() {
+        feed.show(feed.len(), &format!("check:{n}"), FeedItem::Check(check.clone()));
+    }
     if !m.last_reply.is_empty() {
-        feed.push(FeedItem::Agent { text: m.last_reply.clone(), streaming: false });
+        feed.show(feed.len(), "reply", FeedItem::Agent { text: m.last_reply.clone(), streaming: false });
     }
     if matches!(m.status, Status::NeedsYou) && !m.note.is_empty() {
-        feed.push(FeedItem::Error { message: m.note.clone(), remediation: None, log: None });
+        feed.show(feed.len(), "note", FeedItem::Error { message: m.note.clone(), remediation: None, log: None });
     }
-    feed.extend(Inbox::new(ws.inbox_dir()).pending().into_iter().map(|request| FeedItem::Ask { request, answer: None, submission: None }));
-    Feed::from(feed)
+    for request in Inbox::new(ws.inbox_dir()).pending() {
+        feed.show(feed.len(), &question_row(&request.id), FeedItem::Ask { request, answer: None, submission: None });
+    }
+    feed
+}
+
+/// The shown-only id of a question still waiting that the saved conversation doesn't have.
+fn question_row(request: &str) -> String {
+    format!("question:{request}")
 }
 
 /// Write the feed into the project folder (only one that exists; never creates one). A feed
@@ -755,6 +872,7 @@ pub fn append(ws: &Workspace, item: FeedItem) -> Result<(), ToolError> {
         },
         None => fallback,
     };
+    items.number_shown();
     items.push(item);
     let json = to_json(&items)?;
     if json.len() as u64 > MAX_FEED_BYTES {
@@ -821,6 +939,8 @@ fn save_with_limit(root: &Path, feed: &mut LoadedFeed, max_bytes: u64) -> Result
                 let kept_errors: Vec<(Meta, FeedItem)> =
                     saved.entries().filter(|e| matches!(e.item, FeedItem::Error { .. })).map(|e| (Meta { id: e.id, at_ms: e.at_ms }, e.item.clone())).collect();
                 merge_submissions(root, &mut items, saved)?;
+                // Rows that were only shown are saved now, so they take numbers.
+                items.number_shown();
                 let mut file_items = items.clone();
                 // Keep the latest run event at the tail: TextDelta folds only into a streaming
                 // Agent that is last, and a failed Finished adds its message unless an Error is
@@ -834,20 +954,34 @@ fn save_with_limit(root: &Path, feed: &mut LoadedFeed, max_bytes: u64) -> Result
                 items.reserve_ids_of(&file_items);
                 (file_items, None)
             }
-            None => (items.clone(), Some(bytes)),
+            None => {
+                items.number_shown();
+                (items.clone(), Some(bytes))
+            }
         },
-        None => (items.clone(), None),
+        None => {
+            items.number_shown();
+            (items.clone(), None)
+        }
     };
     let backup = damaged.as_ref().map(|_| unused_backup_path(root)).transpose()?;
     if let Some(backup) = &backup {
         let notice =
             FeedItem::Error { message: DAMAGED_NOTICE.into(), remediation: Some(format!("The complete original is kept at {}.", backup.display())), log: None };
+        let is_notice = |item: &FeedItem| matches!(item, FeedItem::Error { message, .. } if message == DAMAGED_NOTICE);
         for target in [&mut items, &mut file_items] {
-            if let Some(item) = target.iter_mut().find(|item| matches!(item, FeedItem::Error { message, .. } if message == DAMAGED_NOTICE)) {
+            if let Some(item) = target.iter_mut().find(|item| is_notice(item)) {
                 *item = notice.clone();
-            } else {
-                target.insert(0, notice.clone());
             }
+        }
+        // One notice with one id in both copies.
+        if !file_items.iter().any(is_notice) {
+            file_items.insert(0, notice.clone());
+        }
+        if !items.iter().any(is_notice)
+            && let Some(id) = file_items.id(0)
+        {
+            items.adopt(0, id, file_items.at_ms(0), notice);
         }
     }
     let json = to_json(&file_items)?;
@@ -964,11 +1098,14 @@ fn merge_submissions(root: &Path, items: &mut Feed, saved: Feed) -> Result<(), T
     let inbox = Inbox::new(root.join("inbox"));
     for (meta, item) in saved.into_parts() {
         let FeedItem::Ask { request, submission: Some(saved_id), .. } = &item else { continue };
-        let Some(local) = items.iter_mut().find(|item| matches!(item, FeedItem::Ask { request: local, .. } if local.id == request.id)) else {
+        let Some(at) = items.iter().position(|item| matches!(item, FeedItem::Ask { request: local, .. } if local.id == request.id)) else {
             let end = items.len();
             items.adopt(end, meta.id, meta.at_ms, item);
             continue;
         };
+        // A question this writer only showed is the saved row: it takes the saved id.
+        items.claim(at, meta);
+        let Some(local) = items.get_mut(at) else { continue };
         let FeedItem::Ask { submission: local_id, .. } = local else { continue };
         if local_id.as_ref().is_none_or(|local_id| local_id == saved_id) {
             *local = item;
@@ -1496,18 +1633,19 @@ mod tests {
     fn removed_items_free_no_ids_and_move_no_others() {
         let d = tempfile::tempdir().unwrap();
         let ws = Workspace::create(d.path(), "x", "A game", TargetRef::None).unwrap();
+        super::save(&ws.root, &mut load_for_write(&ws)).unwrap();
         let mut live = load_for_write(&ws);
         live.push(FeedItem::Plan(Vec::new()));
         live.push(FeedItem::Agent { text: "Working.".into(), streaming: false });
         let later = live.id(2).unwrap();
         assert!(dismiss_plan(&mut live));
         live.retain(|item| !matches!(item, FeedItem::Plan(_)));
-        assert_eq!(live.position(later), Some(1), "the later item keeps its id after an earlier one goes");
+        assert_eq!(live.position(&later), Some(1), "the later item keeps its id after an earlier one goes");
         let removed = live.id(live.len() - 1).unwrap();
         live.pop();
         super::save(&ws.root, &mut live).unwrap();
         let mut reopened = load_for_write(&ws);
-        assert_eq!(reopened.position(later), Some(1));
+        assert_eq!(reopened.position(&later), Some(1));
         reopened.push(FeedItem::Paused);
         let new = reopened.id(reopened.len() - 1).unwrap();
         assert!(new > removed, "a removed item's id is never given again: {new:?} {removed:?}");
@@ -1561,8 +1699,8 @@ mod tests {
             let loaded = load(&ws);
             assert_eq!(loaded.len(), entries.len(), "nothing is dropped or replaced by history: {loaded:?}");
             assert!(unique(&loaded), "{loaded:?}");
-            assert_eq!((loaded.id(0).map(FeedId::get), loaded.at_ms(0)), (Some(4), Some(10)), "a valid first id and time stay");
-            assert_eq!((loaded.id(8).map(FeedId::get), loaded.at_ms(8)), (Some(9), Some(20)));
+            assert_eq!((loaded.id(0).and_then(|id| id.number()), loaded.at_ms(0)), (Some(4), Some(10)), "a valid first id and time stay");
+            assert_eq!((loaded.id(8).and_then(|id| id.number()), loaded.at_ms(8)), (Some(9), Some(20)));
             assert!((1..8).all(|i| loaded.at_ms(i).is_none()), "{loaded:?}");
             assert_eq!(ids(&load(&ws)), ids(&loaded), "repaired the same way each time");
             let mut writer = load_for_write(&ws);
@@ -1570,7 +1708,7 @@ mod tests {
             let new = writer.id(writer.len() - 1).unwrap();
             assert!(unique(&writer), "{:?}", writer.items);
             super::save(&ws.root, &mut writer).unwrap();
-            assert_eq!(load(&ws).position(new), Some(entries.len()), "and saved as repaired");
+            assert_eq!(load(&ws).position(&new), Some(entries.len()), "and saved as repaired");
         }
         // Ids at the largest a JSON reader holds exactly are kept, and the next new item still
         // gets an id of its own.
@@ -1578,7 +1716,7 @@ mod tests {
         let mut writer = load_for_write(&ws);
         writer.push(FeedItem::Paused);
         writer.push(FeedItem::Paused);
-        assert!(unique(&writer) && writer.entries().all(|e| e.id.get() <= MAX_NUMBER), "{:?}", writer.items);
+        assert!(unique(&writer) && writer.entries().all(|e| e.id.number().is_some_and(|n| n <= MAX_NUMBER)), "{:?}", writer.items);
         // An item that can't be read at all is still a damaged file, as before.
         std::fs::write(&path, r#"{"version":7,"items":[{"id":1}]}"#).unwrap();
         assert!(matches!(load(&ws).first(), Some(FeedItem::Error { message, .. }) if message == DAMAGED_NOTICE));
@@ -1603,13 +1741,94 @@ mod tests {
         super::save(&ws.root, &mut live).unwrap();
         let saved = load(&ws);
         assert!(unique(&saved), "{saved:?}");
-        assert_eq!(saved.position(mine), Some(saved.len() - 1), "the run's own item keeps its id");
+        assert_eq!(saved.position(&mine), Some(saved.len() - 1), "the run's own item keeps its id");
         live.push(FeedItem::Paused);
         let later = live.id(live.len() - 1).unwrap();
         super::save(&ws.root, &mut live).unwrap();
         let saved_again = load(&ws);
         assert!(unique(&saved_again), "{saved_again:?}");
         let moved = saved.entries().find(|e| matches!(e.item, FeedItem::Error { .. })).unwrap().id;
-        assert!(saved_again.position(moved).is_some() && moved != later, "the notice's new id stays and isn't given again: {saved_again:?}");
+        assert!(saved_again.position(&moved).is_some() && moved != later, "the notice's new id stays and isn't given again: {saved_again:?}");
+    }
+
+    /// A project shown with both kinds of display-only row: a reply whose delivery isn't
+    /// confirmed (shown with a delivery notice) and a question still waiting that the saved
+    /// conversation doesn't have.
+    fn with_display_rows() -> (tempfile::TempDir, Workspace) {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "x", "Keep the words", TargetRef::None).unwrap();
+        let inbox = Inbox::new(ws.inbox_dir());
+        let id = inbox.post(RequestKind::Question, "Which colour?", "", Vec::new(), true, None).unwrap();
+        let answer = crate::inbox::Answer { text: Some("Blue".into()), ..Default::default() };
+        let staged = inbox.answer_with(&id, &answer, "Blue", |request, submission| {
+            record_submission(&ws, request, "Blue", submission)?;
+            Err(ToolError::invalid("Publication was interrupted."))
+        });
+        assert!(staged.is_err());
+        inbox.post(RequestKind::Question, "Which shape?", "", Vec::new(), true, None).unwrap();
+        (d, ws)
+    }
+
+    /// The display-only rows of a shown conversation: the delivery notice and the waiting question.
+    fn display_rows(feed: &Feed) -> [FeedId; 2] {
+        let id = |found: fn(&FeedItem) -> bool| feed.entries().find(|e| found(e.item)).map(|e| e.id).expect("the row is shown");
+        [
+            id(|i| matches!(i, FeedItem::Error { message, .. } if message.contains("Blue"))),
+            id(|i| matches!(i, FeedItem::Ask { request, .. } if request.title == "Which shape?")),
+        ]
+    }
+
+    /// A row that is only shown keeps one id on every read while it stands for the same thing,
+    /// even when the saved conversation grew in between.
+    #[test]
+    fn a_display_only_row_keeps_its_id_across_reads() {
+        let (_d, ws) = with_display_rows();
+        let first = display_rows(&for_display(&ws));
+        let mut writer = load_for_write(&ws);
+        writer.items.retain(|item| !matches!(item, FeedItem::Ask { request, .. } if request.title == "Which shape?"));
+        writer.push(FeedItem::Step { step: Step::Build, text: "building".into() });
+        super::save(&ws.root, &mut writer).unwrap();
+        let second = display_rows(&for_display(&ws));
+        assert_eq!(first, second);
+        assert!(first.iter().all(FeedId::is_shown), "a client can tell them from saved ids: {first:?}");
+    }
+
+    /// Saving new items after a conversation was shown never gives one an id a display-only row
+    /// had, and a waiting question that is saved takes a number of its own.
+    #[test]
+    fn saving_after_display_never_reuses_a_displayed_id() {
+        let (_d, ws) = with_display_rows();
+        let shown = display_rows(&for_display(&ws));
+        let mut writer = load_for_write(&ws);
+        writer.push(FeedItem::Step { step: Step::Build, text: "building".into() });
+        writer.push(FeedItem::Paused);
+        super::save(&ws.root, &mut writer).unwrap();
+        let saved = load(&ws);
+        assert!(saved.entries().all(|e| !shown.contains(&e.id)), "{shown:?} {saved:?}");
+        let question = saved.entries().find(|e| matches!(e.item, FeedItem::Ask { request, .. } if request.title == "Which shape?")).unwrap();
+        assert!(question.id.number().is_some(), "{saved:?}");
+    }
+
+    /// Nothing that is only shown reaches the saved file: every saved id is a number, and the
+    /// delivery notice and the history rebuilt from the project aren't written as shown rows.
+    #[test]
+    fn nothing_display_only_reaches_the_saved_file() {
+        let (_d, ws) = with_display_rows();
+        let mut writer = load_for_write(&ws);
+        assert!(writer.entries().any(|e| e.id.is_shown()), "the waiting question is only shown until it is saved");
+        writer.push(FeedItem::Paused);
+        super::save(&ws.root, &mut writer).unwrap();
+        note_approval_not_saved(&ws, &ToolError::invalid("busy"));
+        let raw: Value = serde_json::from_slice(&std::fs::read(ws.root.join(FEED_FILE)).unwrap()).unwrap();
+        let items = raw["items"].as_array().unwrap();
+        assert!(items.iter().all(|i| i["id"].is_u64()), "{raw}");
+        assert!(!raw.to_string().contains("delivery isn't confirmed"), "{raw}");
+        assert!(writer.entries().all(|e| !e.id.is_shown()), "the writer's copy matches what it saved: {:?}", writer.items);
+        // A project with no saved conversation: its rebuilt history is numbered as it is written.
+        let fresh = Workspace::create(_d.path(), "y", "Start here", TargetRef::None).unwrap();
+        assert!(history(&fresh).entries().all(|e| e.id.is_shown()));
+        note_approval_not_saved(&fresh, &ToolError::invalid("busy"));
+        let raw: Value = serde_json::from_slice(&std::fs::read(fresh.root.join(FEED_FILE)).unwrap()).unwrap();
+        assert!(raw["items"].as_array().unwrap().iter().all(|i| i["id"].is_u64()), "{raw}");
     }
 }

@@ -149,7 +149,13 @@ pub(super) struct FeedLog {
 impl FeedLog {
     pub(super) fn open(ws: &Workspace) -> FeedLog {
         let activity = Arc::new(Activity::new(vec![ws.app_dir(), ws.root.clone()]));
-        FeedLog { root: ws.root.clone(), feed: load_for_write(ws), saved_at: None, activity, log: ActivityFile::new(&ws.root), pending_plans: HashMap::new() }
+        let mut feed = load_for_write(ws);
+        // The run saves everything it shows: give those rows their numbers before it adds events,
+        // so a live copy taken from it numbers the run's next items as the run saves them.
+        if feed.can_save() {
+            feed.number_shown();
+        }
+        FeedLog { root: ws.root.clone(), feed, saved_at: None, activity, log: ActivityFile::new(&ws.root), pending_plans: HashMap::new() }
     }
 
     pub(super) fn activity(&self) -> Arc<Activity> {
@@ -816,10 +822,10 @@ mod tests {
         let asked = id_of(&feed, |i| matches!(i, FeedItem::Ask { .. }));
         answered(&mut feed, &request.id, "Yes");
         let first = feed.clone();
-        assert!(matches!(&feed[feed.position(words).unwrap()], FeedItem::Agent { text, .. } if text == "Laying out."), "{feed:?}");
-        assert!(matches!(&feed[feed.position(work).unwrap()], FeedItem::Work { tools, .. } if tools.len() == 2), "{feed:?}");
+        assert!(matches!(&feed[feed.position(&words).unwrap()], FeedItem::Agent { text, .. } if text == "Laying out."), "{feed:?}");
+        assert!(matches!(&feed[feed.position(&work).unwrap()], FeedItem::Work { tools, .. } if tools.len() == 2), "{feed:?}");
         assert!(matches!(visible_plan(&feed), Some(p) if p[0].status == PlanStatus::Done), "{feed:?}");
-        assert!(matches!(&feed[feed.position(asked).unwrap()], FeedItem::Ask { answer: Some(a), .. } if a == "Yes"), "{feed:?}");
+        assert!(matches!(&feed[feed.position(&asked).unwrap()], FeedItem::Ask { answer: Some(a), .. } if a == "Yes"), "{feed:?}");
         assert_eq!(feed.len(), 5, "each update changed its item, not added one: {feed:?}");
 
         // The person folds the checklist; the builder's next one is a new card at the end.
@@ -829,7 +835,7 @@ mod tests {
         assert_ne!(replaced, checklist, "a new card, not the folded one");
         for id in [words, work, asked] {
             assert!(
-                feed.position(id).is_some() && feed[feed.position(id).unwrap()] == first[first.position(id).unwrap()],
+                feed.position(&id).is_some() && feed[feed.position(&id).unwrap()] == first[first.position(&id).unwrap()],
                 "{id:?} stays with its item: {feed:?}"
             );
         }
@@ -837,5 +843,34 @@ mod tests {
         let ids: Vec<FeedId> = feed.entries().map(|e| e.id).collect();
         assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len(), "{feed:?}");
         assert!(!first.entries().any(|e| e.id == ids[ids.len() - 1]), "a new item never takes an id used before: {feed:?}");
+    }
+
+    /// A live copy taken from a run (what the desktop shows) gives every item the id the run
+    /// saves it with, including the history rebuilt from the project and a waiting question,
+    /// so what the app keeps for an item doesn't move to another when the conversation is read
+    /// again.
+    #[test]
+    fn a_live_copy_has_the_ids_the_run_saves() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "x", "Build a clock", TargetRef::None).unwrap();
+        Inbox::new(ws.inbox_dir()).post(craft_anything_engine::inbox::RequestKind::Question, "Blue?", "", vec![], true, None).unwrap();
+        let mut log = FeedLog::open(&ws);
+        log.feed.set_clock(|| 1_000);
+        let mut live = log.items().clone();
+        project_deliveries(&ws.root, &mut live);
+        for event in [
+            RunEvent::Step { step: Step::Build, text: "building".into() },
+            RunEvent::Agent(AgentEvent::TextDelta { text: "Drawing the hands.".into() }),
+            RunEvent::Finished { ok: true, message: "Ready.".into(), paused: false },
+        ] {
+            log.record(&event);
+            apply(&mut live, &event);
+        }
+        let saved = load(&ws);
+        assert_eq!(live.len(), saved.len(), "{live:?} {saved:?}");
+        for entry in live.entries() {
+            let at = saved.iter().position(|item| item == entry.item).unwrap();
+            assert_eq!(saved.id(at).as_ref(), Some(&entry.id), "{live:?} {saved:?}");
+        }
     }
 }

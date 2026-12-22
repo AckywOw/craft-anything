@@ -233,8 +233,8 @@ impl CraftApp {
             self.read_conversation(&ws);
             self.state.feed.push(FeedItem::User(UserItem::Text(request.clone())));
         } else {
-            // As the project's history numbers it: its first item, with no saved time.
-            self.state.feed = Feed::from(vec![FeedItem::User(UserItem::Text(request.clone()))]);
+            // As the project's rebuilt history shows it, with the same shown-only id.
+            self.state.feed = Feed::with_request(request.clone());
         }
         self.start_run(ws, Some(backend), message.clone(), message, Vec::new());
         // Keep an edited draft; clear it only once this request is running or queued.
@@ -307,7 +307,9 @@ impl CraftApp {
             }
             Err(e) => {
                 self.start_refused.insert(ws.root.clone());
-                self.state.feed.push(FeedItem::Error { message: e.message, remediation: e.remediation, log: None });
+                // Only shown: this start never ran, so nothing saves it.
+                let end = self.state.feed.len();
+                self.state.feed.show(end, "start-refused", FeedItem::Error { message: e.message, remediation: e.remediation, log: None });
             }
         }
         self.workspace = Some(ws);
@@ -477,7 +479,8 @@ impl CraftApp {
         if !self.workspace.as_ref().is_some_and(|open| open.root == ws.root) {
             self.state.feed.clear();
             if let Some(queued) = self.conversation_jobs.queued.get(&ws.root) {
-                self.state.feed.push(FeedItem::User(queued.user.clone()));
+                // Only shown until its run starts and saves it.
+                self.state.feed.show(0, "queued", FeedItem::User(queued.user.clone()));
             }
         }
         // A replacement read (for example, after a language change) still owes the local
@@ -534,7 +537,8 @@ impl CraftApp {
             return;
         }
         if let Some(queued) = self.conversation_jobs.queued.get(&root) {
-            items.push(FeedItem::User(queued.user.clone()));
+            let end = items.len();
+            items.show(end, "queued", FeedItem::User(queued.user.clone()));
         }
         for event in read.events {
             apply(&mut items, &event);
@@ -2289,13 +2293,13 @@ fn draw_items(
                 // One id, as drawing it takes.
                 ui.allocate_space(size);
                 ui.add_space(chat::MESSAGE_GAP);
-                kept.insert(entry.id, (m, h));
+                kept.insert(entry.id.clone(), (m, h));
                 continue;
             }
         }
         // Keyed by the item's id, so what egui keeps for it (a folded section) stays with it
         // when items before it go.
-        let drawn = ui.push_id(("feed item", entry.id), |ui| match item {
+        let drawn = ui.push_id(("feed item", &entry.id), |ui| match item {
             FeedItem::User(text) => chat::user_bubble(ui, text.text(), false),
             FeedItem::Step { text, .. } => chat::activity_row(ui, RichText::new(text).color(t.text_dim).size(theme::SMALL)),
             FeedItem::Paused => chat::activity_row(ui, RichText::new(tr("Paused.")).color(t.text_dim).size(theme::SMALL)),
@@ -2362,7 +2366,7 @@ fn draw_items(
             }
         });
         if let Some(m) = size_mark(item) {
-            kept.insert(entry.id, (m, drawn.response.rect.height()));
+            kept.insert(entry.id.clone(), (m, drawn.response.rect.height()));
         }
         ui.add_space(chat::MESSAGE_GAP);
     }

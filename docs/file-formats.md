@@ -33,7 +33,21 @@ times are whole numbers up to 2^53 - 1. A missing, duplicated, non-numeric or la
 with a new id after the largest kept one, in file order, and a time that isn't such a number
 loads as unknown, so a damaged entry keeps its conversation. A writer that merges another
 writer's saved rows keeps their ids unless it already gave the same id to an item of its own.
-The `project_show` tool returns conversation items in the same `{id, at_ms, item}` shape.
+
+A saved item's id is always a number. Rows that are only shown and not in the file have a text
+id named after what they show, the same on every read: `question:<request id>` (a question still
+waiting that the file doesn't have), `delivery:<request id>` (a reply whose delivery isn't
+confirmed), `request`, `check:<n>`, `reply` and `note` (the history rebuilt from the project
+before anything is saved), `damaged` and `unreadable` (notices about the file itself), and, in
+the desktop app only, `queued` and `start-refused`. A key already used gets `#2`, `#3`, and so
+on. Their `at_ms` is `null`. These ids take no number, so they never equal a saved id, and they
+are never written to `feed.json`: when a writer saves such a row (a waiting question, the
+rebuilt history, the damaged-file notice), it takes the next number then and keeps that number
+from then on; a waiting question whose saved row another writer already wrote takes that row's
+number.
+
+The `project_show` tool returns conversation items in the same `{id, at_ms, item}` shape, with
+numeric ids for saved items and text ids for rows that are only shown.
 
 A saved `User` message with pictures is `{text, pictures: [paths]}`, where the pictures are the
 copies in the project's `attachments/`; one without pictures stays the plain string earlier
