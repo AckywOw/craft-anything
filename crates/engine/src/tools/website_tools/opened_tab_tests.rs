@@ -3,7 +3,7 @@
 //! the private browser: no real browser is started.
 
 use super::own_browser_tests::{read_request, ws_read, ws_write};
-use super::{SiteBrowser, browsers_own_page};
+use super::{ShownPage, SiteBrowser, browsers_own_page};
 use crate::tools::web_common::{self, Browser};
 use craft_anything_engines::cdp;
 use craft_anything_platform::sync::Mutex;
@@ -22,6 +22,10 @@ struct Tabs {
     redirect: Option<(String, String)>,
     /// Reading a page's facts fails, as when a page stops answering after it has moved.
     facts_fail: bool,
+    /// A DevTools method the tab refuses, as a tab that stops answering before it moves does.
+    refuse: Option<String>,
+    /// A script error the next page throws while it loads.
+    load_error: Option<String>,
 }
 
 impl Tabs {
@@ -52,13 +56,10 @@ fn private_browser() -> (crate::Engine, Arc<Mutex<Tabs>>) {
         endpoint: ep,
         product: "Edg/150".into(),
         version: "1.3".into(),
-        url: Mutex::new(String::new()),
-        health: Mutex::new(Value::Null),
+        shown: Mutex::new(ShownPage::default()),
         signed_in: None,
         sign_in_revision: None,
         own_tab: None,
-        opened_tab: Mutex::new(None),
-        requested: Mutex::new(String::new()),
         tab_closed: AtomicBool::new(false),
     }));
     (e, tabs)
@@ -98,6 +99,10 @@ fn serve_page(stream: &mut TcpStream, tab: &str, tabs: &Mutex<Tabs>) {
     while let Some(msg) = ws_read(stream) {
         let Ok(req) = serde_json::from_str::<Value>(&msg) else { continue };
         let method = req["method"].as_str().unwrap_or_default();
+        if tabs.lock().unwrap().refuse.as_deref() == Some(method) {
+            ws_write(stream, &json!({"id": req["id"], "error": {"code": -32000, "message": "the tab stopped answering"}}).to_string());
+            continue;
+        }
         let result = match method {
             "Page.navigate" => {
                 let mut t = tabs.lock().unwrap();
@@ -132,6 +137,9 @@ fn serve_page(stream: &mut TcpStream, tab: &str, tabs: &Mutex<Tabs>) {
         };
         ws_write(stream, &json!({"id": req["id"], "result": result}).to_string());
         if method == "Page.navigate" {
+            if let Some(text) = tabs.lock().unwrap().load_error.take() {
+                ws_write(stream, &json!({"method": "Runtime.exceptionThrown", "params": {"exceptionDetails": {"text": text}}}).to_string());
+            }
             ws_write(stream, &json!({"method": "Page.loadEventFired", "params": {}}).to_string());
         }
     }
@@ -223,6 +231,39 @@ fn a_failed_open_is_judged_by_the_address_it_tried() {
     let err = capture(&e, &out).unwrap_err();
     assert!(err.message.contains("a page of its own"), "{err:?}");
     assert!(!out.exists(), "a folder was made for a capture that didn't happen");
+}
+
+/// An open that fails before its tab moves leaves the tab as it was, and the tools after it
+/// judge that page as before: a web new-tab page opened on purpose is still captured.
+#[test]
+fn an_open_that_fails_before_the_tab_moves_changes_nothing() {
+    let (e, tabs) = private_browser();
+    open(&e, "https://ntp.msn.com/edge/ntp");
+    tabs.lock().unwrap().refuse = Some("Emulation.setDeviceMetricsOverride".into());
+    assert!(call(&e, "web_site_open", json!({"url": "https://site.test/", "settle_ms": 0, "timeout_secs": 20})).is_err());
+    tabs.lock().unwrap().refuse = None;
+    let dir = tempfile::tempdir().unwrap();
+    let out = capture(&e, &dir.path().join("capture")).unwrap();
+    assert!(out.to_string().contains("Captured https://ntp.msn.com/edge/ntp"), "{out}");
+}
+
+/// An open that fails after its tab moved leaves no health from the page before it: the capture
+/// of the new page doesn't report the old page's errors, nor says it loaded without any.
+#[test]
+fn a_failed_open_leaves_no_health_from_the_page_before() {
+    let (e, tabs) = private_browser();
+    tabs.lock().unwrap().load_error = Some("Boom on the first page".into());
+    open(&e, "https://first.test/");
+    tabs.lock().unwrap().facts_fail = true;
+    assert!(call(&e, "web_site_open", json!({"url": "https://second.test/", "settle_ms": 0, "timeout_secs": 20})).is_err());
+    tabs.lock().unwrap().facts_fail = false;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("capture");
+    capture(&e, &out).unwrap();
+    let recorded = std::fs::read_to_string(out.join("capture.json")).unwrap();
+    assert!(recorded.contains("second.test") && !recorded.contains("Boom on the first page"), "{recorded}");
+    let readme = std::fs::read_to_string(out.join("README.md")).unwrap();
+    assert!(!readme.contains("Boom on the first page") && !readme.contains("loaded without script errors"), "{readme}");
 }
 
 /// When the tab the site was opened in has closed, the states capture refuses without leaving its
