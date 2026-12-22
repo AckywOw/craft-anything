@@ -573,7 +573,7 @@ spot on the preview to say "change this") is out of scope.
 | "Tell me when it needs me" notification settings | Settings (its own item) |
 | Sample projects on an empty home page | Home (its own item) |
 | Original and rebuild side by side with a swipe divider | Checks |
-| Restore points per check round, with "go back to this" | Checks (its own item; engine work) |
+| Restore points per check round, with "go back to this" | Moved out: roadmap item R2.13 (projects in git) |
 | "What changed this round" in plain words, files in Advanced | Feed, per check round |
 | Queue a follow-up while a build runs | Docked region (waiting notes exist today) |
 | Export a build report | Project "more" menu |
@@ -672,10 +672,14 @@ not as commit messages.
   "Changed 6 files", never to an invented sentence (rule 15).
 - **Where it shows:** under each check in the Checks tab ("What changed since check 1"), and as
   one line in the feed at the end of the round. Advanced mode adds the files behind each line.
-- **Restore points** use the same per-round record: "go back to this version" needs the round's
-  files, so the two are one piece of engine work.
+- **Restore points are not part of this redesign.** "Go back to this version" belongs with git
+  support for projects (a local repository by default, or a cloned or existing one), which is
+  its own roadmap item (R2.13, issue #1789). The Checks tab leaves room for the action.
 
-### When to build and check
+### When to build and check (scratched)
+
+**Scratched on 22 December 2026 by the project owner:** today's behaviour, a build and check
+after each change, stays for now. The analysis is kept for the record; nothing below is planned.
 
 Today, every "Change it" message sent while nothing is running starts a whole run: at least one
 builder turn, then always a check round, then refining up to the limit (6 by default) until the
@@ -710,3 +714,11 @@ checking follows the size of the change.
 
 Open decision: whether "check when it matters" becomes the default for everyone, or stays opt-in
 for a release while its effect on results is watched.
+
+## Implementation
+
+Agreed on 22 December 2026: the redesign goes ahead as roadmap item R2.14, one pending change
+per PR, in the revised order above. Every change follows the usual rules: behaviour tests that
+fail without the change, relations asserted and not chosen values, both themes, keyboard and
+the accessibility tree read with each screenshot, every action reachable without the GUI, and
+English strings only.
