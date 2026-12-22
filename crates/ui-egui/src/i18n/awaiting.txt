@@ -287,7 +287,19 @@ About the open question “{q}”: decide it yourself, and tell me what you chos
 Answer
 Answer and You decide write into your message; nothing is sent until you send it.
 Answer: {q}
-Go to the question
+1 open question
+{n} open questions
+Change a connected device?
+Change a file outside the project?
+Change the system?
+Delete something outside the project?
+Publish or push something?
+Read files outside the project?
+Read from the web?
+Run a command?
+Run code from the original?
+Writes a note to the builder in the box below; send it when ready.
+waiting for your answer below
 Needs you: {n} requests are waiting.
 You decide
 You decide: {q}

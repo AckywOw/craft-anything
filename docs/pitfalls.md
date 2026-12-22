@@ -1706,3 +1706,11 @@ wrote into the prompt box and asked it to take the keyboard in the same frame; t
 drawn after the region, took the keyboard, and read the Enter that pressed the button as its own
 Enter, so the message went at once. When a control hands the keyboard to a text field drawn later
 in the same frame, do it on the next frame, and test the control by keyboard, not only by click.
+
+**The same approval's choices were on screen twice.** "Needs you" drew an approval's choices while
+its card in the feed still drew its own, so a screen reader heard two sets and a keyboard user
+tabbed through both. When a second place shows a control, the first shows a pointer to it (here a
+one-row card that moves the keyboard there) until it is answered, and a test counts the choices
+in the accessibility tree. Gaps add up the same way: the feed ended with an item gap, and the
+region added the composer's gap and its own spacing on top, so check the space between two parts
+against the one gap meant to be there.

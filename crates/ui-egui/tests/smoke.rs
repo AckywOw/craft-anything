@@ -19,6 +19,17 @@ fn harness_sized(size: egui::Vec2, make: impl FnOnce() -> CraftApp + 'static) ->
     })
 }
 
+/// Opens the open questions' line in "Needs you" by keyboard.
+fn open_the_open_questions(h: &mut Harness<'static, CraftApp>) {
+    h.get_by(|n| {
+        n.role() == egui::accesskit::Role::DisclosureTriangle && n.label().is_some_and(|l| l.ends_with("open question") || l.ends_with("open questions"))
+    })
+    .focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(8);
+}
+
 /// The demo project with its open approval answered and its open question settled: nothing waits
 /// for the person, so the plan is pinned above the prompt box whole (with something waiting, it is
 /// one line in "Needs you").
@@ -4519,10 +4530,13 @@ fn the_builders_open_questions_wait_above_the_prompt_box() {
         a
     });
     h.run_steps(3);
-    // In "Needs you", and only there: the panel beside the feed no longer lists them.
+    // In "Needs you", and only there: the panel beside the feed no longer lists them. They are one
+    // line there, which opens to the list.
     let region = h.get_by_role_and_label(egui::accesskit::Role::Group, "Needs you").rect();
-    let caption = h.get_by_label("Open questions").rect();
-    assert!(region.contains_rect(caption), "{caption:?} is in Needs you {region:?}");
+    let line = h.get_by_role_and_label(egui::accesskit::Role::DisclosureTriangle, "1 open question").rect();
+    assert!(region.contains_rect(line), "{line:?} is in Needs you {region:?}");
+    open_the_open_questions(&mut h);
+    let region = h.get_by_role_and_label(egui::accesskit::Role::Group, "Needs you").rect();
     let question = h.get_by_label("May the original's logo and text be reused, or must they be placeholders?").rect();
     assert!(region.contains_rect(question), "{question:?} is in Needs you {region:?}");
     h.get_by_label("Answer and You decide write into your message; nothing is sent until you send it.");
@@ -4543,6 +4557,7 @@ fn the_open_questions_past_the_first_five_unfold_in_place() {
         a
     });
     h.run_steps(3);
+    open_the_open_questions(&mut h);
     h.get_by_label("Open question number 5?");
     assert!(h.query_by_label("Open question number 6?").is_none(), "the sixth waits behind the disclosure");
     let more = h.get_by_label("Show 2 more");
@@ -5561,16 +5576,16 @@ fn advanced_mode_keeps_projects_and_their_questions_in_sight() {
         a
     });
     h.run_steps(3);
-    // The project's approval is on screen in Advanced mode too, on its card and above the prompt
-    // box, with the sidebar beside it.
-    assert_eq!(h.query_all_by_label("Allow once").count(), 2, "on its card and in Needs you");
+    // The project's approval is on screen in Advanced mode too, with the sidebar beside it: its
+    // choices once, in Needs you, and its card a row in the feed.
+    assert_eq!(h.query_all_by_label("Allow once").count(), 1, "once, in Needs you");
     h.get_by_label("Workbench").click();
     h.run_steps(3);
     assert_eq!(h.state().state.screen, Screen::Workbench);
     h.get_by_label("Projects and builds").click();
     h.run_steps(3);
     assert_eq!(h.state().state.screen, Screen::Project, "back to the open project");
-    assert_eq!(h.query_all_by_label("Allow once").count(), 2, "on its card and in Needs you");
+    assert_eq!(h.query_all_by_label("Allow once").count(), 1, "once, in Needs you");
 }
 
 #[test]
