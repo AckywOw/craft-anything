@@ -1497,6 +1497,12 @@ resolves against the process's folder, not `Set-Location`'s, so the same rename 
 another worktree. Make edits with the editor tool, or a script file run with `python -I -X utf8`,
 and give every file call an absolute path.
 
+**A restored file that cargo didn't rebuild.** To check that tests fail without a change, source
+files were broken on purpose and then put back with `Copy-Item` from a saved copy. `Copy-Item`
+keeps the copy's old modified time, older than the last build, so cargo kept the broken build:
+the next run failed a test the real code passes, and a render showed the broken layout. After
+putting a file back, set its modified time to now (or edit it) before building again.
+
 **A process search that found itself.** Looking for a helper by a word in its command line, with
 that word in the search's own command, listed the search: "a helper is left behind" after every
 run, with a new pid each time. The new pid was the clue. Build the pattern from parts

@@ -1662,7 +1662,8 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     // feed; in a narrow window they are folded, and open over the feed (`panes`).
     crate::panes::side(app, ui, page, |app, ui| side(app, ui, &ws));
     let waiting = app.open_run().filter(|r| r.is_running()).map(RebuildRun::waiting).unwrap_or_default();
-    egui::CentralPanel::default().frame(egui::Frame::new().fill(t.canvas).inner_margin(chat::PANE_MARGIN)).show(ui, |ui| {
+    let margin = crate::panes::clear_of_tabs(chat::PANE_MARGIN);
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(t.canvas).inner_margin(margin)).show(ui, |ui| {
         let width = ui.available_width();
         let max_w = width.min(720.0);
         let pad = ((width - max_w) / 2.0).max(0.0);

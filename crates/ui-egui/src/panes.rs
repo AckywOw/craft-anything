@@ -71,8 +71,17 @@ const TAB_IN: f32 = 6.0;
 const STRIP: f32 = 8.0;
 /// How much of the page a pane open over it leaves in view, at the least.
 const OVER_GAP: f32 = 48.0;
-/// How dark the page gets under a pane open over it.
-const SCRIM: f32 = 0.45;
+/// How wide the tab's target is, at the least: its drawn 16 points and room on the page side.
+const TARGET_W: f32 = 24.0;
+/// The room between a tab's target and what is on the page beside it.
+const TAB_GAP: f32 = 4.0;
+
+/// What dims the page under a pane open over it: the shadow's colour, made solid and then thinned,
+/// more in the dark theme (whose page is already dark) than in the light one, where the shadow's
+/// own faint colour would hardly show.
+pub(crate) fn scrim(t: &Tokens) -> egui::Color32 {
+    t.shadow.to_opaque().gamma_multiply(if t.dark() { 0.5 } else { 0.3 })
+}
 
 impl Pane {
     pub fn limits(self) -> &'static Limits {
@@ -123,6 +132,16 @@ impl Pane {
         }
     }
 
+    /// What a screen reader hears when the pane is shown (`open`) or folded.
+    fn said(self, open: bool) -> String {
+        match (self, open) {
+            (Pane::Sidebar, true) => tr("Sidebar shown"),
+            (Pane::Sidebar, false) => tr("Sidebar folded"),
+            (Pane::Side, true) => tr("Side panel shown"),
+            (Pane::Side, false) => tr("Side panel folded"),
+        }
+    }
+
     fn index(self) -> usize {
         match self {
             Pane::Sidebar => 0,
@@ -140,6 +159,8 @@ pub struct Live {
     narrow: [bool; 2],
     /// The keyboard goes to this pane's tab on the next frame (it opened over the page, or closed).
     focus: Option<Pane>,
+    /// The last fold or show, as a screen reader hears it.
+    said: Option<String>,
 }
 
 impl Live {
@@ -187,6 +208,9 @@ pub fn is_open(app: &CraftApp, pane: Pane) -> bool {
 /// Shows `pane` or folds it away: beside the page when there is room, which is remembered, and
 /// over the page when there isn't. The tab and the palette's commands both come here.
 pub fn set_open(app: &mut CraftApp, pane: Pane, open: bool) {
+    if is_open(app, pane) != open {
+        app.state.panes.said = Some(pane.said(open));
+    }
     let live = &mut app.state.panes;
     if live.narrow(pane) {
         let was = live.over == Some(pane);
@@ -207,6 +231,16 @@ pub fn set_open(app: &mut CraftApp, pane: Pane, open: bool) {
     }
 }
 
+/// Says through a live region that a pane was folded or shown, without moving the keyboard: the
+/// palette's commands change a pane away from where the keyboard is. Drawn on every frame once
+/// something has been said, so a screen reader hears each change.
+fn announce(ui: &mut Ui, app: &CraftApp) {
+    let Some(said) = &app.state.panes.said else { return };
+    let node = ui.interact(Rect::from_min_size(ui.cursor().min, Vec2::ZERO), Id::unique("pane-said"), Sense::hover());
+    node.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, said));
+    ui.ctx().accesskit_node_builder(node.id, |n| n.set_live(egui::accesskit::Live::Polite));
+}
+
 /// Closes the pane open over the page, if one is (Escape). Whether one was.
 pub fn close_over(app: &mut CraftApp) -> bool {
     match app.state.panes.over {
@@ -224,6 +258,7 @@ pub fn sidebar(app: &mut CraftApp, ui: &mut Ui, add: impl Fn(&mut CraftApp, &mut
     let ctx = ui.ctx().clone();
     let t = Tokens::get(&ctx);
     let body = ui.available_rect_before_wrap();
+    announce(ui, app);
     let narrow = !SIDEBAR.fits(body.width());
     app.state.panes.set_narrow(Pane::Sidebar, narrow);
     let over_t = slide(&ctx, Pane::Sidebar, app.state.panes.over == Some(Pane::Sidebar));
@@ -338,7 +373,7 @@ fn over(ctx: &egui::Context, app: &mut CraftApp, pane: Pane, at: Over, add: impl
         .show(ctx, |ui| {
             ui.set_clip_rect(room);
             ui.expand_to_include_rect(room);
-            ui.painter().rect_filled(room, 0.0, t.shadow.gamma_multiply(SCRIM * shown));
+            ui.painter().rect_filled(room, 0.0, scrim(&t).gamma_multiply(shown));
             // A click on the dimmed page closes the pane, and goes no further.
             if ui.interact(room, Id::unique(("pane-scrim", pane)), Sense::CLICK).clicked() {
                 set_open(app, pane, false);
@@ -376,9 +411,28 @@ fn tab_rect(pane: Pane, edge_x: f32, y: f32) -> Rect {
     Rect::from_min_size(pos2(left, y - TAB.y / 2.0), TAB)
 }
 
+/// `margin` for a page between the panes, wide enough at the sides that the tabs' targets, which
+/// reach into the page, never cover what is on it.
+pub fn clear_of_tabs(margin: egui::Margin) -> egui::Margin {
+    // How far a target reaches past a pane's edge (a folded side panel's, from the window's edge,
+    // reaches its whole width), and a little room after it.
+    let reach = (TARGET_W + TAB_GAP).round() as i8;
+    egui::Margin { left: margin.left.max(reach - TAB_IN as i8), right: margin.right.max(reach), ..margin }
+}
+
+/// Where the tab takes a click: the drawn tab, widened on the page's side (never over the pane's
+/// own contents) to a target of [`TARGET_W`].
+fn target_rect(pane: Pane, tab: Rect) -> Rect {
+    let more = (TARGET_W - tab.width()).max(0.0);
+    match pane {
+        Pane::Sidebar => Rect::from_min_max(tab.min, pos2(tab.right() + more, tab.bottom())),
+        Pane::Side => Rect::from_min_max(pos2(tab.left() - more, tab.top()), tab.max),
+    }
+}
+
 /// The tab, on a layer of its own over the page, so the part that stands out isn't covered.
 fn handle_area(ctx: &egui::Context, app: &mut CraftApp, pane: Pane, edge_x: f32, y: f32) {
-    let rect = tab_rect(pane, edge_x, y);
+    let rect = target_rect(pane, tab_rect(pane, edge_x, y));
     egui::Area::new(Id::unique(("pane-handle-area", pane)))
         .order(egui::Order::Middle)
         .fixed_pos(rect.min)
@@ -394,9 +448,10 @@ fn handle(ui: &mut Ui, app: &mut CraftApp, pane: Pane, edge_x: f32, y: f32) {
     let t = Tokens::get(ui.ctx());
     let open = is_open(app, pane);
     let rect = tab_rect(pane, edge_x, y);
-    ui.expand_to_include_rect(rect);
+    let target = target_rect(pane, rect);
+    ui.expand_to_include_rect(target);
     let id = Id::unique(("pane-handle", pane));
-    let resp = ui.interact(rect, id, Sense::click());
+    let resp = ui.interact(target, id, Sense::click());
     if app.state.panes.focus == Some(pane) {
         app.state.panes.focus = None;
         ui.memory_mut(|m| m.request_focus(id));
@@ -502,6 +557,22 @@ mod tests {
             assert!(lim.fits(lim.beside_from));
             assert!(!lim.fits(lim.beside_from - 1.0));
             assert!(lim.beside_from >= lim.min + lim.page_min, "at its least it leaves the page room");
+        }
+    }
+
+    /// In both themes the page under a pane open over it is plainly darker than the page itself.
+    #[test]
+    fn the_scrim_plainly_dims_the_page_in_both_themes() {
+        for kind in [theme::ThemeKind::Studio, theme::ThemeKind::StudioLight] {
+            let t = Tokens::for_kind(kind);
+            let page = t.canvas;
+            // A premultiplied colour over the page: what shows through is the page less the scrim's alpha.
+            let s = scrim(&t);
+            let keep = 1.0 - f32::from(s.a()) / 255.0;
+            let under = |c: u8, sc: u8| f32::from(c) * keep + f32::from(sc);
+            for (c, sc) in [(page.r(), s.r()), (page.g(), s.g()), (page.b(), s.b())] {
+                assert!(under(c, sc) <= f32::from(c) * 0.8, "{kind:?}: the page under the scrim is a fifth darker at least");
+            }
         }
     }
 }

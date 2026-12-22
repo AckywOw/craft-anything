@@ -7365,3 +7365,36 @@ fn the_panes_and_their_tabs_fit_the_smallest_window_and_200_percent() {
 fn pane_tab_label(app: &CraftApp, pane: Pane) -> String {
     pane.handle_label(panes::is_open(app, pane))
 }
+
+#[test]
+fn each_pane_s_tab_is_a_target_at_least_24_points_across_open_or_folded() {
+    let mut h = pane_harness(egui::vec2(1280.0, 820.0));
+    for fold in [false, true] {
+        h.state_mut().state.sidebar_folded = fold;
+        h.state_mut().state.side_folded = fold;
+        h.run_steps(SETTLE);
+        for pane in [Pane::Sidebar, Pane::Side] {
+            let tab = h.get_by_label(&pane_tab_label(h.state(), pane)).rect();
+            assert!(tab.width() >= 24.0 && tab.height() >= 24.0, "{pane:?}'s tab, folded {fold}, is {:?}", tab.size());
+        }
+    }
+}
+
+#[test]
+fn folding_a_pane_from_the_palette_is_said_without_moving_the_keyboard() {
+    let mut h = pane_harness(egui::vec2(1280.0, 820.0));
+    let said = |h: &Harness<'static, CraftApp>, words: &str| {
+        let node = h.get_by_label(words);
+        assert_eq!(node.accesskit_node().live(), egui::accesskit::Live::Polite, "{words} is said through a live region");
+    };
+    for (command, words) in [("Fold the side panel", "Side panel folded"), ("Show the side panel", "Side panel shown"), ("Fold the sidebar", "Sidebar folded")]
+    {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+        h.run_steps(2);
+        h.state_mut().state.palette.query = command.into();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(SETTLE);
+        said(&h, words);
+    }
+}
