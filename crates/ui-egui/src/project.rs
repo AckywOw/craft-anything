@@ -1442,14 +1442,27 @@ fn limit_note(ui: &mut Ui, text: String) -> egui::Response {
     ui.add(egui::Label::new(RichText::new(text).color(t.text_dim).size(theme::CAPTION).line_height(Some(theme::leading(theme::CAPTION)))).wrap())
 }
 
+/// The dialog with the build limits of the project in `root` (the More menu's "Build limits…").
+pub(crate) fn limits_modal(app: &mut CraftApp, ui: &mut Ui, root: &Path, close: &mut bool) {
+    let Some(ws) = app.workspace.clone().filter(|w| w.root == root) else {
+        *close = true;
+        return;
+    };
+    ui.label(theme::heading(tr("Build limits"), theme::SECTION));
+    ui.add_space(theme::space::MD);
+    limits_card(app, ui, &ws);
+    ui.add_space(theme::space::LG);
+    if widgets::primary(ui, "Done").clicked() {
+        *close = true;
+    }
+}
+
 /// The project's two build limits (#399, #2429), each with a way to change it through its tool:
 /// what builds billed to an API key may spend and what they were billed so far, and how long one
 /// of the builder's commands may run. Each says when the chosen builder isn't held by it.
 fn limits_card(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
     let m = &ws.manifest;
     let builder = app.resolve_builder(m.builder.as_deref()).and_then(|name| app.backends.iter().find(|b| b.name == name).cloned());
-    widgets::caption(ui, "Build limits");
-    ui.add_space(theme::space::SM);
     // The spending limit, and what API keys were billed so far.
     let limit = m.build_budget();
     let shown = limit.map_or_else(|| tr("No limit"), |usd| format!("${usd:.2}"));
@@ -1616,6 +1629,9 @@ fn folder_name(root: &std::path::Path) -> String {
 /// The side panel's width, and the room the screen needs to keep it beside the feed.
 const SIDE_W: f32 = 300.0;
 const SIDE_BESIDE: f32 = 860.0;
+/// A page shorter than this has a slimmer bar over it: the smallest window's is 480 points under
+/// the title bar, 220 at 200%.
+const SHORT_PAGE: f32 = 500.0;
 /// The least the feed keeps when a tall composer needs the room: a few lines, still scrollable.
 const MIN_FEED_HEIGHT: f32 = 80.0;
 /// Asks the project's prompt box to take the keyboard on its next frame.
@@ -1633,6 +1649,16 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     // clock and tally; a stale saved read must not replace them.
     app.usage.entry(ws.root.clone()).or_insert_with(|| crate::usage::ProjectClock::load(&ws.root));
     let t = Tokens::get(ui.ctx());
+    // Its name, status, result and rare actions, over the side panel and the feed alike. On a short
+    // page it is slimmer, so "Needs you" and the prompt box keep the height they need.
+    let (bar_size, bar_pad) = if ui.available_height() < SHORT_PAGE {
+        (theme::ControlSize::Small, egui::Margin::symmetric(theme::space::LG as i8, theme::space::XS as i8))
+    } else {
+        (theme::ControlSize::Medium, theme::pad::BAR)
+    };
+    egui::Panel::top("project-bar")
+        .frame(egui::Frame::new().fill(t.canvas).inner_margin(bar_pad))
+        .show(ui, |ui| crate::guard_ui(ui, "project bar", |ui| crate::project_bar::show(app, ui, &ws, bar_size)));
     // The project's details sit on the right, where there's room for them beside a readable
     // feed; in a narrow window they fold into the top of the feed instead.
     let beside = ui.available_width() >= SIDE_BESIDE;
@@ -1845,34 +1871,19 @@ fn side(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
     let t = Tokens::get(ui.ctx());
     ui.add_space(theme::space::MD);
     let m = &ws.manifest;
-    // What it is: its mark, its name and how it stands, then where it came from.
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(theme::ControlSize::Large.height()), egui::Sense::hover());
-        ui.painter().rect_filled(rect, t.radius, t.accent_soft);
-        icons::paint(ui, rect, make::project_icon(m), theme::icon::LG, t.accent_ink);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = theme::space::XS;
-            ui.add(egui::Label::new(theme::heading(&m.name, theme::CARD)).truncate());
-            let (label, fg, bg) = make::status_shown(app, ws, &t);
-            widgets::pill(ui, label, fg, bg);
-        });
-    });
+    // Its name, how it stands and what it made are in the bar over the page (`project_bar`);
+    // here, where it came from and what it is built with.
     if !matches!(m.target, TargetRef::None) {
-        ui.add_space(theme::space::MD);
         widgets::caption(ui, "From");
         ui.add(egui::Label::new(RichText::new(m.target.label()).color(t.text_dim)).truncate());
+        ui.add_space(theme::space::SM);
     }
     if !m.stack.is_empty() && !app.beginner() {
-        ui.add_space(theme::space::SM);
         widgets::caption(ui, "Built with");
         ui.label(RichText::new(&m.stack).color(t.text_dim));
+        ui.add_space(theme::space::SM);
     }
-    // The one thing to do with it, as wide as the panel.
-    if outcome(app).is_some() {
-        ui.add_space(theme::space::LG);
-        outcome_button(app, ui, ws, theme::ControlSize::Medium, true);
-    }
-    ui.add_space(theme::space::LG);
+    ui.add_space(theme::space::SM);
     if steps(app, ui, ws) {
         app.reset_usage(&ws.root);
     }
@@ -1916,7 +1927,6 @@ fn side(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
         {
             app.ask_pin(&ws.root);
         }
-        crate::manage::rows(app, ui, ws);
         if !app.beginner()
             && widgets::action_row(ui, "microscope", "Open in the workbench", false).on_hover_text(tr("The full toolset, evidence and logs.")).clicked()
         {
@@ -1931,25 +1941,20 @@ fn side(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
                 _ => app.ensure_rail_loaded(),
             }
         }
-        crate::manage::delete_row(app, ui, ws);
     });
-    ui.add_space(theme::space::LG);
-    // What its builds may spend and how long a command may run: set once, so below the actions.
-    widgets::card(&t).inner_margin(theme::pad::ROW).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        limits_card(app, ui, ws);
-    });
+    // Renaming, duplicating, the build limits and deleting are rare: they are in the bar's More
+    // menu, not here.
     ui.add_space(theme::space::LG);
 }
 
 /// How to see what was made: open the built site, or start the built program.
-enum Outcome {
+pub(crate) enum Outcome {
     Site,
     /// A program to start (a Godot project opens in Godot).
     Program,
 }
 
-fn outcome(app: &CraftApp) -> Option<Outcome> {
+pub(crate) fn outcome(app: &CraftApp) -> Option<Outcome> {
     if app.preview_url().is_some() || app.facts.site {
         return Some(Outcome::Site);
     }
@@ -1964,16 +1969,24 @@ fn outcome_words(kinds: &KindRegistry, ws: &Workspace) -> KindWords {
 }
 
 /// The button that shows the result ("Play the game"); a program starts only on this click.
-fn outcome_button(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, size: theme::ControlSize, wide: bool) {
+pub(crate) fn outcome_button(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, size: theme::ControlSize) {
     let Some(o) = outcome(app) else { return };
-    let w = outcome_words(&app.kinds, ws);
-    let button = widgets::Button::new(widgets::ButtonKind::Primary, w.button).icon(Some(w.icon)).size(size);
-    if ui.add(if wide { button.wide() } else { button }).clicked() {
+    if ui.add(outcome_widget(app, ws, size)).clicked() {
         match o {
             Outcome::Site => app.open_preview(&ui.ctx().clone()),
             Outcome::Program => app.play(ws),
         }
     }
+}
+
+fn outcome_widget(app: &CraftApp, ws: &Workspace, size: theme::ControlSize) -> widgets::Button<'static> {
+    let w = outcome_words(&app.kinds, ws);
+    widgets::Button::new(widgets::ButtonKind::Primary, w.button).icon(Some(w.icon)).size(size)
+}
+
+/// How wide [`outcome_button`] is drawn, or nothing when there is nothing to show yet.
+pub(crate) fn outcome_width(app: &CraftApp, ui: &Ui, ws: &Workspace, size: theme::ControlSize) -> f32 {
+    outcome(app).map_or(0.0, |_| outcome_widget(app, ws, size).width(ui))
 }
 
 /// Show a folder in the system file manager (a `file://` URL would open the browser instead).
@@ -2177,7 +2190,7 @@ fn feed(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, waiting: &[Note]) {
                     ui.label(theme::heading(tr(w.ready), theme::CARD));
                     ui.label(RichText::new(tr("Try it out, then ask below for any changes.")).color(t.text_dim));
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| outcome_button(app, ui, ws, theme::ControlSize::Large, false));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| outcome_button(app, ui, ws, theme::ControlSize::Large));
             });
         });
         ui.add_space(theme::space::MD);
@@ -3615,8 +3628,9 @@ mod tests {
         app.runs.stop_all();
     }
 
-    /// The side panel keeps to its width: a command time limit taken from Settings is long, and
-    /// beside its label it pushed the panel under the feed.
+    /// The build limits keep to the width they are given (once the side panel's, now the Build
+    /// limits dialog's): a command time limit taken from Settings is long, and beside its label it
+    /// pushed the panel under the feed.
     #[test]
     fn the_side_panels_limits_stay_within_its_width() {
         use egui_kittest::kittest::Queryable;

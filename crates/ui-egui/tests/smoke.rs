@@ -5,7 +5,7 @@ use craft_anything_engine::{Mode, TargetKind};
 use craft_anything_ui_egui::state::{ChatItem, FirstRunStep, RailKind, Screen};
 use craft_anything_ui_egui::{CraftApp, demo};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use std::time::{Duration, Instant};
 
 fn harness(make: impl FnOnce() -> CraftApp + 'static) -> Harness<'static, CraftApp> {
@@ -28,6 +28,20 @@ fn open_the_open_questions(h: &mut Harness<'static, CraftApp>) {
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(8);
+}
+
+/// Opens the project bar's More menu with a click.
+fn open_more(h: &mut Harness<'static, CraftApp>) {
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "More").click();
+    h.run_steps(3);
+}
+
+/// The More menu's entries, top to bottom, as screen readers find them.
+fn more_entries(h: &Harness<'static, CraftApp>) -> Vec<(String, egui::Rect)> {
+    let mut entries: Vec<(String, egui::Rect)> =
+        h.query_all_by_role(egui::accesskit::Role::MenuItem).filter_map(|n| n.accesskit_node().label().map(|l| (l.to_string(), n.rect()))).collect();
+    entries.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+    entries
 }
 
 /// The demo project with its open approval answered and its open question settled: nothing waits
@@ -909,6 +923,10 @@ fn a_project_page_changes_its_build_limits_through_their_tools() {
     });
     h.run_steps(2);
     let saved = |root: &std::path::Path| Workspace::open(root).unwrap().manifest;
+    // In their own dialog, from the bar's More menu.
+    open_more(&mut h);
+    h.get_by_label("Build limits…").click();
+    h.run_steps(3);
     h.get_by_role_and_label(Role::ComboBox, "Spending limit").click();
     h.run_steps(2);
     h.get_by_label("$25.00").click();
@@ -944,6 +962,9 @@ fn a_project_page_says_which_remote_builders_the_limit_can_hold() {
             a
         });
         h.run_steps(2);
+        open_more(&mut h);
+        h.get_by_label("Build limits…").click();
+        h.run_steps(3);
         let note = format!(
             "{name} runs on another computer over SSH. When a build starts, Craft Anything asks it what it is billed to: if it uses an API key, its reported spending counts against this limit (checked between the builder's turns, so one turn may go over; an agent that takes a budget cap also stops itself at what is left). Builds on a plan don't count."
         );
@@ -973,6 +994,9 @@ fn a_project_page_keeps_the_warning_for_a_remote_builder_that_cannot_be_asked() 
         a
     });
     h.run_steps(2);
+    open_more(&mut h);
+    h.get_by_label("Build limits…").click();
+    h.run_steps(3);
     assert!(
         h.query_by_label(
             "Gemini CLI runs on another computer over SSH, where Craft Anything can't ask whether it uses an API key, so this limit doesn't hold its builds."
@@ -3908,11 +3932,13 @@ fn a_tall_plan_leaves_the_project_controls_in_sight_in_the_smallest_window() {
 }
 
 /// A plan dragged tall, then capped by a small window, shrinks with the first Down on its divider.
+/// The window is a little taller than the smallest: there, under the project's bar, the capped plan
+/// is already shorter than its least height and has nothing to shrink.
 #[test]
 fn a_capped_plan_shrinks_with_the_first_step_of_its_divider() {
     use craft_anything_ui_egui::state::{FeedItem, PlanStatus, PlanStep};
     const DIVIDER: &str = "Drag to give the plan more or less room; double-click to reset";
-    let mut h = harness_sized(egui::vec2(760.0, 520.0), || {
+    let mut h = harness_sized(egui::vec2(760.0, 580.0), || {
         let mut app = demo::app(demo::engine(Mode::Beginner, true));
         demo::fill_project(&mut app);
         nothing_waiting(&mut app);
@@ -5674,7 +5700,8 @@ fn a_project_is_renamed_duplicated_and_deleted_from_its_page() {
         a
     });
     settle(&mut h);
-    h.get_by_label("Rename").click();
+    open_more(&mut h);
+    h.get_by_label("Rename…").click();
     h.run_steps(2);
     assert_eq!(h.state().state.modal, Some(Modal::Rename(root.clone())));
     h.state_mut().state.rename_input = "Snake II".into();
@@ -5685,11 +5712,13 @@ fn a_project_is_renamed_duplicated_and_deleted_from_its_page() {
     assert!(wait(&mut h, |a| a.workspace.as_ref().is_some_and(|w| w.manifest.name == "Snake II")), "renamed through project_rename");
 
     settle(&mut h);
+    open_more(&mut h);
     h.get_by_label("Duplicate").click();
     assert!(wait(&mut h, |a| a.projects.iter().any(|w| w.manifest.name == "Snake II copy")), "the copy is listed");
 
     settle(&mut h);
-    h.get_by_label("Delete the project").click();
+    open_more(&mut h);
+    h.get_by_label("Delete…").click();
     h.run_steps(2);
     h.get_by_label("Delete Snake II?");
     h.get_by_label("Delete it").click();
@@ -5713,6 +5742,198 @@ fn messages_float_over_the_screen_and_an_error_isnt_replaced() {
     h.get_by_label("Couldn't save the settings.");
     h.get_by_label("Opened example.com");
     assert_eq!(h.get_by_label("Ask for a change").rect(), before, "the screen under the messages doesn't move");
+}
+
+/// The demo project, finished, with nothing waiting and a website to open: the bar has all it can.
+fn finished_site() -> CraftApp {
+    let mut a = demo::app(demo::engine(Mode::Beginner, true));
+    demo::fill_project(&mut a);
+    nothing_waiting(&mut a);
+    a.facts.site = true;
+    a
+}
+
+/// One of the bar's controls: the node with `label` on the More button's row.
+fn on_bar(h: &Harness<'static, CraftApp>, label: &str) -> Option<egui::Rect> {
+    let more = h.get_by_role_and_label(egui::accesskit::Role::Button, "More").rect();
+    h.query_all_by_label(label).map(|n| n.rect()).find(|r| (r.center().y - more.center().y).abs() < more.height() / 2.0)
+}
+
+/// R2.14: the bar over the project's page has its name, its status, the button that shows what it
+/// made and More; the side panel no longer has the status, the result button or the rare actions,
+/// and the window's title bar no longer names the project a second time.
+#[test]
+fn the_project_bar_has_the_status_and_result_and_the_side_panel_lost_them() {
+    use egui::accesskit::Role;
+    let mut h = harness(finished_site);
+    h.run_steps(5);
+    let more = h.get_by_role_and_label(Role::Button, "More").rect();
+    let name = h.get_by_role_and_label(Role::Heading, "example.com").rect();
+    let status = on_bar(&h, "Ready").expect("the status is in the bar");
+    let result = on_bar(&h, "Open the website").expect("the result button is in the bar");
+    assert!(on_bar(&h, "example.com").is_some(), "the name is in the bar");
+    assert!(
+        name.right() <= status.left() && status.right() <= result.left() && result.right() <= more.left(),
+        "left to right: name {name:?}, status {status:?}, result {result:?}, More {more:?}"
+    );
+    let side = h.get_by_label("Progress").rect();
+    assert!(more.bottom() <= side.top(), "the bar is over the side panel");
+    assert_eq!(h.query_all_by_label("example.com").count(), 1, "the project is named once on the page");
+    // The status once, in the bar, and no second button shows the result beside the feed (the
+    // finish card in the feed keeps its own).
+    assert_eq!(h.query_all_by_label("Ready").count(), 1, "the status is said once");
+    assert!(
+        h.query_all_by_label("Open the website").filter(|n| n.rect().top() > more.bottom()).all(|n| n.rect().right() < side.left()),
+        "no result button in the side panel"
+    );
+    for gone in ["Rename", "Rename…", "Duplicate", "Delete the project", "Delete…", "Build limits…", "Spending limit", "Command time limit"] {
+        assert!(h.query_by_label(gone).is_none(), "{gone} is not on the page until More is opened");
+    }
+}
+
+/// The rare actions are in the More menu, delete last and apart from the rest, and the button says
+/// whether its menu is open.
+#[test]
+fn the_more_menu_holds_the_rare_actions_with_delete_last() {
+    use egui::accesskit::Role;
+    let mut h = harness(finished_site);
+    h.run_steps(5);
+    assert_eq!(h.get_by_role_and_label(Role::Button, "More").accesskit_node().data().is_expanded(), Some(false), "it says it is closed");
+    open_more(&mut h);
+    assert_eq!(h.get_by_role_and_label(Role::Button, "More").accesskit_node().data().is_expanded(), Some(true), "it says it is open");
+    let entries = more_entries(&h);
+    let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["Rename…", "Duplicate", "Build limits…", "Delete…"], "the rare actions, delete last");
+    let gap = |a: usize, b: usize| entries[b].1.top() - entries[a].1.bottom();
+    assert!(gap(2, 3) > gap(0, 1), "delete is set apart from the rest: {entries:?}");
+}
+
+/// The More button is reached by Tab after the result button, opens with Enter or Space onto its
+/// first entry, the arrow keys move in it, and Esc closes it, gives the keyboard back to the button
+/// and leaves the page where it was.
+#[test]
+fn the_more_menu_works_by_keyboard_and_esc_returns_to_its_button() {
+    use egui::accesskit::Role;
+    let mut h = harness(finished_site);
+    h.run_steps(5);
+    let more = |h: &Harness<'static, CraftApp>| h.get_by_role_and_label(Role::Button, "More").accesskit_node().data().is_expanded();
+    let result = on_bar(&h, "Open the website").expect("the result button is in the bar");
+    h.query_all_by_label("Open the website").find(|n| n.rect() == result).expect("the bar's result button").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "More").is_focused(), "Tab goes from the result button to More");
+    for open_with in [egui::Key::Enter, egui::Key::Space] {
+        h.key_press(open_with);
+        h.run_steps(4);
+        assert_eq!(more(&h), Some(true), "{open_with:?} opens the menu");
+        assert!(h.get_by_role_and_label(Role::MenuItem, "Rename…").is_focused(), "{open_with:?}: the keyboard is on the first entry");
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(Role::MenuItem, "Duplicate").is_focused(), "Down moves to the next entry");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+        assert!(h.query_all_by_role(Role::MenuItem).next().is_none(), "Esc closes the menu");
+        assert_eq!(more(&h), Some(false));
+        assert!(h.get_by_role_and_label(Role::Button, "More").is_focused(), "and gives the keyboard back to More");
+        assert_eq!(h.state().state.screen, Screen::Project, "Esc in the menu doesn't leave the page");
+    }
+}
+
+/// In the smallest window, and at 200% there, the bar's parts stay in order inside the window: the
+/// name is cut short (and named whole) before a button loses its words.
+#[test]
+fn a_narrow_window_cuts_the_project_name_before_the_bar_s_buttons() {
+    use egui::accesskit::Role;
+    let long = "A project with a name much longer than any window has room for".to_string();
+    let named = long.clone();
+    let mut h = harness_sized(egui::vec2(760.0, 520.0), move || {
+        let mut a = finished_site();
+        if let Some(ws) = a.workspace.as_mut() {
+            ws.manifest.name = named;
+        }
+        a
+    });
+    for zoom in [1.0, 2.0] {
+        h.ctx.set_zoom_factor(zoom);
+        h.run_steps(6);
+        let width = h.ctx.content_rect().width();
+        let name = h.get_by_role_and_label(Role::Heading, &long).rect();
+        let status = on_bar(&h, "Ready").expect("the status is in the bar");
+        let result = on_bar(&h, "Open the website").expect("the result button is in the bar");
+        let more = h.get_by_role_and_label(Role::Button, "More").rect();
+        assert!(
+            name.right() <= status.left() + 0.5 && status.right() <= result.left() + 0.5 && result.right() <= more.left() + 0.5 && more.right() <= width + 0.5,
+            "at {zoom}x nothing overlaps or runs out of the window ({width}): {name:?} {status:?} {result:?} {more:?}"
+        );
+        let shapes = &h.output().shapes;
+        let painted = |text: &str| {
+            shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.galley.clone()),
+                _ => None,
+            })
+        };
+        assert!(painted(&long).expect("the name is painted").elided, "at {zoom}x the name is cut short");
+        assert!(painted("Open the website").is_some(), "at {zoom}x the result button keeps its words");
+        if zoom == 1.0 {
+            assert!(painted("More").is_some(), "with room for a short name, More keeps its word");
+        }
+    }
+}
+
+/// Each entry of the More menu runs its command: the palette's command of the same name does the
+/// same, through the project's tools. Away from a project there is nothing for them to act on.
+#[test]
+fn the_more_menu_and_the_palette_run_the_same_project_commands() {
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    use craft_anything_ui_egui::state::Modal;
+    let d = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(d.path(), "Snake", "A snake game", TargetRef::None).unwrap();
+    let root = ws.root.clone();
+    let dir = d.path().to_path_buf();
+    let mut h = harness(move || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.settings.projects_dir = Some(dir);
+        a.open_workspace(ws);
+        a
+    });
+    settle(&mut h);
+    let palette = |h: &mut Harness<'static, CraftApp>, command: &str| {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+        h.run_steps(2);
+        h.state_mut().state.palette.query = command.into();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+    };
+    for (entry, command, asks) in [
+        ("Rename…", "Rename this project…", Modal::Rename(root.clone())),
+        ("Build limits…", "This project's build limits…", Modal::Limits(root.clone())),
+        ("Delete…", "Delete this project…", Modal::Delete(root.clone())),
+    ] {
+        open_more(&mut h);
+        h.get_by_label(entry).click();
+        h.run_steps(3);
+        assert_eq!(h.state().state.modal, Some(asks.clone()), "{entry} asks first");
+        h.state_mut().state.modal = None;
+        h.run_steps(2);
+        palette(&mut h, command);
+        assert_eq!(h.state().state.modal, Some(asks), "{command} does what {entry} does");
+        h.state_mut().state.modal = None;
+        h.run_steps(2);
+    }
+    // Duplicate goes through project_duplicate from either.
+    open_more(&mut h);
+    h.get_by_label("Duplicate").click();
+    assert!(wait(&mut h, |a| a.projects.iter().filter(|w| w.manifest.name.starts_with("Snake copy")).count() == 1), "the menu's copy is listed");
+    settle(&mut h);
+    palette(&mut h, "Duplicate this project");
+    assert!(wait(&mut h, |a| a.projects.iter().filter(|w| w.manifest.name.starts_with("Snake copy")).count() == 2), "the palette's copy too");
+    // Home: no project's page is open, so nothing is renamed or asked.
+    h.state_mut().state.screen = Screen::Home;
+    h.run_steps(2);
+    palette(&mut h, "Rename this project…");
+    assert_eq!(h.state().state.modal, None, "nothing to rename away from a project's page");
 }
 
 #[test]

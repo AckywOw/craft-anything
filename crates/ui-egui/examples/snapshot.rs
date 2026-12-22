@@ -576,4 +576,33 @@ fn main() {
             a
         });
     }
+    // The project's bar with a website to open, and its More menu open.
+    let finished_site = || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        demo::fill_project(&mut a);
+        a.facts.site = true;
+        a
+    };
+    if want("zz-more-menu-open") {
+        render_then(&out, "zz-more-menu-open", w, h, scale, finished_site, |harness| {
+            use egui_kittest::kittest::Queryable as _;
+            harness.get_by_role_and_label(egui::accesskit::Role::Button, "More").click();
+            harness.step();
+            // The menu fades in on the clock.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            for _ in 0..12 {
+                harness.step();
+            }
+        });
+    }
+    // The smallest window with a long name: the name is cut short before the buttons lose words.
+    if want("zz-narrow-title-bar") {
+        render(&out, "zz-narrow-title-bar", 760.0, 520.0, scale, move || {
+            let mut a = finished_site();
+            if let Some(ws) = a.workspace.as_mut() {
+                ws.manifest.name = "A project with a name much longer than any window has room for".into();
+            }
+            a
+        });
+    }
 }

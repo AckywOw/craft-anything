@@ -95,6 +95,7 @@ const ACTIONS: &[Action] = &[
     a("set_generate_assets", "let a game's builder generate pictures and 3D models, or not", Tool(&["project_assets_allow"])),
     a("Project › Open folder", "show the project folder in the file manager",  Tool(&["project_open_folder"])),
     a("Project › Details",   "switch to the Experienced workbench",            UiOnly("a view switch")),
+    a("Project bar › More",  "open the menu of a project's rare actions (rename, duplicate, build limits, delete)", UiOnly("a menu; each entry is its own row: rename_project, duplicate_project, set_build_budget, set_command_limit, delete_project")),
 
     // ---- Engines, Deep mode and assets --------------------------------------------------------
     a("refresh_game_engines","which game engines are on this computer",        Tool(&["engines_list"])),

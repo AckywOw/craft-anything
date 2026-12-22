@@ -674,8 +674,15 @@ pub fn ago(ms: u64) -> String {
 /// A project's status as the app shows it: waiting its turn, interrupted (its run stopped
 /// part-way: the app or the computer closed), or the one it saved. (label, text, fill).
 pub fn status_shown(app: &CraftApp, ws: &craft_anything_engine::workspace::Workspace, t: &Tokens) -> (&'static str, egui::Color32, egui::Color32) {
+    let (label, look) = status_of(app, ws);
+    let (fg, bg) = status_colors(t, look);
+    (label, fg, bg)
+}
+
+/// [`status_shown`]'s label, and the status whose look it takes.
+pub fn status_of(app: &CraftApp, ws: &craft_anything_engine::workspace::Workspace) -> (&'static str, Status) {
     let s = ws.manifest.status;
-    let (label, look) = if app.asking.contains(&ws.root) {
+    if app.asking.contains(&ws.root) {
         ("Needs you", Status::NeedsYou)
     } else if app.runs.position(&ws.root).is_some() {
         ("Waiting", s)
@@ -683,9 +690,7 @@ pub fn status_shown(app: &CraftApp, ws: &craft_anything_engine::workspace::Works
         ("Interrupted", Status::NeedsYou)
     } else {
         (s.label(), s)
-    };
-    let (fg, bg) = status_colors(t, look);
-    (label, fg, bg)
+    }
 }
 
 pub fn status_colors(t: &Tokens, s: Status) -> (egui::Color32, egui::Color32) {

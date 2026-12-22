@@ -161,8 +161,9 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             app.state.screen = Screen::Home;
         }
         ui.label(theme::label_text("Craft Anything", theme::LABEL * s).color(t.text).strong());
+        // A project's page names it in its own bar, with its status (`project_bar`).
         let in_project = app.state.screen == Screen::Project;
-        let project = if in_project { app.workspace.as_ref().map(|w| w.manifest.name.clone()) } else { app.view.project.clone() };
+        let project = if in_project { None } else { app.view.project.clone() };
         let target = if in_project { None } else { app.view.active_target().map(|t| (t.name.clone(), t.kind)) };
         if project.is_some() || target.is_some() {
             // Room either side of the divider, so the app's name and what's open read apart.

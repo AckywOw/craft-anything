@@ -1,4 +1,5 @@
-//! Rename, duplicate and delete a project, from its row in the sidebar (right-click) or its page.
+//! Rename, duplicate and delete a project, from its row in the sidebar (right-click) or its page's
+//! More menu (`project_bar`).
 //! Each goes through its tool (project_rename, project_duplicate, project_delete), as the CLI and
 //! MCP clients do; deleting asks first and says what stays.
 
@@ -68,7 +69,7 @@ impl CraftApp {
 /// The right-click menu on a project in the sidebar.
 pub fn menu(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
     if widgets::menu_item(ui, false, tr("Rename…")).clicked() {
-        ask_rename(app, ws);
+        ask_rename(app, &ws.root);
         ui.close();
     }
     if widgets::menu_item(ui, false, tr("Duplicate")).clicked() {
@@ -87,26 +88,11 @@ pub fn menu(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
     }
 }
 
-/// The same, as quiet links on the project's page.
-pub fn rows(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
-    if widgets::action_row(ui, "file", "Rename", false).clicked() {
-        ask_rename(app, ws);
-    }
-    if widgets::action_row(ui, "copy", "Duplicate", false).on_hover_text(tr("A copy to try something else from here.")).clicked() {
-        app.duplicate_project(&ws.root);
-    }
-}
-
-/// The row that deletes the project: last in its list, and not there while it builds.
-pub fn delete_row(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
-    if !app.runs.is_busy(&ws.root) && widgets::action_row(ui, "trash-2", "Delete the project", true).clicked() {
-        app.state.modal = Some(Modal::Delete(ws.root.clone()));
-    }
-}
-
-fn ask_rename(app: &mut CraftApp, ws: &Workspace) {
-    app.state.rename_input = ws.manifest.name.clone();
-    app.state.modal = Some(Modal::Rename(ws.root.clone()));
+/// Ask for a new name for the project in `root`, starting from the one it has.
+pub(crate) fn ask_rename(app: &mut CraftApp, root: &Path) {
+    let Some(name) = project(app, root).map(|w| w.manifest.name.clone()) else { return };
+    app.state.rename_input = name;
+    app.state.modal = Some(Modal::Rename(root.to_path_buf()));
 }
 
 fn project<'a>(app: &'a CraftApp, root: &Path) -> Option<&'a Workspace> {

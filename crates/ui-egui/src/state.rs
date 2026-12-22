@@ -418,6 +418,9 @@ pub enum Modal {
     Rename(PathBuf),
     /// Delete the project in this folder? (Asked, since it can't be undone.)
     Delete(PathBuf),
+    /// The build limits of the project in this folder: what its builds may spend and how long one
+    /// of the builder's commands may run.
+    Limits(PathBuf),
     /// Pin the open project's build: frozen or light (`UiState::pin_draft`).
     Pin,
     /// A new name for a pin (project folder, pin id).
