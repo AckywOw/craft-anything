@@ -86,6 +86,7 @@ Issues are ranked by people affected and how badly, after leaving out what's alr
 | 3 | R2.7, R2.8 | — | Small gaps left in finished work |
 | 3 | R2.9 Everyday use, R2.10 Pinned builds | — | Open to anyone at any time; most lines stand alone |
 | 3 | R2.11 Project goals, R2.12 More asset providers | R2.9's build lock (R2.11); R5.3's spending decision (R2.12's limits) | Goals from two wide PRs (#416, #503), taken on a line at a time |
+| 3 | R2.13 Projects in git, R2.14 The project page, redesigned | R2.14's "go back to this version" waits for R2.13 | R2.14 goes in its listed order, feed first; R2.13 starts with its decision |
 | 3 | R1.5 | — | Small leftovers |
 | Any | M3: R3.3, R3.9, R3.11 | — | Open lane |
 | Later | R4.1 macOS CLI | **decision** | Not before M5 |
@@ -3004,6 +3005,14 @@ Gaps found while using the app for real projects.
 - [x] Esc closes the Check for Updates window, after Settings or a dialog drawn over it; only the
       mouse could close it (#2957). An update that is installing keeps it open
       — claimed: justinjohn0306, branch bugfix/r2.9-esc-update-window
+- [x] The project page's open questions past the first five were a plain "and {n} more" that
+      couldn't be opened, so Simple mode never showed them (#3104). "Show {n} more" unfolds them in
+      place and "Show fewer" folds them back, by keyboard or click
+      — claimed: tanish2k09, branch bugfix/r2.9-open-questions-show-all
+- [x] `build-activity.log`'s lines had UTC times with nothing on the line saying so, so they looked
+      wrong to anyone outside UTC (#1206, first point). Times are now the computer's local time:
+      each run's header gives the date and the offset from UTC, and a line says when it changes
+      — claimed: tanish2k09, branch bugfix/r2.9-activity-log-local-time
 
 ### R2.10 Pinned builds
 Owner: maintainers · Status: in progress
@@ -3103,6 +3112,85 @@ per PR.
 - [ ] A live run of each provider with a real key (R5.7)
 
 ---
+
+### R2.13 Projects in git
+Owner: maintainers · Status: todo
+A project's work is kept in git, so a person can go back to an earlier round, start from code
+that already exists and share what the builder makes (#1789). Today `app/` is described as its
+own git repository, but nothing creates one or commits to it. A line per PR; engine and tools
+first, then the CLI, then the desktop app.
+- [ ] **decision**: how git is run. The system's `git` through `platform::process`, with a plain
+      message and no git features when it isn't installed, or a library (its licence must be on
+      standards/licences.md first)
+- [ ] A new project's `app/` becomes a local git repository by default, with Craft Anything's
+      own files (`craft.json`, logs, the builder's conversation, captures) kept out of it. A
+      `project_git_show` tool reports the branch, uncommitted changes and, with a remote, how far
+      ahead or behind it is, with its headless parity row
+- [ ] A commit after each check round, with the round's change list in plain words as its
+      message. A setting turns it off. Nothing is pushed without the `publish` approval
+- [ ] Start a project from a repository: clone a base to build on, or point the project at an
+      existing repository, which may be empty. Its own path in the Make flow and in the CLI
+- [ ] "Go back to this version" on a check round: the tool first, then the action in the
+      project page's Checks tab (R2.14). It never discards uncommitted work without saying so
+- [ ] With a remote: fetch before a round, and stop with a message when the builder's work and
+      the remote's would conflict, instead of overwriting either
+- [ ] Build on a branch, so the main branch stays as it was until the person merges
+
+### R2.14 The project page, redesigned
+Owner: maintainers · Status: in progress
+The project page reads as a wall of text, nothing on it can be resized or folded, and what
+needs the person can scroll out of sight. This item rebuilds it in six steps, feed first, and
+adds the features that came out of the design review. Rules for every line: behaviour tests
+that fail without the change; both themes; keyboard, with the accessibility tree read alongside
+each screenshot (AGENTS.md rule 21); every action also a registered command; English strings
+only. No default shortcut may collide with the operating system, a text field's editing keys or
+an input method, and a test of the command table enforces that. The redesign reaches `main` as
+one pull request from `feature/r2.14-project-page-redesign`: each line is built on its own
+branch and merged into that one after review and green checks.
+- [ ] Feed items get a stable id and the time they were made, in `feed.json` with its version
+      raised; older files still open. Fold state, pinning and jumping to an item need both
+      — in PR #3197
+- [ ] Colour and surface tokens: four surface levels with steps of at least 1.15:1, three named
+      shadows, an `info` role and soft variants of success, warning and danger in place of
+      hand-made tints, `warning` and the confidence colours under the contrast test, and motion
+      times as named values with a **Reduce motion** setting that follows the system
+- [ ] The feed, readable: a mark and a name per speaker, the builder's prose without a box, the
+      work between two pieces of prose folded into one line with a plain-word summary (files
+      changed, problems fixed, time), long prose folded past a height, and "jump to latest".
+      Items on screen ease in when a project opens; nothing off screen animates
+- [ ] One docked region above the prompt box, capped at about 40% of the pane: the plan as one
+      line while something is pending, a "needs you" summary of questions and approvals that
+      jumps to the full card in the feed, open questions listed in it with "Answer" and "You
+      decide", each approval explained in one sentence with a risk level, and Stop beside Send
+      while a build runs. It works at the smallest window and at 200% zoom, and no keystroke
+      typed into a text field can grant an approval
+- [ ] The title bar carries the project's status, the result button and a labelled "more"
+      button holding the rare actions (rename, duplicate, limits, export a build report, delete
+      last); the side panel loses them
+- [ ] The side panel can be resized and folded with a handle on its edge, as can the sidebar;
+      widths are remembered; in a narrow window a pane slides over the feed instead of being
+      poured into it
+- [ ] Per round, the engine records the files and lines changed, time, tokens and cost, and a
+      change list in plain words that the builder writes at the end of its turn, checked
+      against the files that changed; the project's tools return them
+- [ ] The side panel as Overview and Checks. Overview: stage with a plain "what is happening
+      now" line, elapsed time and a stall warning; likeness with its history across checks;
+      rounds, files changed, time and cost. Checks: each round with its two pictures side by
+      side and a swipe divider, requirements met and not, and what changed
+- [ ] Keyboard: one command table that the palette, menus and tooltips read; shortcuts shown in
+      the palette; search in the feed, focus the prompt box, move between panes; typing with
+      nothing focused goes to the prompt box; chords that start with the palette's own key and
+      keep the modifier held. Enter and Ctrl+Enter keep sending
+- [ ] One notice component in place of the nine styles; one selection style per kind of
+      control; one icon per meaning, every icon from the one pack the app ships (Lucide, at
+      the theme's one stroke weight), none drawn by hand, each added file with its provenance
+- [ ] Suggested next requests after a build finishes
+- [ ] Estimated cost and time before Start, on the Make screen
+- [ ] "Tell me when it needs me": notification settings
+- [ ] Sample projects on an empty home page
+- [ ] Queue a follow-up while a build runs, shown in the docked region
+- [ ] Advanced mode: links from the builder's prose to the workbench item it is about; the
+      outline of messages, filters and pinning
 
 ## M3 Engine depth
 
@@ -4839,6 +4927,17 @@ Owner: open · Status: in progress
       declared secrets redacted where the tool has hidden values. Fake-CDP regressions cover all
       four
       — claimed: AlexJoaquimPereira, branch bugfix/r3.13-remaining-page-dialogs
+- [x] A website project's original capture stored the browser's new-tab page instead of the site
+      (#3151): with the private browser, `web_site_open` and `web_site_capture` each took the first
+      page the browser listed, which is the one active last and can be its own new-tab page. The
+      website tools now use the tab `web_site_open` loaded the site in, and a capture of a page of
+      the browser's own (a non-http(s) address, or Edge's or Chrome's new-tab page on the web) is
+      refused with words that say so; a site that redirected elsewhere is still captured
+      — claimed: tanish2k09, branch bugfix/r3.13-capture-the-page-that-was-opened
+- [ ] The other browser tools that look at the site `web_site_open` opened in the private browser
+      (`web_page_show`, `web_page_screenshot_take`, walkthroughs…, through `Browser::resolve` in
+      `web_common.rs`) still default to the first page the browser lists, so they can read its
+      new-tab page as #3151's capture did: default them to the tab the site was opened in
 
 ---
 

@@ -1095,7 +1095,7 @@ pub enum Thumb {
 
 /// How a step of the plan is shown. A step a run left open is "Stopped here" between runs (#504);
 /// while a run works it is still to do, not where that run stopped (#3096).
-fn plan_status_shown(status: PlanStatus, working: bool) -> PlanStatus {
+pub(crate) fn plan_status_shown(status: PlanStatus, working: bool) -> PlanStatus {
     if working && status == PlanStatus::Stopped { PlanStatus::Todo } else { status }
 }
 
@@ -1168,51 +1168,59 @@ fn checklist(ui: &mut Ui, steps: &[PlanStep], t: &Tokens, began: Option<std::tim
             });
         });
         ui.add_space(theme::space::SM);
-        let list =
-            egui::ScrollArea::vertical().id_salt("plan-steps").max_height(height).min_scrolled_height(height).auto_shrink([false, true]).show(ui, |ui| {
-                for s in steps {
-                    let status = plan_status_shown(s.status, began.is_some());
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
-                        match status {
-                            PlanStatus::Done => {
-                                ui.painter().circle_filled(r.center(), 7.0, t.success);
-                                icons::paint(ui, r.shrink(4.0), "check", theme::icon::XS, t.canvas);
-                            }
-                            PlanStatus::Doing => {
-                                ui.painter().circle_stroke(r.center(), 6.5, egui::Stroke::new(1.5, t.accent));
-                                ui.painter().circle_filled(r.center(), 3.0, t.accent);
-                            }
-                            PlanStatus::Todo => {
-                                ui.painter().circle_stroke(r.center(), 6.5, egui::Stroke::new(1.0, t.field_border));
-                            }
-                            // #504: a run ended with this step open.
-                            PlanStatus::Stopped => {
-                                ui.painter().circle_stroke(r.center(), 6.5, egui::Stroke::new(1.5, t.warning));
-                                ui.painter().circle_filled(r.center(), 3.0, t.warning);
-                            }
-                        }
-                        let text = RichText::new(&s.text).size(theme::BODY);
-                        let text = match status {
-                            PlanStatus::Done => text.color(t.text_faint).strikethrough(),
-                            PlanStatus::Doing => text.color(t.text).strong(),
-                            PlanStatus::Todo => text.color(t.text_dim),
-                            PlanStatus::Stopped => text.color(t.text_dim),
-                        };
-                        let resp = ui.add(egui::Label::new(text).wrap());
-                        if status == PlanStatus::Stopped {
-                            // Sighted users get the warning marker above; screen readers
-                            // get the status through the accessible label and the text.
-                            let name = format!("{}: {}", s.text, tr("Stopped here"));
-                            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
-                            ui.label(RichText::new(tr("Stopped here")).size(theme::SMALL).color(t.warning));
-                        }
-                    });
-                }
-            });
+        let list = egui::ScrollArea::vertical()
+            .id_salt("plan-steps")
+            .max_height(height)
+            .min_scrolled_height(height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| plan_steps(ui, steps, t, began.is_some()));
         ui.data_mut(|d| d.insert_temp(shown_id, list.inner_rect.height()));
     });
     folded
+}
+
+/// The plan's steps, one row each: done, doing, to do, or where a run stopped. `working`: the
+/// build is running, so a stopped step reads as to do.
+pub(crate) fn plan_steps(ui: &mut Ui, steps: &[PlanStep], t: &Tokens, working: bool) {
+    for s in steps {
+        let status = plan_status_shown(s.status, working);
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
+            match status {
+                PlanStatus::Done => {
+                    ui.painter().circle_filled(r.center(), 7.0, t.success);
+                    icons::paint(ui, r.shrink(4.0), "check", theme::icon::XS, t.canvas);
+                }
+                PlanStatus::Doing => {
+                    ui.painter().circle_stroke(r.center(), 6.5, egui::Stroke::new(1.5, t.accent));
+                    ui.painter().circle_filled(r.center(), 3.0, t.accent);
+                }
+                PlanStatus::Todo => {
+                    ui.painter().circle_stroke(r.center(), 6.5, egui::Stroke::new(1.0, t.field_border));
+                }
+                // #504: a run ended with this step open.
+                PlanStatus::Stopped => {
+                    ui.painter().circle_stroke(r.center(), 6.5, egui::Stroke::new(1.5, t.warning));
+                    ui.painter().circle_filled(r.center(), 3.0, t.warning);
+                }
+            }
+            let text = RichText::new(&s.text).size(theme::BODY);
+            let text = match status {
+                PlanStatus::Done => text.color(t.text_faint).strikethrough(),
+                PlanStatus::Doing => text.color(t.text).strong(),
+                PlanStatus::Todo => text.color(t.text_dim),
+                PlanStatus::Stopped => text.color(t.text_dim),
+            };
+            let resp = ui.add(egui::Label::new(text).wrap());
+            if status == PlanStatus::Stopped {
+                // Sighted users get the warning marker above; screen readers
+                // get the status through the accessible label and the text.
+                let name = format!("{}: {}", s.text, tr("Stopped here"));
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
+                ui.label(RichText::new(tr("Stopped here")).size(theme::SMALL).color(t.warning));
+            }
+        });
+    }
 }
 
 /// What the Project screen shows from the project's files, read on a worker when the project
@@ -1612,6 +1620,8 @@ const SIDE_BESIDE: f32 = 860.0;
 const MIN_FEED_HEIGHT: f32 = 80.0;
 /// Asks the project's prompt box to take the keyboard on its next frame.
 const FOCUS_PROMPT: &str = "project-focus-prompt";
+/// How far down the composer the prompt box ends, measured each frame.
+const PROMPT_BOX_BOTTOM: &str = "project-prompt-box-bottom";
 
 pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     let Some(ws) = app.workspace.clone() else {
@@ -1654,8 +1664,39 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // A pinned plan's steps get what's left after everything else, so in a small window they
         // scroll instead of pushing the prompt box's controls out of sight.
         let plan_shown = ui.data(|d| d.get_temp::<f32>(egui::Id::unique(PLAN_SHOWN))).unwrap_or(PLAN_HEIGHT);
-        let limits = Room { pane: available, text: text_limit, plan: (room_for_feed_and_composer - min_feed - (comp_h - plan_shown)).max(0.0) };
-        let feed_h = (room_for_feed_and_composer - comp_h).max(min_feed);
+        // What needs the person sits between the feed and the composer, at most its share of the
+        // pane, and gives way to the composer before the feed does (it scrolls inside itself). Its
+        // height is measured each frame, like the composer's, and the feed gets the rest.
+        let pending = crate::needs_you::pending(&app.state.feed);
+        // "Go to what needs you": the keyboard goes to the region's first entry, never to a choice.
+        if std::mem::take(&mut app.state.focus_needs_you) && !crate::needs_you::ask_focus(ui.ctx(), &ws.root, &app.state.feed) {
+            app.toast(tr("Nothing needs you right now."), false);
+        }
+        let region_id = egui::Id::unique(("needs-you-height", &ws.root));
+        // The prompt box itself (and what's above it in the composer) is never squeezed; the rows
+        // under it scroll in the composer as before. Measured on the frame before, like `comp_h`.
+        let comp_must = ui.data(|d| d.get_temp::<f32>(egui::Id::unique(PROMPT_BOX_BOTTOM))).unwrap_or(comp_h).min(comp_h);
+        let region_gap = theme::space::SM + ui.spacing().item_spacing.y;
+        let region_cap = if pending.is_empty() {
+            0.0
+        } else {
+            let share = crate::needs_you::SHARE * available;
+            // With room for everything, what the feed can spare; in a small window, at least the
+            // region's floor, taken from the feed, but never from the prompt box.
+            let spare = room_for_feed_and_composer - comp_h - min_feed - region_gap;
+            let most = (room_for_feed_and_composer - comp_must - region_gap).max(0.0);
+            spare.max(crate::needs_you::floor().min(most)).min(share).min(most)
+        };
+        let region_h = if pending.is_empty() { 0.0 } else { ui.data(|d| d.get_temp::<f32>(region_id)).unwrap_or(region_cap).min(region_cap) + region_gap };
+        let limits = Room {
+            pane: available,
+            text: text_limit,
+            plan: (room_for_feed_and_composer - min_feed - (comp_h - plan_shown)).max(0.0),
+            plan_in_region: !pending.is_empty(),
+        };
+        // The feed keeps its few lines unless the prompt box and what needs the person need them.
+        let feed_floor = if pending.is_empty() { min_feed } else { min_feed.min(room_for_feed_and_composer - comp_must - region_h).max(0.0) };
+        let feed_h = (room_for_feed_and_composer - comp_h - region_h).max(feed_floor);
         let rest = Vec2::new(width, feed_h);
         // "Jump to latest" was used on the frame before: scroll to the end, where the feed
         // sticks again.
@@ -1696,6 +1737,53 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             }
         }
         ui.add_space(chat::COMPOSER_GAP);
+        // Said whether or not the region shows, so its last words are heard when it goes.
+        crate::needs_you::announce(ui, &ws.root, &pending);
+        if pending.is_empty() {
+            crate::needs_you::gone(ui.ctx(), &ws.root);
+            ui.data_mut(|d| d.remove::<f32>(region_id));
+        } else {
+            let running = app.running();
+            let steps: Option<Vec<PlanStep>> =
+                plan(&app.state.feed).filter(|p| running || p.iter().any(|s| s.status != PlanStatus::Done)).map(<[PlanStep]>::to_vec);
+            let answers = &app.conversation_jobs.answers;
+            let root = ws.root.clone();
+            let sending = |id: &str| answers.contains_key(&(root.clone(), id.to_string()));
+            let registry = app.engine.registry();
+            let effects = |id: &str| registry.get(id).map(|s| s.effects);
+            let out = ui
+                .horizontal_top(|ui| {
+                    ui.add_space(pad);
+                    ui.vertical(|ui| {
+                        ui.set_width(max_w);
+                        crate::needs_you::region(
+                            ui,
+                            crate::needs_you::Region {
+                                root: &ws.root,
+                                pending: &pending,
+                                plan: steps.as_deref().map(|steps| crate::needs_you::Plan { steps, running }),
+                                max_height: region_cap,
+                                sending: &sending,
+                                effects: &effects,
+                            },
+                        )
+                    })
+                    .inner
+                })
+                .inner;
+            let before = ui.data(|d| d.get_temp::<f32>(region_id));
+            if before.is_none_or(|h| (h - out.height).abs() > 0.5) {
+                ui.ctx().request_discard("what needs the person changed height");
+            }
+            ui.data_mut(|d| d.insert_temp(region_id, out.height));
+            ui.add_space(theme::space::SM);
+            if let Some((id, answer, shown)) = out.answer {
+                app.answer_request(&id, answer, shown);
+            }
+            if out.fold_plan {
+                app.fold_plan();
+            }
+        }
         let room = ui.available_height().max(0.0);
         let r = egui::ScrollArea::vertical().id_salt("project-composer").min_scrolled_height(0.0).max_height(room).auto_shrink([false, true]).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1871,15 +1959,40 @@ fn open_questions(app: &CraftApp, ui: &mut Ui) {
         widgets::caption(ui, "Open questions");
         ui.add_space(theme::space::SM);
         const SHOWN: usize = 5;
-        for q in app.facts.open_questions.iter().take(SHOWN) {
+        let row = |ui: &mut Ui, q: &String| {
             ui.horizontal_wrapped(|ui| {
                 icons::show(ui, "info", theme::icon::SM, t.text_dim);
                 ui.add(egui::Label::new(RichText::new(q).size(theme::SMALL).line_height(Some(theme::leading(theme::SMALL))).color(t.text)).wrap());
             });
+        };
+        let (first, rest) = app.facts.open_questions.split_at(app.facts.open_questions.len().min(SHOWN));
+        for q in first {
+            row(ui, q);
         }
-        if app.facts.open_questions.len() > SHOWN {
-            let more = trf("and {n} more", &[("n", &(app.facts.open_questions.len() - SHOWN).to_string())]);
-            ui.label(RichText::new(more).size(theme::SMALL).color(t.text_dim));
+        if !rest.is_empty() {
+            // The rest unfold in place (#3104), each project's on its own. A disclosure, so screen
+            // readers hear whether it is open; its words say what a click does next. Kept here
+            // rather than read from egui's header, so the words can follow it. Keyed by the
+            // project alone, not the layout, so it stays open across the narrow-window breakpoint.
+            let salt = ("open-questions", &app.facts.root);
+            let id = egui::Id::unique(salt);
+            let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+            let label = if open { tr("Show fewer") } else { trf("Show {n} more", &[("n", &rest.len().to_string())]) };
+            let header = egui::CollapsingHeader::new(RichText::new(label).size(theme::SMALL).color(t.text_dim))
+                .id_salt(salt)
+                .open(Some(open))
+                .icon(widgets::disclosure_icon)
+                .show_unindented(ui, |ui| {
+                    for q in rest {
+                        row(ui, q);
+                    }
+                });
+            // egui's header shows no keyboard focus of its own.
+            widgets::focus_ring(ui, &header.header_response, header.header_response.rect);
+            if header.header_response.clicked() {
+                ui.data_mut(|d| d.insert_temp(id, !open));
+                ui.ctx().request_repaint();
+            }
         }
         ui.add_space(theme::space::XS);
         ui.label(RichText::new(tr("Answer any of them in a message below.")).size(theme::SMALL).color(t.text_dim));
@@ -2681,7 +2794,7 @@ fn ask_card(app: &mut CraftApp, ui: &mut Ui, r: &Request, answered: Option<&str>
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             icons::show(ui, if approval { "shield" } else { "circle-help" }, theme::icon::LG, border);
-            let title = if approval { trf("May I {action}?", &[("action", &lower_first(&r.title))]) } else { r.title.clone() };
+            let title = if approval { crate::needs_you::question(r) } else { r.title.clone() };
             ui.add(egui::Label::new(RichText::new(title).font(theme::semibold(theme::BODY))).wrap());
         });
         if !r.detail.is_empty() {
@@ -2712,19 +2825,8 @@ fn ask_card(app: &mut CraftApp, ui: &mut Ui, r: &Request, answered: Option<&str>
                     .size(theme::CAPTION),
             );
             ui.add_space(theme::space::XS);
-            ui.horizontal(|ui| {
-                if widgets::primary(ui, "Allow once").clicked() {
-                    out = Some((r.id.clone(), Answer { allow: Some(true), ..Default::default() }, tr("Allowed once")));
-                }
-                // An approval with no kind of action (going past a spending limit) has nothing to
-                // remember for the project, so it's only allowed once.
-                if r.action.is_some() && widgets::secondary(ui, None, "Always for this project").clicked() {
-                    out = Some((r.id.clone(), Answer { allow: Some(true), always: true, ..Default::default() }, tr("Allowed for this project")));
-                }
-                if widgets::secondary(ui, None, "Don't allow").clicked() {
-                    out = Some((r.id.clone(), Answer { allow: Some(false), ..Default::default() }, tr("Not allowed")));
-                }
-            });
+            // The same choices, and answers, as in "Needs you" above the prompt box.
+            out = crate::needs_you::choices(ui, r);
             return;
         }
         ui.horizontal_wrapped(|ui| {
@@ -2760,11 +2862,6 @@ pub fn command_in(remediation: &str) -> Option<&str> {
     let cmd = parts.next()?.trim();
     // An unclosed quote isn't one, nor is a single word like `app/`.
     (parts.next().is_some() && cmd.contains(' ') && !cmd.contains('\n')).then_some(cmd)
-}
-
-fn lower_first(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map(|f| f.to_lowercase().chain(c).collect()).unwrap_or_default()
 }
 
 /// What the build must do, each on its own: how many hold, every one that doesn't (with why), what
@@ -2911,11 +3008,14 @@ struct Room {
     pane: f32,
     text: f32,
     plan: f32,
+    /// Something needs the person: the plan is a line in that region instead.
+    plan_in_region: bool,
 }
 
 fn composer(app: &mut CraftApp, ui: &mut Ui, width: f32, t: &Tokens, last_waiting: Option<&Note>, room: &Room) -> f32 {
+    let start = ui.cursor().min.y;
     let running = app.running();
-    if let Some(steps) = plan(&app.state.feed).filter(|p| running || p.iter().any(|s| s.status != PlanStatus::Done)) {
+    if let Some(steps) = plan(&app.state.feed).filter(|p| !room.plan_in_region && (running || p.iter().any(|s| s.status != PlanStatus::Done))) {
         let began = app.open_run().filter(|_| running).map(RebuildRun::started);
         let mut fold = false;
         let shown_id = egui::Id::unique(PLAN_SHOWN);
@@ -3009,6 +3109,9 @@ fn composer(app: &mut CraftApp, ui: &mut Ui, width: f32, t: &Tokens, last_waitin
                 font_size: theme::BODY,
             },
         );
+        // How far down the composer the prompt box ends: the part that is never squeezed.
+        let bottom = ui.min_rect().bottom() - start;
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique(PROMPT_BOX_BOTTOM), bottom));
         // Like the x on a note: the last one waiting comes back into the box to be edited.
         if out.recall
             && let Some(note) = last_waiting

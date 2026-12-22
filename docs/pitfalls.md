@@ -375,6 +375,12 @@ harmless crashpad warning (`cpufreq/scaling_max_freq`), so all five live sign-in
 that visits a server on 127.0.0.1. A helper that connects the moment the debugging port file appears must
 also wait for the first page target (`first_page`): it raced the browser's own start.
 
+**"The first page the browser lists" isn't a fixed tab.** `/json/list` puts the page that was active
+last first, so a tool that took the first page read Edge's new-tab page as the site the step before had
+opened, and a project's original capture was that new-tab page (#3151). Once a tool has loaded a page,
+the tools after it look up that tab by its target id (`SiteBrowser::opened_tab`, as `own_tab` does in
+the person's browser), and a capture checks the page is not one of the browser's own.
+
 **A separate config folder hides the agent's own settings.** To keep a live run from touching the
 real `config.toml`, `XDG_CONFIG_HOME` was pointed at a scratch folder; the agent CLI we start reads
 the same variable, lost its own provider settings, and failed with "unsupported provider". Back up
@@ -1063,6 +1069,12 @@ whole label in some translations, so the side panel's cards ran past it. egui tr
 edge rather than the panel being cut on the right. `tests/side_panel.rs` checks the panel in
 every language.
 
+**Reading a collapsing header's state from outside it.** egui makes a `CollapsingHeader`'s id
+inside a `ui.vertical` of its own, so `ui.make_persistent_id(salt)` beside it names a different
+id, and `CollapsingState::load` with it never finds the header open (#3104: the header's words
+stayed "Show {n} more" once it was open). To change the words with the state, keep the state
+yourself and pass it with `.open(Some(open))`, flipping it when `header_response.clicked()`.
+
 **Long content above a fixed prompt box.** Answers to questions were cards between the feed and
 the prompt box, sized to their text; the feed got what was left, so a long answer squeezed it and
 pushed the box off the window. Content of any length belongs inside the scroll area. And an X on
@@ -1676,3 +1688,15 @@ compile, because indexing stops at the first type with an `Index` impl instead o
 slice. A wrapper that keeps a slice's reads through `Deref` adds no `Index` of its own, and
 offers changes through named methods (`get_mut`, `iter_mut`) so it can keep its own bookkeeping
 (here, each item's id) in step.
+
+**A group drawn with `new_child` had no bounds in the accessibility tree.** The "Needs you"
+region is a `UiBuilder` child with a role and a name, and kittest stopped with "Every egui node
+should have a rect" the moment a test asked for it, because nothing gave the group's node a size.
+Set its bounds with `ctx.accesskit_node_builder(ui.unique_id(), |n| n.set_bounds(..))` from the
+rect it takes once drawn, and query a group by role and name in a test so a missing rect shows.
+
+**A test read an answer job's bookkeeping after the job had already finished.** An answer sent by
+a button is a job, and `conversation_jobs.answers` holds it only until the job reports back; a
+quick job can report back before the test looks, even one `h.step()` later. Count the jobs started
+under that title (`jobs.started`) instead of looking for the pending entry. A live region's text,
+like a label's, is the node's value, not its name: read `label().or_else(|| value())`.

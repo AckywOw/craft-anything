@@ -28,6 +28,8 @@ ureq = { version = "3", features = ["platform-verifier"] }
 base64 = "0.22"
 dirs = "6"
 yaml-rust2 = "0.10"
+# The build activity log's times in this computer's time zone (already present through craft-i18n).
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }

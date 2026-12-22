@@ -256,3 +256,31 @@ The builder
 Show more
 Show less
 Jump to latest
+Show {n} more
+Show fewer
+Answered. Nothing else needs you.
+Answered. Still waiting on you: {n}.
+Changes a connected device.
+Changes a file outside the project folder.
+Changes the system, its settings or users, system files, or Craft Anything's own records.
+Deletes something outside the project and the temp folder.
+Hide the plan
+High risk
+Lets the build go on spending on its AI.
+Lets the builder spend more on generated pictures and models.
+Low risk
+Medium risk
+Needs you: {n} approvals are waiting.
+Needs you: {n} waiting, the oldest first
+Needs you: {what}
+No risk level: Craft Anything has no rule to judge this kind of request by.
+Nothing needs you right now.
+Plan: {count}
+Plan: {count}. {now}
+Pushes or publishes something beyond this computer, where others can see it.
+Reads files outside the project folder, which may hold private things; nothing is changed.
+Reads from the web; nothing on this computer changes.
+Runs a program on this computer that isn't one of the usual build commands.
+Runs code from the original or a script on this computer.
+Show the whole plan
+Uses a tool that has no approval rule of its own.

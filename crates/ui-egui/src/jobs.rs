@@ -170,6 +170,12 @@ impl<T: Send + 'static> Jobs<T> {
         }
     }
 
+    /// How many jobs with this title were started and are still listed, running or finished.
+    #[cfg(test)]
+    pub(crate) fn started(&self, title: &str) -> usize {
+        self.list.iter().filter(|j| j.title == title).count()
+    }
+
     pub fn clear_finished(&mut self) {
         self.list.retain(|j| j.outcome.is_none());
     }

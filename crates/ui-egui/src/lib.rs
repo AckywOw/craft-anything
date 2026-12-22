@@ -32,6 +32,7 @@ pub mod manage;
 pub mod menu;
 pub mod model_pick;
 pub mod motion;
+pub mod needs_you;
 pub mod palette;
 pub mod paste;
 pub mod pins;
@@ -1438,7 +1439,7 @@ impl CraftApp {
                 Ok(_),
             ) => self.assets_changed(),
             (craft_anything_engine::tools::project_tools::USAGE_RESET_TOOL, r) => self.usage_reset(r),
-            ("rebuild_question_ask", r) => self.question_done(r),
+            ("rebuild_question_ask", r) => self.question_done(job, r),
             ("project_build_finish", Ok(v)) => {
                 if let Some(ws) = self.workspace.as_mut().filter(|w| v["project"].as_str().is_some_and(|p| w.root == std::path::Path::new(p))) {
                     let _ = ws.reload();
@@ -2211,6 +2212,11 @@ impl CraftApp {
                     }
                 }
                 self.conversation_job_failed(job);
+                // A question whose worker failed says why where its answer would be.
+                if let Some(asked) = self.asked.values_mut().flatten().find(|a| a.job == Some(job)) {
+                    asked.settle(Err(e));
+                    return;
+                }
                 // A Game files job that failed in the worker settles only its own request; one a
                 // newer pick replaced is logged above and says nothing.
                 if let Some(pending) = self.state.game.finish(job) {

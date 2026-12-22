@@ -504,6 +504,9 @@ pub struct UiState {
     /// How tall the plan's steps are, dragged by the person (#826); `None`: the usual height.
     #[serde(default)]
     pub plan_height: Option<f32>,
+    /// "Go to what needs you" was asked for: the project screen puts the keyboard there next.
+    #[serde(skip)]
+    pub focus_needs_you: bool,
     /// What the Pin dialog is choosing.
     #[serde(skip)]
     pub pin_draft: crate::pins::PinDraft,
@@ -734,6 +737,7 @@ impl Default for UiState {
             pins_collapsed: false,
             just_ask: false,
             plan_height: None,
+            focus_needs_you: false,
             pin_draft: Default::default(),
             answers: BTreeMap::new(),
             plugin_form: PluginForm::default(),

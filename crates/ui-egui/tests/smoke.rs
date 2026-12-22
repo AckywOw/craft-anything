@@ -19,6 +19,16 @@ fn harness_sized(size: egui::Vec2, make: impl FnOnce() -> CraftApp + 'static) ->
     })
 }
 
+/// The demo project with its open approval answered: nothing waits for the person, so the plan
+/// is pinned above the prompt box whole (with something waiting, it is one line in "Needs you").
+fn nothing_waiting(a: &mut CraftApp) {
+    for item in a.state.feed.iter_mut() {
+        if let craft_anything_ui_egui::state::FeedItem::Ask { answer: answer @ None, .. } = item {
+            *answer = Some("Allowed once".into());
+        }
+    }
+}
+
 fn painted_draft(h: &Harness<'static, CraftApp>, draft: &str) -> (egui::Rect, egui::Rect) {
     h.output()
         .shapes
@@ -1040,6 +1050,7 @@ fn the_builders_checklist_is_pinned_above_the_prompt_box() {
     let mut h = harness(move || {
         let mut a = demo::app(demo::engine(Mode::Beginner, true));
         demo::fill_project(&mut a);
+        nothing_waiting(&mut a);
         a.state.feed.push(FeedItem::Plan(vec![
             step("Lay out the arena", PlanStatus::Done),
             step("Add the snake", PlanStatus::Doing),
@@ -1062,6 +1073,7 @@ fn a_long_plan_scrolls_and_its_divider_sets_its_height() {
     let mut h = harness(move || {
         let mut a = demo::app(demo::engine(Mode::Beginner, true));
         demo::fill_project(&mut a);
+        nothing_waiting(&mut a);
         let steps = (1..=40).map(|n| PlanStep { text: format!("Step {n}"), doing: String::new(), status: PlanStatus::Todo }).collect();
         a.state.feed.push(FeedItem::Plan(steps));
         a
@@ -3533,6 +3545,9 @@ fn a_check_shows_the_claims_that_dont_hold_and_the_rest_on_request() {
     h.get_by_label("2 of 3 requirements met");
     h.get_by_label("/about doesn't scroll sideways at 390 px: it's 412 px wide");
     assert!(h.query_by_label("The start page loads every file it asks for").is_none(), "the ones that hold wait behind a click");
+    // The feed is shorter while an approval waits above the prompt box: bring the line into view.
+    h.get_by_label("Show the ones that are met").scroll_to_me();
+    h.run_steps(3);
     h.get_by_label("Show the ones that are met").click();
     h.run_steps(3);
     h.get_by_label("The start page loads every file it asks for");
@@ -3887,6 +3902,7 @@ fn a_capped_plan_shrinks_with_the_first_step_of_its_divider() {
     let mut h = harness_sized(egui::vec2(760.0, 520.0), || {
         let mut app = demo::app(demo::engine(Mode::Beginner, true));
         demo::fill_project(&mut app);
+        nothing_waiting(&mut app);
         let steps = (1..=40).map(|n| PlanStep { text: format!("Step {n}"), doing: String::new(), status: PlanStatus::Todo }).collect();
         app.state.feed.push(FeedItem::Plan(steps));
         app.state.plan_height = Some(300.0);
@@ -4504,6 +4520,63 @@ fn the_builders_open_questions_show_beside_the_project() {
     h.get_by_label("Open questions");
     h.get_by_label("May the original's logo and text be reused, or must they be placeholders?");
     h.get_by_label("Answer any of them in a message below.");
+}
+
+/// Past the first five, the rest of the open questions unfold in place and fold back, by keyboard
+/// or click; the disclosure says whether it is open; a long question wraps inside the panel (#3104).
+#[test]
+fn the_open_questions_past_the_first_five_unfold_in_place() {
+    use egui_kittest::kittest::NodeT;
+    let long = format!("Should the {} be kept as it is?", ["sign-in page's wording and the footer's links"; 6].join(", and the "));
+    let questions: Vec<String> = (1..=6).map(|i| format!("Open question number {i}?")).chain([long.clone()]).collect();
+    let size = egui::vec2(1920.0, 1152.0);
+    let mut h = harness_sized(size, move || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        demo::fill_project(&mut a);
+        a.facts.open_questions = questions;
+        a
+    });
+    h.run_steps(3);
+    h.get_by_label("Open question number 5?");
+    assert!(h.query_by_label("Open question number 6?").is_none(), "the sixth waits behind the disclosure");
+    let more = h.get_by_label("Show 2 more");
+    assert_eq!(more.accesskit_node().role(), egui::accesskit::Role::DisclosureTriangle);
+    assert_eq!(more.accesskit_node().data().is_expanded(), Some(false), "it says it is folded");
+    more.focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(10);
+    h.get_by_label("Open question number 6?");
+    h.get_by_label(&long);
+    let fewer = h.get_by_label("Show fewer");
+    assert_eq!(fewer.accesskit_node().data().is_expanded(), Some(true), "it says it is open");
+    // The long question wraps inside the panel rather than widening it (docs/pitfalls.md, #2943).
+    let shapes = &h.output().shapes;
+    let side = shapes
+        .iter()
+        .find_map(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Progress").then_some(s.clip_rect.min.x))
+        .expect("the side panel is shown beside the feed");
+    let wrapped = shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == long && t.galley.rows.len() > 1));
+    assert!(wrapped, "the long question wraps");
+    for s in shapes.iter().filter(|s| s.clip_rect.min.x >= side) {
+        let right = s.shape.visual_bounding_rect().max.x;
+        assert!(right <= size.x + 0.5, "the side panel draws to x = {right}");
+    }
+    h.get_by_label("Show fewer").click();
+    h.run_steps(10);
+    assert!(h.query_by_label("Open question number 6?").is_none(), "folded again");
+    // Unfolded, they stay unfolded when the window narrows and the details move above the feed.
+    h.get_by_label("Show 2 more").click();
+    h.run_steps(10);
+    h.set_size(egui::vec2(760.0, 820.0));
+    // Sizes measured on one frame are used on the next.
+    h.run_steps(5);
+    h.get_by_label("Project details").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(10);
+    h.get_by_label("Open question number 6?");
+    h.get_by_label("Show fewer");
 }
 
 #[test]
@@ -5480,15 +5553,16 @@ fn advanced_mode_keeps_projects_and_their_questions_in_sight() {
         a
     });
     h.run_steps(3);
-    // The project's approval card is on screen in Advanced mode too, with the sidebar beside it.
-    h.get_by_label("Allow once");
+    // The project's approval is on screen in Advanced mode too, on its card and above the prompt
+    // box, with the sidebar beside it.
+    assert_eq!(h.query_all_by_label("Allow once").count(), 2, "on its card and in Needs you");
     h.get_by_label("Workbench").click();
     h.run_steps(3);
     assert_eq!(h.state().state.screen, Screen::Workbench);
     h.get_by_label("Projects and builds").click();
     h.run_steps(3);
     assert_eq!(h.state().state.screen, Screen::Project, "back to the open project");
-    h.get_by_label("Allow once");
+    assert_eq!(h.query_all_by_label("Allow once").count(), 2, "on its card and in Needs you");
 }
 
 #[test]
