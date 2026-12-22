@@ -3162,13 +3162,13 @@ branch and merged into that one after review and green checks.
 - [ ] The side panel can be resized and folded with a handle on its edge, as can the sidebar;
       widths are remembered; in a narrow window a pane slides over the feed instead of being
       poured into it
+- [ ] Per round, the engine records the files and lines changed, time, tokens and cost, and a
+      change list in plain words that the builder writes at the end of its turn, checked
+      against the files that changed; the project's tools return them
 - [ ] The side panel as Overview and Checks. Overview: stage with a plain "what is happening
       now" line, elapsed time and a stall warning; likeness with its history across checks;
       rounds, files changed, time and cost. Checks: each round with its two pictures side by
       side and a swipe divider, requirements met and not, and what changed
-- [ ] Per round, the engine records the files and lines changed, time, tokens and cost, and a
-      change list in plain words that the builder writes at the end of its turn, checked
-      against the files that changed; the project's tools return them
 - [ ] Keyboard: one command table that the palette, menus and tooltips read; shortcuts shown in
       the palette; search in the feed, focus the prompt box, move between panes; typing with
       nothing focused goes to the prompt box; chords that start with the palette's own key and
