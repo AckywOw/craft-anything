@@ -418,7 +418,10 @@ impl ActivityFile {
             std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
             let mut file = options.open(&path)?;
             self.written = file.metadata()?.len();
-            let head = format!("--- Craft Anything {}: a run started {} ---\n", env!("CARGO_PKG_VERSION"), now.format("%Y-%m-%d %H:%M:%S %:z"));
+            // A failed write, this header's own included, may have stopped part-way through a
+            // line: start the header on a new one.
+            let fresh = if self.failed { "\n" } else { "" };
+            let head = format!("{fresh}--- Craft Anything {}: a run started {} ---\n", env!("CARGO_PKG_VERSION"), now.format("%Y-%m-%d %H:%M:%S %:z"));
             file.write_all(head.as_bytes())?;
             self.stamp = Some(stamp_of(now));
             self.file = Some(file);
@@ -814,6 +817,35 @@ mod tests {
         let log = std::fs::read_to_string(&path).unwrap();
         assert!(!log.contains("lost"), "{log}");
         assert_reads_as(reading_of(&log, "third"), MOMENTS[1], &log);
+    }
+
+    /// When a run's header was cut short by a failed write and the log couldn't be opened, the
+    /// header written once it can be starts on a line of its own, so the lines under it read
+    /// with its date and offset.
+    #[test]
+    fn a_header_after_a_cut_short_one_starts_its_own_line() {
+        const MOMENTS: [&str; 1] = ["2026-12-27T19:41:58+05:30"];
+        fn clock() -> chrono::DateTime<chrono::FixedOffset> {
+            static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            tick(&CALLS, &MOMENTS)
+        }
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join(ACTIVITY_LOG);
+        std::fs::write(&path, "--- Craft Anything 0.7.0: a run started 2026-12-2").unwrap();
+        let read_only = |yes: bool| {
+            let mut perms = std::fs::metadata(&path).unwrap().permissions();
+            perms.set_readonly(yes);
+            std::fs::set_permissions(&path, perms).unwrap();
+        };
+        read_only(true);
+        let a = Activity::new(Vec::new());
+        let mut file = ActivityFile { clock, ..ActivityFile::new(d.path()) };
+        file.append(&[note("lost")], &a);
+        read_only(false);
+        file.append(&[note("third")], &a);
+        let log = std::fs::read_to_string(&path).unwrap();
+        assert!(!log.contains("lost"), "{log}");
+        assert_reads_as(reading_of(&log, "third"), MOMENTS[0], &log);
     }
 
     /// When a failed write left a new offset's line in the file and the offset then goes back,
