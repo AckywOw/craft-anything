@@ -320,6 +320,62 @@ touch the same ground and should be closed or folded into this: #1502 (answer wh
 No other continuous animation: the pulsing step ring and the separate sweeps go. Everything
 above becomes instant when the reduced-motion setting is on, which follows the OS by default.
 
+#### Keyboard
+
+Today: Ctrl/Cmd+K opens the command palette, Ctrl/Cmd with +, − and 0 zooms, Esc closes the
+topmost thing, and the prompt box has Enter, Shift+Enter, Up/Down history and Tab for slash
+commands. macOS adds menu shortcuts for Settings, New project and Open. There is no shortcut to
+focus the prompt, search, move between panes or turns, or switch project, and no list of
+shortcuts anywhere.
+
+Three layers, so the common things need no learning and the rest reward it.
+
+**Basics: what people already expect.** These work everywhere, including while typing.
+
+| Keys (Cmd on macOS) | Does |
+| --- | --- |
+| Ctrl+F | Search this project's feed; Enter and Shift+Enter step through matches; Esc returns |
+| Ctrl+L, or `/` outside a text field | Focus the prompt box |
+| Esc in the prompt box | Move focus to the feed (a second Esc no longer leaves the project) |
+| Ctrl+N, Ctrl+O, Ctrl+, | New project, Open, Settings (today macOS only) |
+| Ctrl+B, Ctrl+Alt+B | Fold the left pane, the right pane |
+| Ctrl+. | Focus mode |
+| F6, Shift+F6 | Move focus to the next or previous pane |
+| Ctrl+End | Jump to latest |
+| Alt+Up, Alt+Down | Previous or next turn |
+| Ctrl+1 to Ctrl+9 | Switch to that project in the list |
+| Ctrl+Enter | Take the main action of "Needs you" (Allow once, Continue) |
+| Ctrl+/ or F1 | Show all shortcuts |
+
+**Sequences for people who live in the app.** Two keys pressed one after the other, active only
+when focus is not in a text field. A small hint appears after the first key listing what can
+follow, so they teach themselves.
+
+| Keys | Does |
+| --- | --- |
+| `g` then `o`, `c`, `p`, `f` | Right pane: Overview, Checks, Pinned, Files |
+| `g` then `h`, `s` | Go Home, Settings |
+| `j`, `k` | Next, previous item in the feed (moves real focus) |
+| `o` or Enter | Fold or unfold the focused item |
+| `p` | Pin the focused item |
+| `c` | Copy the focused item |
+| `a`, `d` | Allow once, Don't allow, when an approval is focused |
+
+**The palette holds everything.** Every command above is in the command palette with its
+shortcut shown beside it, so the palette is also where shortcuts are discovered. Tooltips show a
+control's shortcut.
+
+Rules:
+
+- One table in code defines every command, its default keys and its name; the palette, menus,
+  tooltips and the shortcut sheet read from it. Nothing binds a key anywhere else.
+- Keys can be changed, and the single-letter sequences can be turned off, in Settings
+  (single-key shortcuts must be remappable or switchable: WCAG 2.1.4).
+- A shortcut never does what the person cannot also do with a visible control.
+- Nothing overrides the OS or a screen reader's keys; the defaults above need checking against
+  Windows, macOS and the common Linux desktops, and against input methods, before they are
+  fixed.
+
 #### Docking
 
 Full drag-and-dock (a tiling crate) is a large change with its own accessibility cost.
