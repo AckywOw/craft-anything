@@ -4480,7 +4480,18 @@ fn the_open_questions_past_the_first_five_unfold_in_place() {
     h.get_by_label("Show fewer").click();
     h.run_steps(10);
     assert!(h.query_by_label("Open question number 6?").is_none(), "folded again");
-    h.get_by_label("Show 2 more");
+    // Unfolded, they stay unfolded when the window narrows and the details move above the feed.
+    h.get_by_label("Show 2 more").click();
+    h.run_steps(10);
+    h.set_size(egui::vec2(760.0, 820.0));
+    // Sizes measured on one frame are used on the next.
+    h.run_steps(5);
+    h.get_by_label("Project details").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(10);
+    h.get_by_label("Open question number 6?");
+    h.get_by_label("Show fewer");
 }
 
 #[test]

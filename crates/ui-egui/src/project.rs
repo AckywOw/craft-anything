@@ -1856,9 +1856,10 @@ fn open_questions(app: &CraftApp, ui: &mut Ui) {
         if !rest.is_empty() {
             // The rest unfold in place (#3104), each project's on its own. A disclosure, so screen
             // readers hear whether it is open; its words say what a click does next. Kept here
-            // rather than read from egui's header, so the words can follow it.
+            // rather than read from egui's header, so the words can follow it. Keyed by the
+            // project alone, not the layout, so it stays open across the narrow-window breakpoint.
             let salt = ("open-questions", &app.facts.root);
-            let id = ui.make_persistent_id(salt);
+            let id = egui::Id::unique(salt);
             let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
             let label = if open { tr("Show fewer") } else { trf("Show {n} more", &[("n", &rest.len().to_string())]) };
             let header = egui::CollapsingHeader::new(RichText::new(label).size(theme::SMALL).color(t.text_dim))
