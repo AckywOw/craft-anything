@@ -180,117 +180,157 @@ fn shadows(color: Color32) -> [egui::Shadow; 3] {
     ]
 }
 
+/// The colours a theme chooses; [`Tokens::from_palette`] derives the rest (shadows, soft washes)
+/// and adds what every theme shares (the brand accent, the corner radii).
+struct Palette {
+    chrome: Color32,
+    canvas: Color32,
+    card: Color32,
+    card_border: Color32,
+    raised: Color32,
+    field: Color32,
+    field_border: Color32,
+    hover: Color32,
+    pressed: Color32,
+    text: Color32,
+    text_dim: Color32,
+    text_faint: Color32,
+    icon: Color32,
+    accent_ink: Color32,
+    accent_soft: Color32,
+    separator: Color32,
+    shadow: Color32,
+    /// Danger, warning, success, info.
+    status: [Color32; 4],
+    /// How strong the status colours' soft washes are.
+    soft: f32,
+    /// Seen it, worked it out, best guess, unknown.
+    confidence: [Color32; 4],
+    code_bg: Color32,
+}
+
 impl Tokens {
     pub fn for_kind(kind: ThemeKind) -> Self {
-        match kind {
+        let palette = match kind {
             // getartcraft.com's dark: warm near-black, a darker one for the sidebar, cards and
             // controls its warm ink (#f2f1ee) laid over the background.
-            ThemeKind::Studio => {
-                let shadow = Color32::from_black_alpha(120);
-                let [shadow_sm, shadow_md, shadow_lg] = shadows(shadow);
-                let (danger, warning, success, info) = (
+            ThemeKind::Studio => Palette {
+                chrome: Color32::from_rgb(0x02, 0x02, 0x06),
+                canvas: Color32::from_rgb(0x16, 0x17, 0x1a),
+                card: Color32::from_rgb(0x23, 0x24, 0x27),
+                card_border: Color32::from_rgb(0x34, 0x34, 0x36),
+                raised: Color32::from_rgb(0x2e, 0x2f, 0x31),
+                field: Color32::from_rgb(0x2a, 0x2b, 0x2e),
+                field_border: Color32::from_rgb(0x6c, 0x6c, 0x6c),
+                hover: Color32::from_rgb(0x36, 0x37, 0x3a),
+                pressed: Color32::from_rgb(0x3f, 0x40, 0x43),
+                text: Color32::from_rgb(0xf2, 0xf1, 0xee),
+                text_dim: Color32::from_rgb(0xb3, 0xb3, 0xb2),
+                text_faint: Color32::from_rgb(0x96, 0x96, 0x96),
+                icon: Color32::from_rgb(0xa8, 0xa8, 0xa6),
+                accent_ink: Color32::from_rgb(0x74, 0xaa, 0xff),
+                accent_soft: Color32::from_rgba_unmultiplied(0x2d, 0x81, 0xff, 44),
+                separator: Color32::from_rgb(0x2c, 0x2d, 0x2f),
+                shadow: Color32::from_black_alpha(120),
+                status: [
                     Color32::from_rgb(0xff, 0x71, 0x69),
                     Color32::from_rgb(0xe0, 0xa2, 0x3a),
                     Color32::from_rgb(0x5b, 0xbf, 0x8f),
                     Color32::from_rgb(0x74, 0xaa, 0xff),
-                );
-                Tokens {
-                    kind,
-                    chrome: Color32::from_rgb(0x02, 0x02, 0x06),
-                    canvas: Color32::from_rgb(0x16, 0x17, 0x1a),
-                    card: Color32::from_rgb(0x23, 0x24, 0x27),
-                    card_border: Color32::from_rgb(0x34, 0x34, 0x36),
-                    raised: Color32::from_rgb(0x2e, 0x2f, 0x31),
-                    field: Color32::from_rgb(0x2a, 0x2b, 0x2e),
-                    field_border: Color32::from_rgb(0x6c, 0x6c, 0x6c),
-                    hover: Color32::from_rgb(0x36, 0x37, 0x3a),
-                    pressed: Color32::from_rgb(0x3f, 0x40, 0x43),
-                    text: Color32::from_rgb(0xf2, 0xf1, 0xee),
-                    text_dim: Color32::from_rgb(0xb3, 0xb3, 0xb2),
-                    text_faint: Color32::from_rgb(0x96, 0x96, 0x96),
-                    icon: Color32::from_rgb(0xa8, 0xa8, 0xa6),
-                    accent: BRAND,
-                    accent_hover: Color32::from_rgb(0x2d, 0x81, 0xff),
-                    accent_ink: Color32::from_rgb(0x74, 0xaa, 0xff),
-                    accent_soft: Color32::from_rgba_unmultiplied(0x2d, 0x81, 0xff, 44),
-                    on_accent: Color32::WHITE,
-                    separator: Color32::from_rgb(0x2c, 0x2d, 0x2f),
-                    shadow,
-                    shadow_sm,
-                    shadow_md,
-                    shadow_lg,
-                    danger,
-                    warning,
-                    success,
-                    info,
-                    danger_soft: soft(danger, SOFT_DARK),
-                    warning_soft: soft(warning, SOFT_DARK),
-                    success_soft: soft(success, SOFT_DARK),
-                    info_soft: soft(info, SOFT_DARK),
-                    seen_it: Color32::from_rgb(0x3f, 0xb2, 0x7f),
-                    worked_out: Color32::from_rgb(0x6d, 0x9a, 0xf1),
-                    best_guess: Color32::from_rgb(0xe0, 0xa2, 0x3a),
-                    unknown: Color32::from_rgb(0x9b, 0x9b, 0xa3),
-                    code_bg: Color32::from_rgb(0x06, 0x06, 0x07),
-                    radius_sm: RADIUS_SM,
-                    radius: RADIUS,
-                    radius_lg: RADIUS_LG,
-                }
-            }
+                ],
+                soft: SOFT_DARK,
+                confidence: [
+                    Color32::from_rgb(0x3f, 0xb2, 0x7f),
+                    Color32::from_rgb(0x6d, 0x9a, 0xf1),
+                    Color32::from_rgb(0xe0, 0xa2, 0x3a),
+                    Color32::from_rgb(0x9b, 0x9b, 0xa3),
+                ],
+                code_bg: Color32::from_rgb(0x06, 0x06, 0x07),
+            },
             // getartcraft.com's light: warm paper, a sunken shade of it for the sidebar, a lighter
             // one for cards, ink #101014.
-            ThemeKind::StudioLight => {
-                let shadow = Color32::from_black_alpha(20);
-                let [shadow_sm, shadow_md, shadow_lg] = shadows(shadow);
-                let (danger, warning, success, info) = (
+            ThemeKind::StudioLight => Palette {
+                chrome: Color32::from_rgb(0xdd, 0xdc, 0xd8),
+                canvas: Color32::from_rgb(0xed, 0xec, 0xe9),
+                card: Color32::from_rgb(0xfd, 0xfc, 0xfa),
+                card_border: Color32::from_rgb(0xce, 0xcd, 0xcb),
+                raised: Color32::from_rgb(0xe9, 0xe8, 0xe4),
+                field: Color32::WHITE,
+                field_border: Color32::from_rgb(0x86, 0x85, 0x85),
+                hover: Color32::from_rgb(0xe4, 0xe4, 0xe1),
+                pressed: Color32::from_rgb(0xdb, 0xda, 0xd8),
+                text: Color32::from_rgb(0x10, 0x10, 0x14),
+                text_dim: Color32::from_rgb(0x3d, 0x3d, 0x40),
+                text_faint: Color32::from_rgb(0x5d, 0x5c, 0x5e),
+                icon: Color32::from_rgb(0x4f, 0x4f, 0x52),
+                accent_ink: BRAND,
+                accent_soft: Color32::from_rgba_unmultiplied(0x2d, 0x81, 0xff, 28),
+                separator: Color32::from_rgb(0xdb, 0xda, 0xd8),
+                shadow: Color32::from_black_alpha(20),
+                status: [
                     Color32::from_rgb(0xa7, 0x24, 0x1c),
                     Color32::from_rgb(0x78, 0x50, 0x00),
                     Color32::from_rgb(0x10, 0x65, 0x2f),
                     Color32::from_rgb(0x14, 0x52, 0xb5),
-                );
-                Tokens {
-                    kind,
-                    chrome: Color32::from_rgb(0xdd, 0xdc, 0xd8),
-                    canvas: Color32::from_rgb(0xed, 0xec, 0xe9),
-                    card: Color32::from_rgb(0xfd, 0xfc, 0xfa),
-                    card_border: Color32::from_rgb(0xce, 0xcd, 0xcb),
-                    raised: Color32::from_rgb(0xe9, 0xe8, 0xe4),
-                    field: Color32::WHITE,
-                    field_border: Color32::from_rgb(0x86, 0x85, 0x85),
-                    hover: Color32::from_rgb(0xe4, 0xe4, 0xe1),
-                    pressed: Color32::from_rgb(0xdb, 0xda, 0xd8),
-                    text: Color32::from_rgb(0x10, 0x10, 0x14),
-                    text_dim: Color32::from_rgb(0x3d, 0x3d, 0x40),
-                    text_faint: Color32::from_rgb(0x5d, 0x5c, 0x5e),
-                    icon: Color32::from_rgb(0x4f, 0x4f, 0x52),
-                    accent: BRAND,
-                    accent_hover: Color32::from_rgb(0x2d, 0x81, 0xff),
-                    accent_ink: BRAND,
-                    accent_soft: Color32::from_rgba_unmultiplied(0x2d, 0x81, 0xff, 28),
-                    on_accent: Color32::WHITE,
-                    separator: Color32::from_rgb(0xdb, 0xda, 0xd8),
-                    shadow,
-                    shadow_sm,
-                    shadow_md,
-                    shadow_lg,
-                    danger,
-                    warning,
-                    success,
-                    info,
-                    danger_soft: soft(danger, SOFT_LIGHT),
-                    warning_soft: soft(warning, SOFT_LIGHT),
-                    success_soft: soft(success, SOFT_LIGHT),
-                    info_soft: soft(info, SOFT_LIGHT),
-                    seen_it: Color32::from_rgb(0x22, 0x60, 0x45),
-                    worked_out: Color32::from_rgb(0x36, 0x54, 0x8e),
-                    best_guess: Color32::from_rgb(0x6f, 0x50, 0x1d),
-                    unknown: Color32::from_rgb(0x55, 0x55, 0x5a),
-                    code_bg: Color32::from_rgb(0xe9, 0xe8, 0xe4),
-                    radius_sm: RADIUS_SM,
-                    radius: RADIUS,
-                    radius_lg: RADIUS_LG,
-                }
-            }
+                ],
+                soft: SOFT_LIGHT,
+                confidence: [
+                    Color32::from_rgb(0x22, 0x60, 0x45),
+                    Color32::from_rgb(0x36, 0x54, 0x8e),
+                    Color32::from_rgb(0x6f, 0x50, 0x1d),
+                    Color32::from_rgb(0x55, 0x55, 0x5a),
+                ],
+                code_bg: Color32::from_rgb(0xe9, 0xe8, 0xe4),
+            },
+        };
+        Self::from_palette(kind, palette)
+    }
+
+    fn from_palette(kind: ThemeKind, p: Palette) -> Self {
+        let [shadow_sm, shadow_md, shadow_lg] = shadows(p.shadow);
+        let [danger, warning, success, info] = p.status;
+        let [seen_it, worked_out, best_guess, unknown] = p.confidence;
+        Tokens {
+            kind,
+            chrome: p.chrome,
+            canvas: p.canvas,
+            card: p.card,
+            card_border: p.card_border,
+            raised: p.raised,
+            field: p.field,
+            field_border: p.field_border,
+            hover: p.hover,
+            pressed: p.pressed,
+            text: p.text,
+            text_dim: p.text_dim,
+            text_faint: p.text_faint,
+            icon: p.icon,
+            accent: BRAND,
+            accent_hover: Color32::from_rgb(0x2d, 0x81, 0xff),
+            accent_ink: p.accent_ink,
+            accent_soft: p.accent_soft,
+            on_accent: Color32::WHITE,
+            separator: p.separator,
+            shadow: p.shadow,
+            shadow_sm,
+            shadow_md,
+            shadow_lg,
+            danger,
+            warning,
+            success,
+            info,
+            danger_soft: soft(danger, p.soft),
+            warning_soft: soft(warning, p.soft),
+            success_soft: soft(success, p.soft),
+            info_soft: soft(info, p.soft),
+            seen_it,
+            worked_out,
+            best_guess,
+            unknown,
+            code_bg: p.code_bg,
+            radius_sm: RADIUS_SM,
+            radius: RADIUS,
+            radius_lg: RADIUS_LG,
         }
     }
 
