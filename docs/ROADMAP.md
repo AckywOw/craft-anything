@@ -3136,9 +3136,12 @@ adds the features that came out of the design review. Rules for every line: beha
 that fail without the change; both themes; keyboard, with the accessibility tree read alongside
 each screenshot (AGENTS.md rule 21); every action also a registered command; English strings
 only. No default shortcut may collide with the operating system, a text field's editing keys or
-an input method, and a test of the command table enforces that. A line per PR.
+an input method, and a test of the command table enforces that. The redesign reaches `main` as
+one pull request from `feature/r2.14-project-page-redesign`: each line is built on its own
+branch and merged into that one after review and green checks.
 - [ ] Feed items get a stable id and the time they were made, in `feed.json` with its version
       raised; older files still open. Fold state, pinning and jumping to an item need both
+      — in PR #3197
 - [ ] Colour and surface tokens: four surface levels with steps of at least 1.15:1, three named
       shadows, an `info` role and soft variants of success, warning and danger in place of
       hand-made tints, `warning` and the confidence colours under the contrast test, and motion
@@ -3171,7 +3174,8 @@ an input method, and a test of the command table enforces that. A line per PR.
       nothing focused goes to the prompt box; chords that start with the palette's own key and
       keep the modifier held. Enter and Ctrl+Enter keep sending
 - [ ] One notice component in place of the nine styles; one selection style per kind of
-      control; one icon per meaning
+      control; one icon per meaning, every icon from the one pack the app ships (Lucide, at
+      the theme's one stroke weight), none drawn by hand, each added file with its provenance
 - [ ] Suggested next requests after a build finishes
 - [ ] Estimated cost and time before Start, on the Make screen
 - [ ] "Tell me when it needs me": notification settings
