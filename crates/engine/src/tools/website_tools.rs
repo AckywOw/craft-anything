@@ -97,6 +97,8 @@ pub struct SiteBrowser {
     /// In the private browser, the tab `web_site_open` loaded the site in. The tools after it read
     /// that tab: the browser can list a page of its own (its new-tab page) first (#3151).
     opened_tab: Mutex<Option<String>>,
+    /// The address `web_site_open` was asked for, before any redirect; `url` is where it landed.
+    requested: Mutex<String>,
     /// `web_site_close` closed that tab already.
     tab_closed: AtomicBool,
     _owner: Mutex<Browser>,
@@ -260,6 +262,7 @@ fn web_site_open(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolErr
                 sign_in_revision: revision,
                 own_tab: None,
                 opened_tab: Mutex::new(None),
+                requested: Mutex::new(String::new()),
                 tab_closed: AtomicBool::new(false),
                 _owner: Mutex::new(b),
             });
@@ -281,6 +284,9 @@ fn web_site_open(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolErr
     let final_url = facts.get("url").and_then(Value::as_str).unwrap_or(&url).to_string();
     if let Ok(mut u) = site.url.lock() {
         u.clone_from(&final_url);
+    }
+    if let Ok(mut r) = site.requested.lock() {
+        r.clone_from(&url);
     }
     if let Ok(mut h) = site.health.lock() {
         h.clone_from(&health);
@@ -439,6 +445,7 @@ fn own_tab(ep: &Endpoint, dl: &Deadline) -> Result<SiteBrowser, ToolError> {
         sign_in_revision: None,
         own_tab: Some(id.to_string()),
         opened_tab: Mutex::new(None),
+        requested: Mutex::new(String::new()),
         tab_closed: AtomicBool::new(false),
     })
 }
@@ -763,8 +770,16 @@ fn web_page_states_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutpu
     }
     let dl = deadline(ctx, p.timeout_secs.max(30))?;
     let site = open_site(ctx, &dl)?;
-    let out = create_absent_dir(&p.output_directory)?;
+    // The tab first: a refusal (its tab has closed) leaves no folder behind, so the same call
+    // works once the site is open again.
     let (mut client, _) = page_client(&site, false, &dl)?;
+    let out = match create_absent_dir(&p.output_directory) {
+        Ok(out) => out,
+        Err(e) => {
+            cleanup(&mut client, &dl);
+            return Err(e);
+        }
+    };
     let r = (|| -> Result<(String, Vec<Value>, usize), ToolError> {
         client.call("Page.enable", json!({}), None, &dl)?;
         set_viewport(&mut client, p.width, 900, &dl)?;
@@ -1085,8 +1100,10 @@ fn web_site_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Tool
         return Err(ToolError::new(ErrorCode::NotFound, "The website didn't open, so there's nothing to capture: the browser is showing its own error page.")
             .with_remediation("Open the site again with web_site_open and make sure it loads."));
     }
-    // Nor is a page of the browser's own, such as its new-tab page (#3151).
-    let opened = site.url.lock().map(|u| u.clone()).unwrap_or_default();
+    // Nor is a page of the browser's own, such as its new-tab page (#3151). Compared with the
+    // address asked for, not where it landed: a site that lands on a new-tab page wasn't asked
+    // for one.
+    let opened = site.requested.lock().map(|u| u.clone()).unwrap_or_default();
     if browsers_own_page(&here, &opened) {
         cleanup(&mut client, &dl);
         return Err(ToolError::new(

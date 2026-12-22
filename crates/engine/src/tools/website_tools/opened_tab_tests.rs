@@ -56,6 +56,7 @@ fn private_browser() -> (crate::Engine, Arc<Mutex<Tabs>>) {
         sign_in_revision: None,
         own_tab: None,
         opened_tab: Mutex::new(None),
+        requested: Mutex::new(String::new()),
         tab_closed: AtomicBool::new(false),
     }));
     (e, tabs)
@@ -179,6 +180,38 @@ fn a_redirected_site_is_still_captured() {
     let dir = tempfile::tempdir().unwrap();
     let out = capture(&e, &dir.path().join("capture")).unwrap();
     assert!(out.to_string().contains("Captured https://www.example.test/en/"), "{out}");
+}
+
+/// A site that lands on a web new-tab page wasn't asked for one: that page is refused, not
+/// captured as the site.
+#[test]
+fn a_site_that_lands_on_a_new_tab_page_is_refused() {
+    let (e, tabs) = private_browser();
+    tabs.lock().unwrap().redirect = Some(("https://site.test/".into(), "https://ntp.msn.com/edge/ntp".into()));
+    open(&e, "https://site.test/");
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("capture");
+    let err = capture(&e, &out).unwrap_err();
+    assert!(err.message.contains("a page of its own"), "{err:?}");
+    assert!(!out.exists(), "a folder was made for a capture that didn't happen");
+}
+
+/// When the tab the site was opened in has closed, the states capture refuses without leaving its
+/// folder behind, so the same call works once the site is open again.
+#[test]
+fn a_refused_states_capture_can_be_retried_with_the_same_folder() {
+    let (e, tabs) = private_browser();
+    open(&e, "https://site.test/");
+    tabs.lock().unwrap().listed = vec![("TAB2".into(), "edge://newtab/".into())];
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("states");
+    let states = |e: &crate::Engine| call(e, "web_page_states_capture", json!({"output_directory": out.display().to_string(), "timeout_secs": 30}));
+    let err = states(&e).unwrap_err();
+    assert!(err.message.contains("has closed"), "{err:?}");
+    assert!(!out.exists(), "the refused call left its folder behind");
+    open(&e, "https://site.test/");
+    states(&e).unwrap();
+    assert!(out.is_dir());
 }
 
 /// Browser schemes and web new-tab pages are the browser's; a site on another host than the one
