@@ -338,25 +338,28 @@ Three layers, so the common things need no learning and the rest reward it.
 | Ctrl+L | Focus the prompt box |
 | Esc in the prompt box | Move focus to the feed (a second Esc no longer leaves the project) |
 | Ctrl+N, Ctrl+O, Ctrl+, | New project, Open, Settings (today macOS only) |
-| Ctrl+B, Ctrl+Alt+B | Fold the left pane, the right pane |
-| Ctrl+. | Focus mode |
+| Ctrl+B, Ctrl+Shift+B | Fold the left pane, the right pane |
 | F6, Shift+F6 | Move focus to the next or previous pane |
-| Ctrl+End | Jump to latest |
-| Alt+Up, Alt+Down | Previous or next turn |
+| Ctrl+End, with focus in the feed | Jump to latest |
+| Alt+Up, Alt+Down, with focus in the feed | Previous or next turn |
 | Ctrl+1 to Ctrl+9 | Switch to that project in the list |
-| Ctrl+Enter | Take the main action of "Needs you" (Allow once, Continue) |
+| Enter, Ctrl+Enter | Send, exactly as today; neither is ever given another meaning |
 | Ctrl+/ or F1 | Show all shortcuts |
 
 **Chords for people who live in the app.** Every chord starts with a modifier, so nothing here
 can fire while someone is typing a message: the prompt box is the main control of this app, and
-a bare letter must always be a letter. A chord is a modified key, then one more key; a small hint
-appears after the first listing what can follow, so they teach themselves.
+a bare letter must always be a letter. A chord starts with Ctrl+K, the starter key most code editors use, and the second key is also
+pressed with Ctrl held. Ctrl+K opens the command palette today and still does: the palette is
+the chord's hint, each command in it shows its second key, and a Ctrl+key pressed while it is
+open runs that command and closes it. Typing plain letters into the palette still searches it.
+Second keys never use the editing keys (A, C, V, X, Z, Y).
 
 | Keys (Cmd on macOS) | Does |
 | --- | --- |
-| Ctrl+G then `o`, `c`, `p`, `f` | Right pane: Overview, Checks, Pinned, Files |
-| Ctrl+G then `h`, `s` | Go Home, Settings |
-| Ctrl+G then `1` to `9` | Go to that turn's start |
+| Ctrl+K, then Ctrl+O or Ctrl+H | Right pane: Overview, Checks |
+| Ctrl+K, then Ctrl+J | Jump to latest |
+| Ctrl+K, then Ctrl+M | Focus mode (both panes folded) |
+| Ctrl+K, then Ctrl+1 to Ctrl+9 | Go to that turn's start |
 
 When a feed item itself has keyboard focus (reached with Alt+Up/Down or Tab, never while the
 caret is in a text field): Enter folds or unfolds it, and the menu key or Shift+F10 opens its
@@ -549,3 +552,78 @@ Medium: original and rebuild side by side with a swipe divider; restore points p
 "what changed this round" in plain words; queue a follow-up while a build runs; export a build
 report; links from prose to the workbench item it is about.
 Large: click a spot on the preview to say "change this".
+
+## Decisions after the review, 22 December 2026
+
+Made by the project owner; these settle the open points above.
+
+### Features in scope
+
+All of the review's small and medium suggestions are part of this work. The large one (click a
+spot on the preview to say "change this") is out of scope.
+
+| Feature | Lands with |
+| --- | --- |
+| Stop beside Send while a build runs | Docked region |
+| A plain "what is happening now" line with elapsed time and a stall warning | Right pane, Overview |
+| Estimated cost and time before Start | Make flow (its own item) |
+| Typing with nothing focused goes to the prompt box | Keyboard |
+| Suggested next requests after a build finishes | Feed, finish card |
+| Each approval explained in one sentence with a risk level | "Needs you" |
+| "Tell me when it needs me" notification settings | Settings (its own item) |
+| Sample projects on an empty home page | Home (its own item) |
+| Original and rebuild side by side with a swipe divider | Checks |
+| Restore points per check round, with "go back to this" | Checks (its own item; engine work) |
+| "What changed this round" in plain words, files in Advanced | Feed, per check round |
+| Queue a follow-up while a build runs | Docked region (waiting notes exist today) |
+| Export a build report | Project "more" menu |
+| Links from prose to the workbench item it is about | Feed, Advanced |
+
+### Keyboard
+
+- **Nothing that works today changes.** Enter and Ctrl+Enter send, Shift+Enter adds a line,
+  Ctrl+K opens the palette, Ctrl with +, − and 0 zooms, Esc closes the topmost thing.
+- **Chords start with Ctrl+K** (Cmd+K on macOS), as described in the Keyboard section.
+- **No conflicts, and none at all with the operating system.** A default may not be:
+  - anything with the Windows, Super or (on macOS) Ctrl+Cmd keys;
+  - Ctrl+Alt with anything (it is AltGr on many layouts and system shortcuts on Linux);
+  - Alt with a letter (menu access keys on Windows and Linux; characters on macOS);
+  - Alt+Tab, Alt+F4, Alt+Space, Ctrl+Esc, Ctrl+Shift+Esc, F10, F11, PrintScreen;
+  - on macOS: Cmd with H, M, Q, W, Tab, Space, backtick, comma (Settings keeps it) or full
+    stop, and Ctrl with an arrow;
+  - the editing keys inside a text field: Ctrl/Cmd with A, C, V, X, Z, Y, Home, End or an arrow,
+    and Alt/Option with an arrow or Backspace;
+  - a key an input method uses while it is composing: shortcuts are ignored during composition.
+- **A test enforces it.** The command table is the only place keys are bound; a test fails on a
+  duplicate, on any default from the list above, and on a chord whose second key is an editing
+  key. The list is checked per platform, since Cmd replaces Ctrl on macOS.
+- **Still to verify on real machines** before the defaults are fixed: Ctrl+B, Ctrl+Shift+B,
+  Ctrl+L, Ctrl+F, F6 and Ctrl+1 to 9 on Windows 10 and 11, macOS, GNOME and KDE, with a screen
+  reader running on each, and with Chinese, Japanese and Korean input methods. The list above is
+  from general knowledge, not from testing.
+
+### Motion
+
+Light motion is wanted, and every piece of it is off under a **Reduce motion** setting in
+Settings, which follows the operating system's preference by default.
+
+| Where | Motion | Time |
+| --- | --- | --- |
+| A card or fold opening or closing | Height eases; content fades in behind it | 150 ms |
+| A pane folding or showing | Slides over the content | 180 ms |
+| "Needs you" arriving | Slides up once | 200 ms |
+| A project's feed when it is first opened | Items appear top to bottom, each growing from its top edge with a fade, 30 ms apart, capped at the items on screen | 180 ms each, under 600 ms in all |
+| A new item arriving during a build | The same grow and fade, once | 180 ms |
+| Hover, press, focus | Fade | 120 ms |
+
+Two limits from how the feed is drawn: only items on screen animate (the rest take their final
+size at once, so scrolling never jumps), and the "dissolve" is a fade with a short downward
+slide, not a true blur, which egui cannot draw cheaply. The times and curves live in the theme
+as named values, so no screen picks its own.
+
+### Mock-up feedback
+
+The first mock-up still read as a lot of text. Rule added to section D: **where a fact has a
+shape, draw it.** Status is an icon with its word; progress is a drawn bar or ring, not a
+sentence; counts sit beside an icon; a check shows its two pictures; every repeated action has
+an icon. Words stay for what only words can say: the conversation and the question being asked.
