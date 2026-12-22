@@ -1668,8 +1668,21 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // pane, and gives way to the composer before the feed does (it scrolls inside itself). Its
         // height is measured each frame, like the composer's, and the feed gets the rest.
         let pending = crate::needs_you::pending(&app.state.feed);
+        // The builder's open questions, this project's only.
+        let unknowns: Vec<String> = if app.facts.root == ws.root { app.facts.open_questions.clone() } else { Vec::new() };
+        let needs_you = !pending.is_empty() || !unknowns.is_empty();
+        // What "Answer" or "You decide" wrote on the frame before goes after what's in the prompt
+        // box, and the keyboard goes there; nothing is sent until the person sends it.
+        if let Some(words) = ui.data_mut(|d| d.remove_temp::<Option<String>>(egui::Id::unique(("needs-you-draft", &ws.root)))).flatten() {
+            let input = &mut app.state.project_input;
+            if !input.trim().is_empty() {
+                input.push_str("\n\n");
+            }
+            input.push_str(&words);
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique(FOCUS_PROMPT), true));
+        }
         // "Go to what needs you": the keyboard goes to the region's first entry, never to a choice.
-        if std::mem::take(&mut app.state.focus_needs_you) && !crate::needs_you::ask_focus(ui.ctx(), &ws.root, &app.state.feed) {
+        if std::mem::take(&mut app.state.focus_needs_you) && !crate::needs_you::ask_focus(ui.ctx(), &ws.root, &app.state.feed, &unknowns) {
             app.toast(tr("Nothing needs you right now."), false);
         }
         let region_id = egui::Id::unique(("needs-you-height", &ws.root));
@@ -1677,7 +1690,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // under it scroll in the composer as before. Measured on the frame before, like `comp_h`.
         let comp_must = ui.data(|d| d.get_temp::<f32>(egui::Id::unique(PROMPT_BOX_BOTTOM))).unwrap_or(comp_h).min(comp_h);
         let region_gap = theme::space::SM + ui.spacing().item_spacing.y;
-        let region_cap = if pending.is_empty() {
+        let region_cap = if !needs_you {
             0.0
         } else {
             let share = crate::needs_you::SHARE * available;
@@ -1687,15 +1700,15 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             let most = (room_for_feed_and_composer - comp_must - region_gap).max(0.0);
             spare.max(crate::needs_you::floor().min(most)).min(share).min(most)
         };
-        let region_h = if pending.is_empty() { 0.0 } else { ui.data(|d| d.get_temp::<f32>(region_id)).unwrap_or(region_cap).min(region_cap) + region_gap };
+        let region_h = if !needs_you { 0.0 } else { ui.data(|d| d.get_temp::<f32>(region_id)).unwrap_or(region_cap).min(region_cap) + region_gap };
         let limits = Room {
             pane: available,
             text: text_limit,
             plan: (room_for_feed_and_composer - min_feed - (comp_h - plan_shown)).max(0.0),
-            plan_in_region: !pending.is_empty(),
+            plan_in_region: needs_you,
         };
         // The feed keeps its few lines unless the prompt box and what needs the person need them.
-        let feed_floor = if pending.is_empty() { min_feed } else { min_feed.min(room_for_feed_and_composer - comp_must - region_h).max(0.0) };
+        let feed_floor = if !needs_you { min_feed } else { min_feed.min(room_for_feed_and_composer - comp_must - region_h).max(0.0) };
         let feed_h = (room_for_feed_and_composer - comp_h - region_h).max(feed_floor);
         let rest = Vec2::new(width, feed_h);
         // "Jump to latest" was used on the frame before: scroll to the end, where the feed
@@ -1739,7 +1752,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         ui.add_space(chat::COMPOSER_GAP);
         // Said whether or not the region shows, so its last words are heard when it goes.
         crate::needs_you::announce(ui, &ws.root, &pending);
-        if pending.is_empty() {
+        if !needs_you {
             crate::needs_you::gone(ui.ctx(), &ws.root);
             ui.data_mut(|d| d.remove::<f32>(region_id));
         } else {
@@ -1761,6 +1774,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                             crate::needs_you::Region {
                                 root: &ws.root,
                                 pending: &pending,
+                                open_questions: &unknowns,
                                 plan: steps.as_deref().map(|steps| crate::needs_you::Plan { steps, running }),
                                 max_height: region_cap,
                                 sending: &sending,
@@ -1782,6 +1796,15 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             }
             if out.fold_plan {
                 app.fold_plan();
+            }
+            // To its card: the feed scrolls to it on the next frame and puts the keyboard on it.
+            if let Some(id) = out.jump {
+                ui.data_mut(|d| d.insert_temp(egui::Id::unique(("feed-jump-to", &ws.root)), Some(id)));
+            }
+            // "Answer" and "You decide" write into the prompt box on the next frame: the prompt
+            // box is drawn after this, and would take the Enter that pressed the button as its own.
+            if let Some(words) = out.draft {
+                ui.data_mut(|d| d.insert_temp(egui::Id::unique(("needs-you-draft", &ws.root)), Some(words)));
             }
         }
         let room = ui.available_height().max(0.0);
@@ -1842,7 +1865,6 @@ fn side(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
         app.reset_usage(&ws.root);
     }
     ui.add_space(theme::space::LG);
-    open_questions(app, ui);
     if craft_anything_engines::game::Builder::from_stack(&m.stack).is_some() {
         widgets::card(&t).inner_margin(theme::pad::ROW).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1945,59 +1967,6 @@ fn outcome_button(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, size: theme::
 /// Show a folder in the system file manager (a `file://` URL would open the browser instead).
 fn open_folder(app: &mut CraftApp, ws: &Workspace) {
     app.act("project_open_folder", serde_json::json!({"project": ws.root}), tr("Open the folder"));
-}
-
-/// What the builder couldn't find out about the original, so the person can answer it in a
-/// follow-up; nothing when it has no open questions.
-fn open_questions(app: &CraftApp, ui: &mut Ui) {
-    if app.facts.open_questions.is_empty() {
-        return;
-    }
-    let t = Tokens::get(ui.ctx());
-    widgets::card(&t).inner_margin(theme::pad::ROW).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        widgets::caption(ui, "Open questions");
-        ui.add_space(theme::space::SM);
-        const SHOWN: usize = 5;
-        let row = |ui: &mut Ui, q: &String| {
-            ui.horizontal_wrapped(|ui| {
-                icons::show(ui, "info", theme::icon::SM, t.text_dim);
-                ui.add(egui::Label::new(RichText::new(q).size(theme::SMALL).line_height(Some(theme::leading(theme::SMALL))).color(t.text)).wrap());
-            });
-        };
-        let (first, rest) = app.facts.open_questions.split_at(app.facts.open_questions.len().min(SHOWN));
-        for q in first {
-            row(ui, q);
-        }
-        if !rest.is_empty() {
-            // The rest unfold in place (#3104), each project's on its own. A disclosure, so screen
-            // readers hear whether it is open; its words say what a click does next. Kept here
-            // rather than read from egui's header, so the words can follow it. Keyed by the
-            // project alone, not the layout, so it stays open across the narrow-window breakpoint.
-            let salt = ("open-questions", &app.facts.root);
-            let id = egui::Id::unique(salt);
-            let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-            let label = if open { tr("Show fewer") } else { trf("Show {n} more", &[("n", &rest.len().to_string())]) };
-            let header = egui::CollapsingHeader::new(RichText::new(label).size(theme::SMALL).color(t.text_dim))
-                .id_salt(salt)
-                .open(Some(open))
-                .icon(widgets::disclosure_icon)
-                .show_unindented(ui, |ui| {
-                    for q in rest {
-                        row(ui, q);
-                    }
-                });
-            // egui's header shows no keyboard focus of its own.
-            widgets::focus_ring(ui, &header.header_response, header.header_response.rect);
-            if header.header_response.clicked() {
-                ui.data_mut(|d| d.insert_temp(id, !open));
-                ui.ctx().request_repaint();
-            }
-        }
-        ui.add_space(theme::space::XS);
-        ui.label(RichText::new(tr("Answer any of them in a message below.")).size(theme::SMALL).color(t.text_dim));
-    });
-    ui.add_space(theme::space::LG);
 }
 
 /// The project's progress and usage; true when the person asked to set an unreadable usage
@@ -2422,7 +2391,9 @@ fn draw_items(
     let arrivals_id = egui::Id::unique(("feed-arrivals", &ws.root));
     let mut arrivals = ctx.data_mut(|d| d.remove_temp::<feed_view::Arrivals>(arrivals_id)).unwrap_or_default();
     arrivals.begin(ctx, items);
+    let target = ctx.data_mut(|d| d.remove_temp::<Option<FeedId>>(egui::Id::unique(("feed-jump-to", &ws.root)))).flatten();
     let mut pass = Pass {
+        target,
         t: Tokens::get(ctx),
         advanced,
         width,
@@ -2462,6 +2433,8 @@ thread_local! {
 
 /// One frame's drawing of the feed.
 struct Pass<'a> {
+    /// The card "Needs you" asked to go to: drawn even out of view, scrolled to, focused.
+    target: Option<FeedId>,
     t: Tokens,
     advanced: bool,
     width: f32,
@@ -2489,6 +2462,9 @@ impl Pass<'_> {
     }
 
     fn skip(&mut self, ui: &mut Ui, key: &(FeedId, bool), mark: Option<SizeMark>) -> bool {
+        if self.target.as_ref() == Some(&key.0) {
+            return false;
+        }
         let Some((m, h)) = self.before.get(key).copied().filter(|(m, _)| !self.whole && mark == Some(*m)) else { return false };
         let size = Vec2::new(self.width, h);
         if ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size)) {
@@ -2621,7 +2597,8 @@ impl Pass<'_> {
                 // Pinned above the prompt box instead (see `checklist`).
                 FeedItem::Plan(_) | FeedItem::PlanDismissed => {}
                 FeedItem::Ask { request, answer, .. } => {
-                    if let Some(a) = ask_card(app, ui, request, answer.as_deref()) {
+                    let go = self.target.as_ref() == Some(&id);
+                    if let Some(a) = ask_card(app, ui, request, answer.as_deref(), go) {
                         self.answers.push(a);
                     }
                 }
@@ -2785,18 +2762,34 @@ fn done_button(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
     }
 }
 
-fn ask_card(app: &mut CraftApp, ui: &mut Ui, r: &Request, answered: Option<&str>) -> Option<(String, Answer, String)> {
+/// `go`: "Needs you" sent the person here; the card comes into view and its title takes the
+/// keyboard (never a choice), so Tab goes on to what answers it.
+fn ask_card(app: &mut CraftApp, ui: &mut Ui, r: &Request, answered: Option<&str>, go: bool) -> Option<(String, Answer, String)> {
     let t = Tokens::get(ui.ctx());
     let approval = r.kind == RequestKind::Approval;
     let border = if approval { t.warning } else { t.accent };
     let mut out = None;
     egui::Frame::new().fill(t.card).stroke(egui::Stroke::new(1.5, border)).corner_radius(t.r_lg()).inner_margin(theme::pad::CARD).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
+        let title = crate::needs_you::heading(r);
+        let head = ui.horizontal(|ui| {
             icons::show(ui, if approval { "shield" } else { "circle-help" }, theme::icon::LG, border);
-            let title = if approval { crate::needs_you::question(r) } else { r.title.clone() };
-            ui.add(egui::Label::new(RichText::new(title).font(theme::semibold(theme::BODY))).wrap());
+            ui.add(egui::Label::new(RichText::new(&title).font(theme::semibold(theme::BODY))).wrap());
         });
+        // A stop for the keyboard only while it's wanted: sent here, and until the keyboard moves on.
+        let head_id = egui::Id::unique(("ask-card-head", &r.id));
+        if go || ui.memory(|m| m.has_focus(head_id)) {
+            let rect = head.response.rect;
+            let resp = ui.interact(rect, head_id, egui::Sense::focusable_noninteractive());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &title));
+            // A label's words are its value; the name is what's heard when it takes the keyboard.
+            ui.ctx().accesskit_node_builder(resp.id, |n| n.set_label(title.clone()));
+            widgets::focus_ring(ui, &resp, rect);
+            if go {
+                resp.request_focus();
+                ui.scroll_to_rect(rect, Some(egui::Align::Center));
+            }
+        }
         if !r.detail.is_empty() {
             if approval {
                 egui::CollapsingHeader::new(RichText::new(tr("Details")).color(t.text_faint).size(theme::CAPTION))

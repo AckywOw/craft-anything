@@ -1,8 +1,10 @@
 //! "Needs you": one region docked between a project's feed and its prompt box, which never
-//! scrolls away. While the build waits for the person's OK it holds each approval it waits on,
-//! the most urgent first, with what exactly is asked, one plain sentence on what it does, a risk
-//! level and the same three choices as its card in the feed; a plan above them folds to one line.
-//! With nothing pending it takes no space, and the plan is drawn above the prompt box as before.
+//! scrolls away. It holds what waits on the person, the most urgent first: each approval the build
+//! is held on, with what exactly is asked, one plain sentence on what it does, a risk level and the
+//! same three choices as its card in the feed; each question in the feed, with the way to its card;
+//! then the builder's open questions, each with "Answer" and "You decide". A plan above them folds
+//! to one line. With nothing waiting it takes no space, and the plan is drawn above the prompt box
+//! as before.
 //!
 //! Its height is capped at [`SHARE`] of the centre pane; past that its own content scrolls, so the
 //! prompt box is never pushed out of the window. Nothing in it takes the keyboard by itself: what
@@ -177,18 +179,24 @@ pub struct Pending {
     pub request: Request,
 }
 
-/// The approvals in the feed that wait for an answer, the most urgent (oldest) first.
+/// The approvals and questions in the feed that wait for an answer, the most urgent first:
+/// approvals (the build is held on them) before questions, each the oldest first.
 pub fn pending(feed: &Feed) -> Vec<Pending> {
     let mut out: Vec<Pending> = feed
         .entries()
         .filter_map(|e| match e.item {
-            FeedItem::Ask { request, answer: None, .. } if request.kind == RequestKind::Approval => Some(Pending { id: e.id, request: request.clone() }),
+            FeedItem::Ask { request, answer: None, .. } => Some(Pending { id: e.id, request: request.clone() }),
             _ => None,
         })
         .collect();
     // Stable: the feed's order settles a tie.
-    out.sort_by_key(|p| p.request.created_ms);
+    out.sort_by_key(|p| (p.request.kind != RequestKind::Approval, p.request.created_ms));
     out
+}
+
+/// What a waiting request asks, in a line: an approval's question, or a question's own title.
+pub fn heading(r: &Request) -> String {
+    if r.kind == RequestKind::Approval { question(r) } else { r.title.clone() }
 }
 
 /// The question an approval asks, as its card asks it.
@@ -228,8 +236,8 @@ fn key(root: &std::path::Path, what: &str) -> egui::Id {
 
 /// Asks the region to put the keyboard on its first entry on its next frame ("Go to what needs
 /// you"). Answers whether there was anything to go to.
-pub fn ask_focus(ctx: &egui::Context, root: &std::path::Path, feed: &Feed) -> bool {
-    let any = !pending(feed).is_empty();
+pub fn ask_focus(ctx: &egui::Context, root: &std::path::Path, feed: &Feed, open_questions: &[String]) -> bool {
+    let any = !pending(feed).is_empty() || !open_questions.is_empty();
     if any {
         ctx.data_mut(|d| d.insert_temp(key(root, "focus"), true));
     }
@@ -256,9 +264,9 @@ pub fn announce(ui: &mut Ui, root: &std::path::Path, pending: &[Pending]) -> boo
     let gone = said.ids.iter().any(|i| !ids.contains(i));
     if let Some(first) = fresh.first() {
         said.text = if fresh.len() == 1 {
-            trf("Needs you: {what}", &[("what", &question(&first.request))])
+            trf("Needs you: {what}", &[("what", &heading(&first.request))])
         } else {
-            trf("Needs you: {n} approvals are waiting.", &[("n", &fresh.len().to_string())])
+            trf("Needs you: {n} requests are waiting.", &[("n", &fresh.len().to_string())])
         };
     } else if gone {
         said.text = if ids.is_empty() {
@@ -288,6 +296,10 @@ pub struct Plan<'a> {
 pub struct Out {
     /// An approval's answer, sent as its card sends it.
     pub answer: Option<(String, Answer, String)>,
+    /// Go to this request's card in the feed, and put the keyboard on it.
+    pub jump: Option<FeedId>,
+    /// Words to add to the prompt box, which then takes the keyboard ("Answer", "You decide").
+    pub draft: Option<String>,
     /// The plan's fold control was pressed (between builds).
     pub fold_plan: bool,
     /// The height the region took, frame and all.
@@ -298,6 +310,8 @@ pub struct Out {
 pub struct Region<'a> {
     pub root: &'a std::path::Path,
     pub pending: &'a [Pending],
+    /// What the builder couldn't find out about the original, for the person to settle.
+    pub open_questions: &'a [String],
     pub plan: Option<Plan<'a>>,
     /// The most it may take, frame and all.
     pub max_height: f32,
@@ -310,7 +324,7 @@ pub struct Region<'a> {
 /// The region, at most `max_height` tall, its content sliding up once when it arrives
 /// ([`Motion::Tray`]).
 pub fn region(ui: &mut Ui, r: Region) -> Out {
-    let Region { root, pending, plan, max_height, sending, effects } = r;
+    let Region { root, pending, open_questions, plan, max_height, sending, effects } = r;
     let ctx = ui.ctx().clone();
     let t = Tokens::get(&ctx);
     let mut out = Out::default();
@@ -364,10 +378,19 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
                     }
                     ui.push_id(("needs-you entry", &p.id), |ui| {
                         let asked = Asked::of(&p.request, effects);
-                        if let Some(a) = entry(ui, root, p, asked, (i == 0, focus && i == 0, sending(&p.request.id)), &t) {
-                            out.answer = Some(a);
+                        match entry(ui, root, p, asked, (i == 0, focus && i == 0, sending(&p.request.id)), &t) {
+                            Some(Act::Answer(a)) => out.answer = Some(a),
+                            Some(Act::Jump) => out.jump = Some(p.id.clone()),
+                            None => {}
                         }
                     });
+                }
+                if !open_questions.is_empty() {
+                    if !pending.is_empty() {
+                        ui.add_space(theme::space::SM);
+                        ui.separator();
+                    }
+                    out.draft = unknowns(ui, root, open_questions, focus && pending.is_empty(), &t);
                 }
                 // A control in here that the keyboard just reached is brought into view; Tab alone
                 // doesn't scroll an area.
@@ -401,22 +424,23 @@ fn ease_out(x: f32) -> f32 {
     1.0 - (1.0 - x).powi(3)
 }
 
-/// One approval: a disclosure with its question (the first is open), then what is asked, what it
-/// does, its risk and the three choices.
+/// What the person did with one entry.
+enum Act {
+    Answer((String, Answer, String)),
+    Jump,
+}
+
+/// One request: a disclosure with its question (the first is open). Under an approval, what is
+/// asked, what it does, its risk and the three choices; under a question, its details and the way
+/// to its card in the feed, where it's answered (its choices, or the words it asks for). Both can
+/// go to their card.
 /// `(first, focus, sending)`: it's the first (open unless folded), the keyboard was asked to come
 /// to it, and its answer is on its way.
-fn entry(
-    ui: &mut Ui,
-    root: &std::path::Path,
-    p: &Pending,
-    asked: Asked,
-    (first, focus, sending): (bool, bool, bool),
-    t: &Tokens,
-) -> Option<(String, Answer, String)> {
+fn entry(ui: &mut Ui, root: &std::path::Path, p: &Pending, asked: Asked, (first, focus, sending): (bool, bool, bool), t: &Tokens) -> Option<Act> {
     let r = &p.request;
     let open_id = key(root, "open").with(&p.id);
     let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(first);
-    let title = question(r);
+    let title = heading(r);
     let head = disclosure(ui, &title, open, t);
     if focus {
         head.request_focus();
@@ -430,6 +454,16 @@ fn entry(
     state.set_open(open);
     let mut out = None;
     state.show_body_unindented(ui, |ui| {
+        if r.kind != RequestKind::Approval {
+            if !r.detail.is_empty() {
+                ui.add(egui::Label::new(RichText::new(&r.detail).color(t.text_dim)).wrap());
+                ui.add_space(theme::space::XS);
+            }
+            if widgets::secondary(ui, Some("message-square"), "Go to the question").clicked() {
+                out = Some(Act::Jump);
+            }
+            return;
+        }
         if let Some(what) = subject(r) {
             ui.add_space(theme::space::XS);
             egui::Frame::new().fill(t.code_bg).stroke(egui::Stroke::new(1.0, t.card_border)).corner_radius(t.r_sm()).inner_margin(theme::pad::CHIP).show(
@@ -449,8 +483,82 @@ fn entry(
             ui.label(RichText::new(tr("Sending your answer…")).color(t.text_dim));
             ui.disable();
         }
-        out = choices(ui, r);
+        out = choices(ui, r).map(Act::Answer);
+        if widgets::link_sized(ui, "Show its card in the conversation", theme::SMALL).clicked() {
+            out = Some(Act::Jump);
+        }
     });
+    out
+}
+
+/// The builder's open questions: the first few, the rest behind a disclosure, each with "Answer"
+/// and "You decide", which write into the prompt box for the person to send. `focus`: the
+/// keyboard was asked to come here (nothing else waits). Returns the words to add.
+fn unknowns(ui: &mut Ui, root: &std::path::Path, questions: &[String], focus: bool, t: &Tokens) -> Option<String> {
+    const SHOWN: usize = 5;
+    let mut out = None;
+    widgets::caption(ui, "Open questions");
+    ui.add_space(theme::space::XS);
+    let mut row = |ui: &mut Ui, i: usize, q: &String| {
+        ui.push_id(("open question", i), |ui| {
+            ui.horizontal_top(|ui| {
+                icons::show(ui, "info", theme::icon::SM, t.text_dim);
+                ui.add(egui::Label::new(RichText::new(q).line_height(Some(theme::leading(theme::BODY))).color(t.text)).wrap());
+            });
+            ui.horizontal_wrapped(|ui| {
+                // Named by the question too, so each one's buttons can be told apart.
+                let answer = widgets::secondary(ui, Some("pencil"), "Answer");
+                ui.ctx().accesskit_node_builder(answer.id, |n| n.set_label(trf("Answer: {q}", &[("q", q)])));
+                if focus && i == 0 {
+                    answer.request_focus();
+                    answer.scroll_to_me(Some(egui::Align::TOP));
+                }
+                if answer.clicked() {
+                    // Ends in a space, so the answer is typed after it.
+                    out = Some(format!("{} ", trf("About the open question “{q}”:", &[("q", q)])));
+                }
+                let decide = widgets::secondary(ui, Some("wand-sparkles"), "You decide");
+                ui.ctx().accesskit_node_builder(decide.id, |n| n.set_label(trf("You decide: {q}", &[("q", q)])));
+                if decide.clicked() {
+                    out = Some(trf("About the open question “{q}”: decide it yourself, and tell me what you chose.", &[("q", q)]));
+                }
+            });
+            ui.add_space(theme::space::XS);
+        });
+    };
+    let (first, rest) = questions.split_at(questions.len().min(SHOWN));
+    for (i, q) in first.iter().enumerate() {
+        row(ui, i, q);
+    }
+    if !rest.is_empty() {
+        // The rest unfold in place (#3104), each project's on its own. A disclosure, so screen
+        // readers hear whether it is open; its words say what a click does next. Kept here rather
+        // than read from egui's header, so the words can follow it.
+        let id = key(root, "open-questions");
+        let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+        let label = if open { tr("Show fewer") } else { trf("Show {n} more", &[("n", &rest.len().to_string())]) };
+        let header = egui::CollapsingHeader::new(RichText::new(label).size(theme::SMALL).color(t.text_dim))
+            .id_salt(id)
+            .open(Some(open))
+            .icon(widgets::disclosure_icon)
+            .show_unindented(ui, |ui| {
+                for (i, q) in rest.iter().enumerate() {
+                    row(ui, SHOWN + i, q);
+                }
+            });
+        // egui's header shows no keyboard focus of its own.
+        widgets::focus_ring(ui, &header.header_response, header.header_response.rect);
+        if header.header_response.clicked() {
+            ui.data_mut(|d| d.insert_temp(id, !open));
+            ui.ctx().request_repaint();
+        }
+    }
+    ui.add(
+        egui::Label::new(
+            RichText::new(tr("Answer and You decide write into your message; nothing is sent until you send it.")).size(theme::SMALL).color(t.text_dim),
+        )
+        .wrap(),
+    );
     out
 }
 
@@ -678,7 +786,7 @@ mod tests {
 
     /// The oldest approval comes first, an answered one or a question isn't pending.
     #[test]
-    fn pending_approvals_are_the_unanswered_ones_oldest_first() {
+    fn what_waits_is_the_unanswered_approvals_then_questions_each_oldest_first() {
         let ask = |id: &str, kind, at, answer: Option<&str>| FeedItem::Ask {
             request: Request { id: id.into(), kind, created_ms: at, ..approval(Some("web")) },
             answer: answer.map(Into::into),
@@ -688,11 +796,14 @@ mod tests {
             ask("late", RequestKind::Approval, 20, None),
             ask("done", RequestKind::Approval, 5, Some("Allowed once")),
             ask("question", RequestKind::Question, 1, None),
+            ask("answered question", RequestKind::Question, 0, Some("Blue")),
             ask("early", RequestKind::Approval, 10, None),
+            ask("later question", RequestKind::Question, 30, None),
         ]
         .into();
         let ids: Vec<String> = pending(&feed).into_iter().map(|p| p.request.id).collect();
-        assert_eq!(ids, ["early", "late"]);
+        // An approval holds the build, so it comes before an older question.
+        assert_eq!(ids, ["early", "late", "question", "later question"]);
     }
 }
 
@@ -740,20 +851,20 @@ mod page_tests {
         FeedItem::Ask { request: r, answer: None, submission: None }
     }
 
-    /// Answer every open approval in the feed, as the engine's write-back does.
+    /// Nothing waits: every request in the feed answered, as the engine's write-back does, and the
+    /// builder's open questions settled.
     fn answer_all(a: &mut CraftApp) {
         for item in a.state.feed.iter_mut() {
-            if let FeedItem::Ask { answer: answer @ None, request, .. } = item
-                && request.kind == RequestKind::Approval
-            {
+            if let FeedItem::Ask { answer: answer @ None, .. } = item {
                 *answer = Some("Allowed once".into());
             }
         }
+        a.facts.open_questions.clear();
     }
 
     /// Approvals still waiting in the feed, by request id.
     fn waiting(a: &CraftApp) -> Vec<String> {
-        pending(&a.state.feed).into_iter().map(|p| p.request.id).collect()
+        pending(&a.state.feed).into_iter().filter(|p| p.request.kind == RequestKind::Approval).map(|p| p.request.id).collect()
     }
 
     fn sent(a: &CraftApp) -> usize {
@@ -1016,5 +1127,104 @@ mod page_tests {
                 assert!(first.top() > last.top() + 0.5, "it slides up: {first:?} then {last:?}");
             }
         }
+    }
+
+    /// The demo's approval answered: what waits is the builder's open question alone.
+    fn only_the_open_question(a: &mut CraftApp) {
+        let open = std::mem::take(&mut a.facts.open_questions);
+        answer_all(a);
+        a.facts.open_questions = open;
+    }
+
+    const OPEN: &str = "May the original's logo and text be reused, or must they be placeholders?";
+
+    /// An open question's "Answer" and "You decide", by keyboard: each writes into the prompt box
+    /// after what's there and gives it the keyboard; nothing is sent.
+    #[test]
+    fn answer_and_you_decide_write_into_the_prompt_box_and_send_nothing() {
+        for (button, words) in [("Answer", OPEN), ("You decide", "decide it yourself")] {
+            let mut h = page((1280.0, 820.0), 1.0, Mode::Beginner, only_the_open_question);
+            h.state_mut().state.project_input = "Keep the blue header.".into();
+            let feed = h.state().state.feed.len();
+            let control = format!("{button}: {OPEN}");
+            let region = h.get_by_role_and_label(Role::Group, NAME).rect();
+            let b = h.get_by_role_and_label(Role::Button, &control);
+            assert!(region.contains_rect(b.rect()), "{control} is in Needs you");
+            b.focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(4);
+            let input = h.state().state.project_input.clone();
+            assert!(input.starts_with("Keep the blue header."), "what was typed stays first: {input:?}");
+            assert!(input.contains(words), "{button} wrote {words:?}: {input:?}");
+            assert!(h.get_by_label("Ask for a change").is_focused(), "the prompt box has the keyboard");
+            assert_eq!(h.state().state.feed.len(), feed, "nothing was sent");
+            assert_eq!(sent(h.state()), 0, "no answer either");
+        }
+    }
+
+    /// A question waiting in the feed is listed under the approvals; "Go to the question" scrolls
+    /// its card into view and puts the keyboard on its title, and Tab goes on to its answer field.
+    #[test]
+    fn a_waiting_question_goes_to_its_card_with_the_keyboard() {
+        let mut h = page((1280.0, 820.0), 1.0, Mode::Beginner, |a| {
+            a.state.feed.push(FeedItem::Ask {
+                request: Request {
+                    kind: RequestKind::Question,
+                    title: "Which colour should the header be?".into(),
+                    allow_text: true,
+                    ..request("q", "", "", 1)
+                },
+                answer: None,
+                submission: None,
+            });
+            // Enough after it that its card is out of view.
+            for i in 0..30 {
+                a.state.feed.push(FeedItem::Agent { text: format!("Note {i}: more of what the builder said after the question."), streaming: false });
+            }
+        });
+        let entries: Vec<String> = h
+            .query_all_by(|n| n.role() == Role::DisclosureTriangle && n.label().is_some_and(|l| l.starts_with("May I") || l.starts_with("Which colour")))
+            .filter_map(|n| n.accesskit_node().label())
+            .collect();
+        assert!(entries.len() == 2 && entries[0].starts_with("May I"), "the approval first, then the question: {entries:?}");
+        // Folded under the approval: open it, then go.
+        h.get_by_role_and_label(Role::DisclosureTriangle, "Which colour should the header be?").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(6);
+        h.get_by_role_and_label(Role::Button, "Go to the question").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(8);
+        assert_eq!(focused_label(&h).as_deref(), Some("Which colour should the header be?"), "the card's title has the keyboard");
+        let title = h.query_all_by(|n| n.is_focused()).next().map(|n| n.rect()).unwrap_or(egui::Rect::NOTHING);
+        let region = h.get_by_role_and_label(Role::Group, NAME).rect();
+        assert!(title.top() >= 0.0 && title.bottom() <= region.top(), "the card is in view above Needs you: {title:?}, {region:?}");
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        let next = h.query_all_by(|n| n.is_focused()).next().map(|n| n.accesskit_node().role());
+        assert!(matches!(next, Some(Role::TextInput | Role::MultilineTextInput)), "Tab goes on to its answer: {next:?}");
+        assert_eq!(sent(h.state()), 0, "going there answers nothing");
+    }
+
+    /// An approval's own card is a keyboard press away too.
+    #[test]
+    fn an_approval_shows_its_card_in_the_conversation() {
+        let mut h = page((1280.0, 820.0), 1.0, Mode::Beginner, |a| {
+            for i in 0..30 {
+                a.state.feed.push(FeedItem::Agent { text: format!("Note {i}: more of what the builder said after it."), streaming: false });
+            }
+        });
+        h.get_by_label("Show its card in the conversation").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(8);
+        let title = "May I run a command: `curl https://example.com/robots.txt`?";
+        assert_eq!(focused_label(&h).as_deref(), Some(title), "the card's title has the keyboard, not a choice");
+        let region = h.get_by_role_and_label(Role::Group, NAME).rect();
+        let at = h.query_all_by(|n| n.is_focused()).next().map(|n| n.rect()).unwrap_or(egui::Rect::NOTHING);
+        assert!(at.top() >= 0.0 && at.bottom() <= region.top(), "the card is in view above Needs you: {at:?}, {region:?}");
+        assert_eq!(sent(h.state()), 0);
     }
 }

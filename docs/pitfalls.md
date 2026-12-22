@@ -1700,3 +1700,9 @@ a button is a job, and `conversation_jobs.answers` holds it only until the job r
 quick job can report back before the test looks, even one `h.step()` later. Count the jobs started
 under that title (`jobs.started`) instead of looking for the pending entry. A live region's text,
 like a label's, is the node's value, not its name: read `label().or_else(|| value())`.
+
+**A button that moved the keyboard to the prompt box sent the message.** "Answer" in "Needs you"
+wrote into the prompt box and asked it to take the keyboard in the same frame; the prompt box is
+drawn after the region, took the keyboard, and read the Enter that pressed the button as its own
+Enter, so the message went at once. When a control hands the keyboard to a text field drawn later
+in the same frame, do it on the next frame, and test the control by keyboard, not only by click.
