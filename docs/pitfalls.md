@@ -375,6 +375,12 @@ harmless crashpad warning (`cpufreq/scaling_max_freq`), so all five live sign-in
 that visits a server on 127.0.0.1. A helper that connects the moment the debugging port file appears must
 also wait for the first page target (`first_page`): it raced the browser's own start.
 
+**"The first page the browser lists" isn't a fixed tab.** `/json/list` puts the page that was active
+last first, so a tool that took the first page read Edge's new-tab page as the site the step before had
+opened, and a project's original capture was that new-tab page (#3151). Once a tool has loaded a page,
+the tools after it look up that tab by its target id (`SiteBrowser::opened_tab`, as `own_tab` does in
+the person's browser), and a capture checks the page is not one of the browser's own.
+
 **A separate config folder hides the agent's own settings.** To keep a live run from touching the
 real `config.toml`, `XDG_CONFIG_HOME` was pointed at a scratch folder; the agent CLI we start reads
 the same variable, lost its own provider settings, and failed with "unsupported provider". Back up

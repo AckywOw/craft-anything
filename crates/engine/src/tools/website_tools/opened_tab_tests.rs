@@ -1,0 +1,196 @@
+//! The private browser's capture reads the tab `web_site_open` loaded the site in, and refuses a
+//! page of the browser's own (#3151). Against a stand-in DevTools endpoint on 127.0.0.1 that plays
+//! the private browser: no real browser is started.
+
+use super::own_browser_tests::{read_request, ws_read, ws_write};
+use super::{SiteBrowser, browsers_own_page};
+use crate::tools::web_common::{self, Browser};
+use craft_anything_engines::cdp;
+use craft_anything_platform::sync::Mutex;
+use serde_json::{Value, json};
+use std::io::Write;
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+/// The stand-in browser's tabs, in the order it lists them, and the tabs each connection was to.
+#[derive(Default)]
+struct Tabs {
+    listed: Vec<(String, String)>,
+    connected: Vec<String>,
+    /// Where an address redirects to, as a site sending example.test to www.example.test does.
+    redirect: Option<(String, String)>,
+}
+
+impl Tabs {
+    fn url_of(&self, id: &str) -> String {
+        self.listed.iter().find(|(t, _)| t == id).map(|(_, u)| u.clone()).unwrap_or_default()
+    }
+}
+
+/// A private browser with one blank tab, already in the engine's session as `web_site_open`
+/// leaves it.
+fn private_browser() -> (crate::Engine, Arc<Mutex<Tabs>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let tabs = Arc::new(Mutex::new(Tabs { listed: vec![("TAB1".into(), "about:blank".into())], ..Tabs::default() }));
+    let shared = tabs.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let tabs = shared.clone();
+            std::thread::spawn(move || serve(stream, port, &tabs));
+        }
+    });
+    let mut s = crate::testing::session();
+    s.settings.engines.tools.chromium = Some(std::env::current_exe().unwrap());
+    let e = crate::Engine::new(s);
+    let ep = cdp::parse_endpoint(&format!("http://127.0.0.1:{port}")).unwrap();
+    e.session().ext.insert(Arc::new(SiteBrowser {
+        _owner: Mutex::new(Browser::attached(&ep, "Edg/150", "1.3")),
+        endpoint: ep,
+        product: "Edg/150".into(),
+        version: "1.3".into(),
+        url: Mutex::new(String::new()),
+        health: Mutex::new(Value::Null),
+        signed_in: None,
+        sign_in_revision: None,
+        own_tab: None,
+        opened_tab: Mutex::new(None),
+        tab_closed: AtomicBool::new(false),
+    }));
+    (e, tabs)
+}
+
+fn serve(mut stream: TcpStream, port: u16, tabs: &Mutex<Tabs>) {
+    let (path, key) = read_request(&mut stream);
+    let ws = |p: &str| format!("ws://127.0.0.1:{port}{p}");
+    let body = match path.as_str() {
+        "/json/version" => json!({"Browser": "Edg/150", "Protocol-Version": "1.3", "webSocketDebuggerUrl": ws("/devtools/browser/B")}),
+        "/json/list" => {
+            let t = tabs.lock().unwrap();
+            json!(
+                t.listed
+                    .iter()
+                    .map(|(id, url)| json!({"id": id, "type": "page", "url": url, "webSocketDebuggerUrl": ws(&format!("/devtools/page/{id}"))}))
+                    .collect::<Vec<_>>()
+            )
+        }
+        _ => {
+            let (Some(key), Some(tab)) = (key, path.strip_prefix("/devtools/page/").map(str::to_string)) else { return };
+            let accept = crate::tools::browser_tools::tests::ws_accept(&key);
+            let _ = write!(stream, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n");
+            tabs.lock().unwrap().connected.push(tab.clone());
+            serve_page(&mut stream, &tab, tabs);
+            return;
+        }
+    };
+    let body = body.to_string();
+    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+}
+
+/// One tab's connection: a navigation changes its address, scripts read it, screenshots are a
+/// small white picture.
+fn serve_page(stream: &mut TcpStream, tab: &str, tabs: &Mutex<Tabs>) {
+    let png = web_common::encode_png(&web_common::Image { width: 4, height: 4, rgba: vec![255; 64] }).unwrap();
+    while let Some(msg) = ws_read(stream) {
+        let Ok(req) = serde_json::from_str::<Value>(&msg) else { continue };
+        let method = req["method"].as_str().unwrap_or_default();
+        let result = match method {
+            "Page.navigate" => {
+                let mut t = tabs.lock().unwrap();
+                let asked = req["params"]["url"].as_str().unwrap_or_default().to_string();
+                let to = t.redirect.clone().filter(|(from, _)| *from == asked).map_or(asked, |(_, to)| to);
+                if let Some(row) = t.listed.iter_mut().find(|(id, _)| id == tab) {
+                    row.1 = to;
+                }
+                json!({"frameId": "F"})
+            }
+            "Runtime.evaluate" => {
+                let url = tabs.lock().unwrap().url_of(tab);
+                let expr = req["params"]["expression"].as_str().unwrap_or_default();
+                let value = if expr == "location.href" {
+                    json!(url)
+                } else if expr.starts_with("Math.max(") {
+                    json!(900)
+                } else {
+                    json!({"url": url, "title": "Site", "width": 1440, "height": 900})
+                };
+                json!({"result": {"value": value}})
+            }
+            "Page.captureScreenshot" => json!({"data": web_common::b64_encode(&png)}),
+            _ => json!({}),
+        };
+        ws_write(stream, &json!({"id": req["id"], "result": result}).to_string());
+        if method == "Page.navigate" {
+            ws_write(stream, &json!({"method": "Page.loadEventFired", "params": {}}).to_string());
+        }
+    }
+}
+
+fn call(e: &crate::Engine, id: &str, p: Value) -> Result<Value, craft_anything_evidence::ToolError> {
+    e.call(id, p, crate::CallOptions::new(crate::Caller::Mcp).with_consent(crate::Consent::Granted)).map(|o| o.to_json())
+}
+
+fn open(e: &crate::Engine, url: &str) {
+    call(e, "web_site_open", json!({"url": url, "settle_ms": 0, "timeout_secs": 20})).unwrap();
+}
+
+fn capture(e: &crate::Engine, out: &std::path::Path) -> Result<Value, craft_anything_evidence::ToolError> {
+    call(e, "web_site_capture", json!({"output_directory": out.display().to_string(), "widths": [1440], "timeout_secs": 30}))
+}
+
+/// The browser lists its own new-tab page before the site's tab once the site has opened, as Edge
+/// did on Windows: the capture still photographs the tab the site was opened in.
+#[test]
+fn a_new_tab_page_listed_first_is_not_what_is_captured() {
+    let (e, tabs) = private_browser();
+    open(&e, "https://site.test/");
+    tabs.lock().unwrap().listed.insert(0, ("NTP".into(), "edge://newtab/".into()));
+    let dir = tempfile::tempdir().unwrap();
+    let out = capture(&e, &dir.path().join("capture")).unwrap();
+    assert!(out.to_string().contains("Captured https://site.test/"), "{out}");
+    let t = tabs.lock().unwrap();
+    assert!(!t.connected.contains(&"NTP".to_string()), "the new-tab page was read: {:?}", t.connected);
+}
+
+/// A tab that shows a page of the browser's own, internal or loaded from the web, is refused with
+/// words that say so, and nothing is written.
+#[test]
+fn a_page_of_the_browsers_own_is_refused() {
+    for own in ["edge://newtab/", "chrome://new-tab-page/", "https://ntp.msn.com/edge/ntp?locale=en-gb"] {
+        let (e, tabs) = private_browser();
+        open(&e, "https://site.test/");
+        tabs.lock().unwrap().listed[0].1 = own.into();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("capture");
+        let err = capture(&e, &out).unwrap_err();
+        assert!(err.message.contains("a page of its own") && err.message.contains("instead of the website"), "{own}: {err:?}");
+        assert!(err.remediation.is_some_and(|r| r.starts_with("Try again")), "{own}");
+        assert!(!out.exists(), "{own}: a folder was made for a capture that didn't happen");
+    }
+}
+
+/// A site that redirects to another host is the site: it is captured.
+#[test]
+fn a_redirected_site_is_still_captured() {
+    let (e, tabs) = private_browser();
+    tabs.lock().unwrap().redirect = Some(("https://example.test/".into(), "https://www.example.test/en/".into()));
+    open(&e, "https://example.test/");
+    let dir = tempfile::tempdir().unwrap();
+    let out = capture(&e, &dir.path().join("capture")).unwrap();
+    assert!(out.to_string().contains("Captured https://www.example.test/en/"), "{out}");
+}
+
+/// Browser schemes and web new-tab pages are the browser's; a site on another host than the one
+/// asked for is not, and a web new-tab page someone opened on purpose is what they asked for.
+#[test]
+fn which_pages_are_the_browsers_own() {
+    for own in ["edge://newtab/", "chrome://newtab/", "about:newtab", "chrome-search://local-ntp/local-ntp.html", "vivaldi://startpage", "brave://newtab"] {
+        assert!(browsers_own_page(own, "https://example.com/"), "{own}");
+    }
+    assert!(browsers_own_page("https://www.google.com/_/chrome/newtab?ie=UTF-8", "https://example.com/"));
+    for site in ["https://www.example.com/", "https://example.co.uk/", "https://login.example.net/sign-in?next=/", "https://www.google.com/search?q=x"] {
+        assert!(!browsers_own_page(site, "https://example.com/"), "{site}");
+    }
+    assert!(!browsers_own_page("https://ntp.msn.com/edge/ntp?x=1", "https://ntp.msn.com/edge/ntp"));
+}

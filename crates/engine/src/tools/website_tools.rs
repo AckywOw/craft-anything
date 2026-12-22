@@ -94,6 +94,9 @@ pub struct SiteBrowser {
     pub sign_in_revision: Option<String>,
     /// The tab we opened in the person's own browser; `None`: the browser is our private one.
     pub own_tab: Option<String>,
+    /// In the private browser, the tab `web_site_open` loaded the site in. The tools after it read
+    /// that tab: the browser can list a page of its own (its new-tab page) first (#3151).
+    opened_tab: Mutex<Option<String>>,
     /// `web_site_close` closed that tab already.
     tab_closed: AtomicBool,
     _owner: Mutex<Browser>,
@@ -182,6 +185,31 @@ pub(crate) fn shown_url(url: &str) -> String {
     web_common::sanitize_url(url).split(['?', '#']).next().unwrap_or_default().to_string()
 }
 
+/// New-tab pages browsers load from the web (host, path start): Edge's and Chrome's.
+const WEB_NEW_TAB_PAGES: [(&str, &str); 2] = [("ntp.msn.com", "/edge/ntp"), ("www.google.com", "/_/chrome/newtab")];
+
+/// Whether `here` is a page of the browser's own rather than a website: only http(s) addresses are
+/// ever opened ([`check_url`]), so any other scheme (`chrome:`, `edge:`, `about:`,
+/// `chrome-search:`, `brave:`, `vivaldi:`…) is the browser's, and so are the new-tab pages it
+/// loads from the web, unless that page is what `opened` (the address the site was opened at)
+/// already was. Nothing is compared with the opened address otherwise, so a site that redirected
+/// elsewhere (to `www.`, a country domain or a sign-in host) is still captured.
+fn browsers_own_page(here: &str, opened: &str) -> bool {
+    // The address after its http(s) scheme, lower-cased; `None` for any other scheme.
+    let web = |u: &str| {
+        let u = u.trim().to_ascii_lowercase();
+        u.strip_prefix("https://").or_else(|| u.strip_prefix("http://")).map(str::to_string)
+    };
+    let new_tab = |rest: &str| {
+        let (host, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+        WEB_NEW_TAB_PAGES.iter().any(|(h, p)| host == *h && path.starts_with(p))
+    };
+    match web(here) {
+        None => true,
+        Some(rest) => new_tab(&rest) && !web(opened).is_some_and(|o| new_tab(&o)),
+    }
+}
+
 /// Open a page, reusing a live browser only when its requested profile still matches.
 fn web_site_open(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
     let p: OpenParams = parse_params(params)?;
@@ -231,6 +259,7 @@ fn web_site_open(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolErr
                 signed_in: want.clone(),
                 sign_in_revision: revision,
                 own_tab: None,
+                opened_tab: Mutex::new(None),
                 tab_closed: AtomicBool::new(false),
                 _owner: Mutex::new(b),
             });
@@ -240,10 +269,15 @@ fn web_site_open(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolErr
     };
     drop(reservation);
     ctx.report(None, format!("Loading {url}…"));
-    let mut client = page_client(&site, &dl)?;
+    let (mut client, tab) = page_client(&site, true, &dl)?;
     let r = navigate(&mut client, &url, p.width, p.height, p.settle_ms, &dl).and_then(|health| Ok((health, page_facts(&mut client, &dl)?)));
     cleanup(&mut client, &dl);
     let (health, facts) = r?;
+    if site.own_tab.is_none()
+        && let Ok(mut t) = site.opened_tab.lock()
+    {
+        *t = Some(tab);
+    }
     let final_url = facts.get("url").and_then(Value::as_str).unwrap_or(&url).to_string();
     if let Ok(mut u) = site.url.lock() {
         u.clone_from(&final_url);
@@ -404,6 +438,7 @@ fn own_tab(ep: &Endpoint, dl: &Deadline) -> Result<SiteBrowser, ToolError> {
         signed_in: None,
         sign_in_revision: None,
         own_tab: Some(id.to_string()),
+        opened_tab: Mutex::new(None),
         tab_closed: AtomicBool::new(false),
     })
 }
@@ -437,12 +472,35 @@ fn open_site(ctx: &mut Ctx<'_>, dl: &Deadline) -> Result<Arc<SiteBrowser>, ToolE
     })
 }
 
-fn page_client(site: &SiteBrowser, dl: &Deadline) -> Result<CdpClient, ToolError> {
+/// A connection to the site's tab ([`site_target`]) and that tab's id.
+fn page_client(site: &SiteBrowser, opening: bool, dl: &Deadline) -> Result<(CdpClient, String), ToolError> {
     let b = site.handle();
     let targets = cdp::json_list(&site.endpoint, dl)?;
-    let target = web_common::pick_target(&targets, site.own_tab.as_deref(), Some("page"))?;
+    let target = site_target(site, &targets, opening)?;
+    let id = target.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
     // Nobody sits at this private browser, so a page's own alert would hold it until the deadline.
-    web_common::connect_target(&b, target, PAGE_MAX_MESSAGE, dl).map(CdpClient::answering_dialogs)
+    web_common::connect_target(&b, target, PAGE_MAX_MESSAGE, dl).map(|c| (CdpClient::answering_dialogs(c), id))
+}
+
+/// The tab the website tools work on: the study tab in the person's browser, else the tab
+/// `web_site_open` loaded the site in. The browser's first listed page is used only before a site
+/// was opened, or by `web_site_open` (`opening`) once that tab has closed: the browser lists the
+/// page that was active last first, which can be its own new-tab page rather than the site (#3151).
+fn site_target<'a>(site: &SiteBrowser, targets: &'a [Value], opening: bool) -> Result<&'a Value, ToolError> {
+    if site.own_tab.is_some() {
+        return web_common::pick_target(targets, site.own_tab.as_deref(), Some("page"));
+    }
+    let Some(id) = site.opened_tab.lock().ok().and_then(|t| t.clone()) else {
+        return web_common::pick_target(targets, None, Some("page"));
+    };
+    match targets.iter().find(|t| t.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+        Some(t) => Ok(t),
+        None if opening => web_common::pick_target(targets, None, Some("page")),
+        None => {
+            Err(ToolError::new(ErrorCode::NotFound, "The tab the website was opened in has closed.")
+                .with_remediation("Open the site again with web_site_open."))
+        }
+    }
 }
 
 /// Size the page and pin light mode, so captures don't depend on this computer's theme.
@@ -706,7 +764,7 @@ fn web_page_states_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutpu
     let dl = deadline(ctx, p.timeout_secs.max(30))?;
     let site = open_site(ctx, &dl)?;
     let out = create_absent_dir(&p.output_directory)?;
-    let mut client = page_client(&site, &dl)?;
+    let (mut client, _) = page_client(&site, false, &dl)?;
     let r = (|| -> Result<(String, Vec<Value>, usize), ToolError> {
         client.call("Page.enable", json!({}), None, &dl)?;
         set_viewport(&mut client, p.width, 900, &dl)?;
@@ -1018,7 +1076,7 @@ fn web_site_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Tool
     p.include_html &= !visitor;
     let dl = deadline(ctx, p.timeout_secs.max(30))?;
     let site = open_site(ctx, &dl)?;
-    let mut client = page_client(&site, &dl)?;
+    let (mut client, _) = page_client(&site, false, &dl)?;
     // A site that didn't open leaves the browser on its own error page (or a blank one), which
     // would be captured as if it were the site (#158).
     let here = or_logged("read the address", eval(&mut client, "location.href", &dl)).and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
@@ -1026,6 +1084,16 @@ fn web_site_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Tool
         cleanup(&mut client, &dl);
         return Err(ToolError::new(ErrorCode::NotFound, "The website didn't open, so there's nothing to capture: the browser is showing its own error page.")
             .with_remediation("Open the site again with web_site_open and make sure it loads."));
+    }
+    // Nor is a page of the browser's own, such as its new-tab page (#3151).
+    let opened = site.url.lock().map(|u| u.clone()).unwrap_or_default();
+    if browsers_own_page(&here, &opened) {
+        cleanup(&mut client, &dl);
+        return Err(ToolError::new(
+            ErrorCode::NotFound,
+            format!("The browser showed a page of its own ({}) instead of the website, so it wasn't captured.", shown_url(&here)),
+        )
+        .with_remediation("Try again: open the site again with web_site_open, then capture it."));
     }
     let out = match create_absent_dir(&p.output_directory) {
         Ok(out) => out,
@@ -1487,6 +1555,9 @@ fn web_site_close(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolEr
 
 #[cfg(test)]
 mod own_browser_tests;
+
+#[cfg(test)]
+mod opened_tab_tests;
 
 #[cfg(test)]
 mod tests {
