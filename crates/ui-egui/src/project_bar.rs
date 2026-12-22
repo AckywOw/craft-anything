@@ -1,6 +1,7 @@
 //! The bar over a project's page (R2.14): the project's name and how it stands on the left; on the
 //! right, the button that shows what it made and a labelled More button holding the rare actions
-//! (rename, duplicate, the build limits, and delete last, apart and in the danger colour). Each
+//! (rename, duplicate, the build limits, the build report, and delete last, apart and in the
+//! danger colour). Each
 //! entry runs one of the palette's commands ([`AppCommand`]), which goes through the project's
 //! tools as the CLI and MCP do. A narrow page cuts the name short first (the whole name is its
 //! tooltip and its accessible name), then More keeps only its icon, then the status only its icon;
@@ -110,7 +111,7 @@ fn more(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, words: bool, size: Cont
     let id = egui::Id::unique(MORE_MENU);
     let was_open = egui::Popup::is_id_open(ui.ctx(), id);
     let button = if words { ui.add(more_widget(size)) } else { icons::button_box(ui, "ellipsis", size.height(), was_open, "More") };
-    let button = button.on_hover_text(tr("Rename, duplicate, build limits or delete"));
+    let button = button.on_hover_text(tr("Rename, duplicate, build limits, build report or delete"));
     let by_keys = button.clicked() && !button.clicked_by(egui::PointerButton::Primary);
     let busy = app.runs.is_busy(&ws.root);
     let mut picked: Option<(AppCommand, bool)> = None;
@@ -120,6 +121,12 @@ fn more(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, words: bool, size: Cont
             (AppCommand::RenameProject, tr("Rename…"), "pencil", None),
             (AppCommand::DuplicateProject, tr("Duplicate"), "copy", Some(tr("A copy to try something else from here."))),
             (AppCommand::ProjectLimits, tr("Build limits…"), "gauge", None),
+            (
+                AppCommand::ExportBuildReport,
+                tr("Export a build report"),
+                "download",
+                Some(tr("Every round's time, cost and what changed, as a Markdown file in the project's folder.")),
+            ),
         ];
         for (i, (command, label, icon, tip)) in entries.into_iter().enumerate() {
             let r = widgets::menu_action(ui, icon, &label, false);

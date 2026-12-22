@@ -30,6 +30,8 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 regex = { workspace = true }
 dirs = "6"
+# The build report's dates (`tools::project_rounds`), as crates/ai already reads them.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Browser (Chrome DevTools Protocol) client: hand-rolled WebSocket framing needs only a SHA-1 and
 # base64 for the loopback handshake. All pure Rust.
 base64 = "0.22"

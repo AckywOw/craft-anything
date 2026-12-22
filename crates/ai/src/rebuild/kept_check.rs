@@ -13,6 +13,8 @@ use craft_anything_engine::workspace::progress::CheckedBuild;
 pub(super) struct KeptChecks {
     files: AppFingerprintCache,
     kept: Option<(String, Vec<CheckResult>)>,
+    /// The latest round's results were the kept ones: nothing ran again (R2.14's round record).
+    pub(super) reused: bool,
 }
 
 impl KeptChecks {
@@ -23,7 +25,7 @@ impl KeptChecks {
             let round: Vec<CheckResult> = ws.manifest.checks.iter().filter(|r| r.round == c.round).cloned().collect();
             (last == c.round && all_worked(&round)).then(|| (c.key.clone(), round))
         });
-        KeptChecks { files: AppFingerprintCache::default(), kept }
+        KeptChecks { files: AppFingerprintCache::default(), kept, reused: false }
     }
 
     /// What to save for `round`: the kept key when the kept results are this round's.
@@ -79,12 +81,14 @@ impl Worker {
         {
             let results: Vec<CheckResult> = results.iter().map(|c| CheckResult { round, ..c.clone() }).collect();
             kept.kept = Some((key.clone(), results.clone()));
+            kept.reused = true;
             drop(kept);
             self.emit(RunEvent::Agent(AgentEvent::Status {
                 text: "Nothing the check looks at has changed since it last worked, so its results stand.".into(),
             }));
             return Ok(results);
         }
+        kept.reused = false;
         // Checks take minutes; the lock isn't held while they run.
         drop(kept);
         let results = run(ws)?;

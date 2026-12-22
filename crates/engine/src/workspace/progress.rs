@@ -347,12 +347,8 @@ fn fingerprint_tree(
         stop.check()?;
         let entry = entry.map_err(|e| ToolError::io(dir.display(), e))?;
         let path = entry.path();
-        let name = entry.file_name();
-        if name == ".git" || (ws.manifest.app_in_root && dir == root && OWN_NAMES.iter().any(|n| name == *n)) {
-            continue;
-        }
         let kind = entry.file_type().map_err(|e| ToolError::io(path.display(), e))?;
-        if kind.is_dir() && rebuilt(&path) {
+        if left_out_of_app(ws, root, dir, &path, kind) {
             continue;
         }
         scan.visited = scan.visited.saturating_add(1);
@@ -394,6 +390,15 @@ fn fingerprint_tree(
         }
     }
     Ok(())
+}
+
+/// What a look over the app leaves out at `path` (in `dir`, under the app's `root`): git's own
+/// folder, Craft Anything's records beside an app kept in the project folder, and what a build
+/// makes again (dependencies and caches, as project copies leave out). Shared by the progress
+/// fingerprint and the per-round count of changed files, so both see the same app.
+pub(crate) fn left_out_of_app(ws: &Workspace, root: &Path, dir: &Path, path: &Path, kind: std::fs::FileType) -> bool {
+    let Some(name) = path.file_name() else { return false };
+    name == ".git" || (ws.manifest.app_in_root && dir == root && OWN_NAMES.iter().any(|n| name == *n)) || (kind.is_dir() && rebuilt(path))
 }
 
 fn special_type(kind: std::fs::FileType) -> &'static [u8] {

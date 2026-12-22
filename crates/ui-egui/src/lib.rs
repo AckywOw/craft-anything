@@ -1489,6 +1489,7 @@ impl CraftApp {
                 self.pin_done(tool, r)
             }
             ("project_rename" | "project_duplicate" | "project_delete", r) => self.managed(tool, r),
+            (craft_anything_engine::tools::project_rounds::REPORT_TOOL, r) => self.build_report_done(r),
             // The tool changed the session's plugin list; take it, so saving settings keeps it.
             ("plugins_add" | "plugins_remove", Ok(_)) => {
                 if let Some(s) = self.engine.try_session() {

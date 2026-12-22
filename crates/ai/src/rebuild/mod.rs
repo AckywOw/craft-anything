@@ -23,6 +23,7 @@ use craft_anything_engine::inbox::{Answer, Inbox, InboxDir, Request};
 use craft_anything_engine::project::{Project, Purpose};
 use craft_anything_engine::questions::AskedQuestion;
 use craft_anything_engine::workspace::progress::{AppFingerprintCache, BuildProgress};
+use craft_anything_engine::workspace::rounds::{self, RoundCheck, RoundEnd};
 use craft_anything_engine::workspace::{CheckResult, LimitWindow, PlanUsage, ProjectUsage, Status, TargetRef, Workspace};
 use craft_anything_engine::{CallOptions, Caller, CancelToken, Engine, ToolOutput};
 use craft_anything_engines::game;
@@ -454,6 +455,7 @@ impl RebuildRun {
             long_step: Default::default(),
             spend: Default::default(),
             gate,
+            round: None,
         };
         let r2 = running.clone();
         let key_store = hub.keys.clone();
@@ -470,6 +472,10 @@ impl RebuildRun {
                     ctx.run(&mut ws, entry, api, extractor, kept_without_api, &opts)
                 }));
                 let (ok, message, paused) = run_outcome(result, &mut ws);
+                // A round a caught bug left open is kept with what is known (`run` closes the rest).
+                if !ok {
+                    ctx.finish_round(&ws, if paused { RoundEnd::Stopped } else { RoundEnd::Failed { why: message.clone() } }, None);
+                }
                 ctx.record_usage(None, &[]);
                 // The CLI can exit as soon as it sees completion: release the helper while its
                 // supervisor threads are still available to stop it.
@@ -702,6 +708,9 @@ struct Worker {
     /// The hold on the spending limit our own API loops take request by request (R5.3), for a
     /// builder billed to an API key; `None` for any other.
     gate: Option<Arc<ledger::SpendGate>>,
+    /// The round under way (R2.14): opened before its first builder turn (or its check, when the
+    /// run only checks), saved to the project's rounds when it ends, however it ends.
+    round: Option<rounds::OpenRound>,
 }
 
 /// The project a run records its usage in, and when it last did.
@@ -1095,8 +1104,38 @@ impl Worker {
     /// in rounds until it's good enough or the rounds run out. A coding agent's saved session is
     /// put back from the project first when this computer doesn't have it, and the project keeps
     /// a copy after every turn; when it can't be resumed, a new one starts from the brief and what
-    /// the project kept. Returns the summary shown when it's ready.
+    /// the project kept. Returns the summary shown when it's ready. A round the run ends part-way
+    /// (a failure, or the person's Pause) is saved with what is known.
     fn run(
+        &mut self,
+        ws: &mut Workspace,
+        entry: crate::BackendEntry,
+        api: Option<crate::agent::ApiConversation>,
+        extractor: Option<(String, crate::agent::ApiConversation, Option<Arc<ledger::SpendGate>>)>,
+        kept_without_api: KeptHistory,
+        opts: &RunOptions,
+    ) -> Result<String, ToolError> {
+        let result = self.run_rounds(ws, entry, api, extractor, kept_without_api, opts);
+        if let Err(e) = &result {
+            let ended = if e.code == ErrorCode::Cancelled { RoundEnd::Stopped } else { RoundEnd::Failed { why: e.for_people() } };
+            self.finish_round(ws, ended, None);
+        }
+        result
+    }
+
+    /// Save the round under way, if there is one, as it `ended`. Its files are looked at with a
+    /// stop of their own: the look is bounded, and after a Pause the record is what is kept. A
+    /// record that can't be saved is said in the feed; the build goes on.
+    fn finish_round(&mut self, ws: &Workspace, ended: RoundEnd, check: Option<RoundCheck>) {
+        let Some(open) = self.round.take() else { return };
+        let record = open.finish(ws, ended, check, &CancelToken::default());
+        if let Err(e) = rounds::record(&ws.root, record) {
+            log::warn!("couldn't save the round's record: {:?}", e.code);
+            self.emit(RunEvent::Agent(AgentEvent::Status { text: format!("This round's record wasn't saved. {}", e.message) }));
+        }
+    }
+
+    fn run_rounds(
         &mut self,
         ws: &mut Workspace,
         entry: crate::BackendEntry,
@@ -1339,7 +1378,15 @@ impl Worker {
                 self.step(ws, Step::Build, Status::Building, doing)?;
                 ws.manifest.awaiting_check = false;
                 let language_files = stacks::language_files(&ws.app_dir());
-                let reply = self.builder_turn(ws, agent.as_mut(), &prompt, deep, fresh.take(), &mut fingerprints);
+                // A round starts with its first builder turn; notes or a reminder sending the
+                // builder back before the check are more turns of the same round.
+                if self.round.is_none() {
+                    self.round = Some(rounds::OpenRound::start(ws, &self.stop));
+                }
+                // Every turn ends with the builder's list of what it changed (R2.14).
+                let sent = format!("{prompt}{}", rounds::CHANGE_LIST_ASK);
+                let fresh_sent = fresh.take().map(|f| f + rounds::CHANGE_LIST_ASK);
+                let reply = self.builder_turn(ws, agent.as_mut(), &sent, deep, fresh_sent, &mut fingerprints);
                 // Kept even when the turn failed: the conversation is still worth carrying.
                 if let Some(a) = &keeper {
                     self.keep_session(ws, a.as_ref());
@@ -1370,8 +1417,13 @@ impl Worker {
                 {
                     log::warn!("couldn't record which questions the builder was told: {}", e.message);
                 }
-                if !reply.trim().is_empty() {
-                    ws.manifest.last_reply = reply.trim().to_string();
+                if let Some(open) = self.round.as_mut() {
+                    open.add_reply(&reply);
+                }
+                // The builder's words without its change list, which the round keeps.
+                let shown = rounds::without_change_list(&reply);
+                if !shown.trim().is_empty() {
+                    ws.manifest.last_reply = shown.trim().to_string();
                 }
                 // The stack is recorded as the one the build uses, once it shows: left to the builder,
                 // another than the default because the request asked for it, or the Rust game
@@ -1414,9 +1466,14 @@ impl Worker {
                 }
             }
             round += 1;
+            // A run that only checks what an earlier run built has a round without a builder turn.
+            if self.round.is_none() {
+                self.round = Some(rounds::OpenRound::check_only());
+            }
             let checking = if ws.manifest.target == TargetRef::None { "Checking the build…" } else { "Checking the build against the original…" };
             self.step(ws, Step::Check, Status::Checking, checking)?;
             let checks = self.checks_with_a_retry(ws, kind, round)?;
+            let reused = self.kept_checks.lock().unwrap_or_else(PoisonError::into_inner).reused;
             // A pause the last check didn't notice, or took for a failure: the round doesn't count,
             // and the build still awaits its check (#2430).
             self.stop.check()?;
@@ -1434,6 +1491,7 @@ impl Worker {
             // Kept for the next prompt when every check worked; saved after craft.json has the round.
             progress.checked = self.kept_checks.lock().unwrap_or_else(PoisonError::into_inner).saved_for(round);
             progress.save(&ws.root)?;
+            self.finish_round(ws, RoundEnd::Checked, RoundCheck::of(&checks, reused));
             for c in &checks {
                 self.emit(RunEvent::Checked(c.clone()));
             }
@@ -2189,6 +2247,12 @@ impl Worker {
                     // The cap held for a coding agent's turn becomes what the turn reports.
                     self.spend.turn_reported(&counted);
                     self.record_usage(Some(&counted), &limits);
+                    // The round under way counts its builder's turns as the project's usage does.
+                    if let (Some(open), AgentEvent::TurnDone { input_tokens, output_tokens, tokens_unknown, cost_usd, cost_is_estimate, .. }) =
+                        (self.round.as_mut(), &counted)
+                    {
+                        open.add_turn(*input_tokens, *output_tokens, *tokens_unknown, *cost_usd, *cost_is_estimate);
+                    }
                     // A request the limit held back was never sent: its turn's empty report isn't
                     // spending whose cost is unknown.
                     let withheld = self.gate.as_ref().is_some_and(|g| g.has_refused())

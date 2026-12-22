@@ -78,6 +78,8 @@ pub mod window_tools;
 pub mod asset_tools;
 pub mod interaction_tools;
 pub mod project_tools;
+// What each build round did, and the build report made from it.
+pub mod project_rounds;
 // Pinned builds: kept copies of a project's build, and what they started.
 pub mod pin_tools;
 pub mod setup_tools;
@@ -133,6 +135,7 @@ pub fn all() -> Vec<crate::ToolSpec> {
     v.extend(standin_tools::specs());
     v.extend(interaction_tools::specs());
     v.extend(project_tools::specs());
+    v.extend(project_rounds::specs());
     v.extend(pin_tools::specs());
     v.extend(setup_tools::specs());
     v.extend(build_tools::specs());

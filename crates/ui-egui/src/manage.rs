@@ -1,13 +1,14 @@
 //! Rename, duplicate and delete a project, from its row in the sidebar (right-click) or its page's
-//! More menu (`project_bar`).
-//! Each goes through its tool (project_rename, project_duplicate, project_delete), as the CLI and
-//! MCP clients do; deleting asks first and says what stays.
+//! More menu (`project_bar`), which also exports its build report.
+//! Each goes through its tool (project_rename, project_duplicate, project_delete,
+//! project_report_export), as the CLI and MCP clients do; deleting asks first and says what stays.
 
 use crate::i18n::{tr, trf};
 use crate::state::{Modal, Screen};
 use crate::theme::{self, Tokens};
 use crate::{CraftApp, icons, widgets};
 use craft_anything_engine::evidence::ToolError;
+use craft_anything_engine::tools::project_rounds::REPORT_TOOL;
 use craft_anything_engine::workspace::Workspace;
 use egui::{RichText, Ui, Vec2};
 use serde_json::{Value, json};
@@ -20,6 +21,26 @@ impl CraftApp {
 
     pub fn duplicate_project(&mut self, root: &Path) {
         self.act("project_duplicate", json!({"project": root}), tr("Duplicate the project"));
+    }
+
+    /// Write the project's build report (every round: time, cost and what changed) into its
+    /// folder, through project_report_export as the CLI and MCP do.
+    pub fn export_build_report(&mut self, root: &Path) {
+        self.act(REPORT_TOOL, json!({"project": root}), tr("Export the build report"));
+    }
+
+    /// The build report was written, or why it wasn't.
+    pub(crate) fn build_report_done(&mut self, result: Result<Value, ToolError>) {
+        match result {
+            Ok(v) => {
+                let path = v.get("path").and_then(Value::as_str).unwrap_or_default();
+                self.toast(trf("Saved the build report: {path}", &[("path", path)]), false);
+            }
+            Err(e) => {
+                let lead = tr("Couldn't save the build report.");
+                self.toast(format!("{lead} {}", e.for_people()), true);
+            }
+        }
     }
 
     /// Delete a project (after the person confirmed). Never one that's building.

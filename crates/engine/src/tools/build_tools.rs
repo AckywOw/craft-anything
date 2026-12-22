@@ -27,8 +27,9 @@ const MAX_WRITE: usize = 8 * 1024 * 1024;
 const MAX_ENTRIES: usize = 2_000;
 /// Output kept from a command (its tail, where errors are).
 const OUTPUT_TAIL: usize = 24 * 1024;
-/// Folders of build output and dependencies that listings and searches don't go into.
-const SKIP: [&str; 9] = ["node_modules", "target", "vendor", "dist", "build", ".git", "Library", "Temp", "Intermediate"];
+/// Folders of build output and dependencies that listings and searches don't go into, nor the
+/// per-round count of changed files (`workspace::rounds`).
+pub(crate) const SKIP: [&str; 9] = ["node_modules", "target", "vendor", "dist", "build", ".git", "Library", "Temp", "Intermediate"];
 /// Most folder entries one search reads (skipped and failed ones too).
 const MAX_SEARCHED: usize = 20_000;
 /// Longest piece of a matching line a search returns.
