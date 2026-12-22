@@ -20,6 +20,8 @@ struct Tabs {
     connected: Vec<String>,
     /// Where an address redirects to, as a site sending example.test to www.example.test does.
     redirect: Option<(String, String)>,
+    /// Reading a page's facts fails, as when a page stops answering after it has moved.
+    facts_fail: bool,
 }
 
 impl Tabs {
@@ -107,8 +109,15 @@ fn serve_page(stream: &mut TcpStream, tab: &str, tabs: &Mutex<Tabs>) {
                 json!({"frameId": "F"})
             }
             "Runtime.evaluate" => {
-                let url = tabs.lock().unwrap().url_of(tab);
+                let (url, facts_fail) = {
+                    let t = tabs.lock().unwrap();
+                    (t.url_of(tab), t.facts_fail)
+                };
                 let expr = req["params"]["expression"].as_str().unwrap_or_default();
+                if facts_fail && expr != "location.href" {
+                    ws_write(stream, &json!({"id": req["id"], "error": {"code": -32000, "message": "the page stopped answering"}}).to_string());
+                    continue;
+                }
                 let value = if expr == "location.href" {
                     json!(url)
                 } else if expr.starts_with("Math.max(") {
@@ -189,6 +198,26 @@ fn a_site_that_lands_on_a_new_tab_page_is_refused() {
     let (e, tabs) = private_browser();
     tabs.lock().unwrap().redirect = Some(("https://site.test/".into(), "https://ntp.msn.com/edge/ntp".into()));
     open(&e, "https://site.test/");
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("capture");
+    let err = capture(&e, &out).unwrap_err();
+    assert!(err.message.contains("a page of its own"), "{err:?}");
+    assert!(!out.exists(), "a folder was made for a capture that didn't happen");
+}
+
+/// An open that fails after its tab has moved is judged by the address it tried, not the one
+/// opened before: a web new-tab page opened on purpose earlier doesn't let the browser's
+/// new-tab page through when the next site lands there.
+#[test]
+fn a_failed_open_is_judged_by_the_address_it_tried() {
+    let (e, tabs) = private_browser();
+    open(&e, "https://ntp.msn.com/edge/ntp");
+    {
+        let mut t = tabs.lock().unwrap();
+        t.redirect = Some(("https://site.test/".into(), "https://ntp.msn.com/edge/ntp".into()));
+        t.facts_fail = true;
+    }
+    assert!(call(&e, "web_site_open", json!({"url": "https://site.test/", "settle_ms": 0, "timeout_secs": 20})).is_err());
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("capture");
     let err = capture(&e, &out).unwrap_err();

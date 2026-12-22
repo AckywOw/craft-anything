@@ -273,20 +273,22 @@ fn web_site_open(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolErr
     drop(reservation);
     ctx.report(None, format!("Loading {url}…"));
     let (mut client, tab) = page_client(&site, true, &dl)?;
-    let r = navigate(&mut client, &url, p.width, p.height, p.settle_ms, &dl).and_then(|health| Ok((health, page_facts(&mut client, &dl)?)));
-    cleanup(&mut client, &dl);
-    let (health, facts) = r?;
+    // Before navigating: an open that fails part-way has still moved this tab to this address, so
+    // the tools after it read this tab and judge its page by this address, not the last one.
     if site.own_tab.is_none()
         && let Ok(mut t) = site.opened_tab.lock()
     {
         *t = Some(tab);
     }
+    if let Ok(mut r) = site.requested.lock() {
+        r.clone_from(&url);
+    }
+    let r = navigate(&mut client, &url, p.width, p.height, p.settle_ms, &dl).and_then(|health| Ok((health, page_facts(&mut client, &dl)?)));
+    cleanup(&mut client, &dl);
+    let (health, facts) = r?;
     let final_url = facts.get("url").and_then(Value::as_str).unwrap_or(&url).to_string();
     if let Ok(mut u) = site.url.lock() {
         u.clone_from(&final_url);
-    }
-    if let Ok(mut r) = site.requested.lock() {
-        r.clone_from(&url);
     }
     if let Ok(mut h) = site.health.lock() {
         h.clone_from(&health);
