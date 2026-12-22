@@ -328,3 +328,66 @@ List a project's build rounds
 Export the build report
 Saved the build report: {path}
 Couldn't save the build report.
+Checks
+Down {n} since the check before
+Each round is listed here after its check.
+Each round is the builder's turn and the check after it.
+Files changed
+Its files changed.
+Likeness at each check
+Likeness: {n}
+Loading the pictures…
+No check yet
+No checks yet
+No files changed.
+No picture of the original was found for this check, so there's nothing to compare.
+Not checked: it names no files, or the files weren't counted.
+Not checked: the files weren't counted in this round.
+Nothing has been built yet.
+Nothing heard from the builder for {time}. It may be stuck: wait a little longer, or press Pause and tell it what to do.
+Nothing the check looks at had changed, so an earlier round's results stand.
+Nothing, the builder says.
+Paused part-way, before its check.
+Recorded from the next build.
+Requirements
+Round {n}
+Rounds
+Rounds finished in this build, of the most it takes (Settings, Builds). It stops sooner once the build is good enough.
+Rounds, files, time and cost show here once the first build starts.
+Running for {time}
+Stopped with a problem: {why}
+Swipe between the original and your version
+The builder didn't work in this round: it checked a build an earlier run left unchecked.
+The builder gave no list of what it changed.
+The builder hasn't reported a price, so the cost isn't known.
+The builder listed more; the rest were left out.
+The dashed line is good enough: {n}%.
+The files it names didn't change.
+The files weren't counted in that round.
+The files weren't counted in this round.
+The picture of your version from this check isn't kept, so there's nothing to compare.
+The pictures from this check aren't kept.
+The same as the check before
+This check didn't work.
+This check didn't work: {why}
+This round's check didn't compare pictures.
+Unverified: the builder lists changes, but no file changed in this round.
+Up {n} since the check before
+What changed
+What changed in each round is recorded from the next build.
+check {n}: {v}%
+checked
+didn't work
+last round
+paused
+stopped with a problem
+this build
+{added} added, {changed} changed, {removed} removed; {plus} lines added, {minus} removed.
+{files} files, {plus} lines added, {minus} removed
+{n} alike
+{n} d ago
+{n} met
+{n} not met
+{n} of {most}
+{n} other files changed that no item names.
+{n}% of the original shown

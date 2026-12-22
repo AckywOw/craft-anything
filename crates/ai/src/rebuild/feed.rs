@@ -94,9 +94,18 @@ pub fn apply(feed: &mut Feed, e: &RunEvent) {
     }
 }
 
+/// The builder's words stop arriving: they are kept without the change list at their end (R2.14),
+/// which the round's record keeps instead. Words that were only that list leave nothing behind.
 fn end_stream(feed: &mut Feed) {
-    if let Some(FeedItem::Agent { streaming, .. }) = feed.last_mut() {
-        *streaming = false;
+    let Some(FeedItem::Agent { streaming, text }) = feed.last_mut() else { return };
+    if !std::mem::take(streaming) {
+        return;
+    }
+    if let std::borrow::Cow::Owned(shown) = craft_anything_engine::workspace::rounds::shown_reply(text) {
+        *text = shown;
+    }
+    if text.trim().is_empty() {
+        feed.pop();
     }
 }
 

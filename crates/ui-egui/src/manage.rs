@@ -76,6 +76,7 @@ impl CraftApp {
                 }
                 if let Some(r) = &root {
                     self.usage.remove(r);
+                    self.rounds.remove(r);
                     self.state.unsent.remove(r);
                     self.asked.remove(r);
                 }

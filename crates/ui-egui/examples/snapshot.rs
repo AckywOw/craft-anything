@@ -640,4 +640,252 @@ fn main() {
             a
         });
     }
+    side_scenes(&out, w, h, scale, &want);
+}
+
+/// A website project with three rounds behind it, as `rounds.json` keeps them: the first checked
+/// at 71% with its list matched, the second stopped with a problem before its check, the third
+/// checked at 88% with a list no file backs. With `pictures`, the last check's two pictures are
+/// kept (drawn here: a page with a header, a card and lines of text, the build a little off).
+fn rounds_project(root: &std::path::Path, pictures: bool) -> Option<craft_anything_engine::workspace::Workspace> {
+    use craft_anything_engine::tools::web_common::{Image, encode_png};
+    use craft_anything_engine::workspace::rounds::{self, ChangeItem, ChangeList, FileChanges, ListVerdict, RoundCheck, RoundEnd, RoundRecord, RoundUsage};
+    use craft_anything_engine::workspace::{CheckResult, Claim, Status, TargetRef, Workspace};
+    let _ = std::fs::remove_dir_all(root);
+    let mut ws = Workspace::create(root, "example.com", "Recreate this website", TargetRef::Website { url: "https://example.com".into() }).ok()?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or_default();
+    let minutes = |m: u64| now.saturating_sub(m * 60_000);
+    let claim = |t: &str, ok, why: &str| Claim::new(t, ok, why);
+    let check = |round: u32, s: f64, at_ms, claims| CheckResult {
+        similarity: Some(s),
+        at_ms,
+        claims,
+        ..CheckResult::new(CheckResult::WEB_VISUAL, round, true, "compared")
+    };
+    ws.manifest.checks = vec![
+        check(
+            1,
+            71.2,
+            minutes(95),
+            vec![
+                claim("The start page loads every file it asks for", true, ""),
+                claim("The start page doesn't scroll sideways at 390 px", false, "it's 436 px wide"),
+            ],
+        ),
+        check(
+            2,
+            79.6,
+            minutes(70),
+            vec![claim("The start page loads every file it asks for", true, ""), claim("The start page doesn't scroll sideways at 390 px", true, "")],
+        ),
+        check(
+            3,
+            88.4,
+            minutes(12),
+            vec![
+                claim("The start page loads every file it asks for", true, ""),
+                claim("The start page doesn't scroll sideways at 390 px", true, ""),
+                claim("/about doesn't scroll sideways at 390 px", false, "it's 412 px wide"),
+            ],
+        ),
+    ];
+    ws.manifest.number_checks();
+    ws.manifest.status = Status::Ready;
+    ws.manifest.stack = "React + Vite".into();
+    ws.save().ok()?;
+    let item = |text: &str, file: &str, matched| ChangeItem { text: text.into(), files: vec![file.into()], matched };
+    let usage = |cost_usd| RoundUsage { turns: 6, input_tokens: 420_000, output_tokens: 18_000, cost_usd, ..RoundUsage::default() };
+    let files = |added, modified, plus, minus| Some(FileChanges { added, modified, lines_added: plus, lines_removed: minus, ..FileChanges::default() });
+    let rec = |started: u64, ended: u64, end, usage, files, check: Option<u32>, changes| RoundRecord {
+        round: 0,
+        started_ms: minutes(started),
+        ended_ms: minutes(ended),
+        ended: end,
+        builder_worked: true,
+        usage,
+        files,
+        files_not_counted: None,
+        check: check.map(|round| RoundCheck { round, reused: false, results: Vec::new() }),
+        changes,
+    };
+    let first = ChangeList {
+        items: vec![
+            item("Built the page: a header, one centred card and a footer.", "src/App.jsx", Some(true)),
+            item("Matched the card's font sizes and spacing to the original.", "src/index.css", Some(true)),
+        ],
+        verdict: ListVerdict::Checked,
+        uncovered_files: 2,
+        cut: false,
+    };
+    let second = ChangeList {
+        items: vec![item("Made the card fit a phone's width.", "src/index.css", Some(true)), item("Added the /about page.", "src/About.jsx", Some(true))],
+        verdict: ListVerdict::Checked,
+        uncovered_files: 0,
+        cut: false,
+    };
+    let third = ChangeList {
+        items: vec![
+            item("Made the header's blue match the original.", "src/index.css", Some(false)),
+            item("Moved the link under the second paragraph.", "src/App.jsx", Some(false)),
+        ],
+        verdict: ListVerdict::Unverified,
+        uncovered_files: 0,
+        cut: false,
+    };
+    let records = [
+        rec(110, 95, RoundEnd::Checked, usage(Some(1.42)), files(9, 0, 412, 0), Some(1), Some(first)),
+        rec(94, 70, RoundEnd::Checked, usage(Some(0.88)), files(1, 3, 96, 31), Some(2), Some(second)),
+        rec(69, 60, RoundEnd::Failed { why: "npm couldn't install react-router: the network was down.".into() }, usage(None), None, None, None),
+        rec(30, 12, RoundEnd::Checked, usage(None), Some(FileChanges::default()), Some(3), Some(third)),
+    ];
+    for r in records {
+        rounds::record(&ws.root, r).ok()?;
+    }
+    if pictures {
+        // A page drawn from rectangles: the original, and the build with its header a shade off
+        // and its card a little lower.
+        let page = |header: [u8; 3], card_top: u32| {
+            let (w, h) = (720u32, 900u32);
+            let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    let in_card = (110..610).contains(&x) && (card_top..card_top + 420).contains(&y);
+                    let line =
+                        in_card && (150..570).contains(&x) && [60, 110, 140, 170, 230, 260].iter().any(|t| (card_top + t..card_top + t + 12).contains(&y));
+                    let c = if y < 72 {
+                        header
+                    } else if line {
+                        [70, 74, 82]
+                    } else if in_card {
+                        [255, 255, 255]
+                    } else {
+                        [238, 240, 244]
+                    };
+                    rgba.extend_from_slice(&[c[0], c[1], c[2], 255]);
+                }
+            }
+            encode_png(&Image { width: w, height: h, rgba }).ok()
+        };
+        let width = craft_anything_engine::settings::BuildSettings::default().widths().first().copied().unwrap_or(1440);
+        let shot = format!("screenshot-{width}.png");
+        // The check of the last round is the project's third: its pictures are kept by that number.
+        let built = ws.checks_dir().join("round-3");
+        let _ = std::fs::create_dir_all(&built);
+        let _ = std::fs::create_dir_all(ws.capture_dir());
+        if let (Some(original), Some(yours)) = (page([37, 99, 235], 140), page([59, 130, 246], 168)) {
+            let _ = std::fs::write(ws.capture_dir().join(&shot), original);
+            let _ = std::fs::write(built.join(&shot), yours);
+        }
+    }
+    Some(ws)
+}
+
+/// The side panel's Overview and Checks over a project with rounds behind it.
+fn side_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn Fn(&str) -> bool) {
+    use craft_anything_ui_egui::state::{FeedItem, SideTab, UserItem};
+    // Both pictures load in the background: wait for them before the picture is taken.
+    let settle = |harness: &mut egui_kittest::Harness<'static, CraftApp>| {
+        for _ in 0..40 {
+            harness.step();
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    };
+    let feed = || -> Vec<FeedItem> {
+        vec![
+            FeedItem::User(UserItem::Text("Recreate this website".into())),
+            FeedItem::Agent {
+                text: "Round 3 is checked: 88% alike. The header's blue and the link's place are closer now; /about still scrolls sideways on a phone.".into(),
+                streaming: false,
+            },
+        ]
+    };
+    let usage = || {
+        // Two rounds reported a price; the last two didn't, so the total is a part estimate.
+        let mut u = craft_anything_engine::workspace::ProjectUsage { work_ms: 4_920_000, ..Default::default() };
+        u.add_turn(840_000, 36_000, Some(2.30), true);
+        u.add_turn(840_000, 36_000, None, false);
+        craft_anything_ui_egui::usage::ProjectClock { saved: u, since: None, unreadable: false }
+    };
+    let app = move |ws: craft_anything_engine::workspace::Workspace, tab: SideTab| {
+        move || {
+            let mut a = demo::app(demo::engine(Mode::Beginner, true));
+            a.usage.insert(ws.root.clone(), usage());
+            a.state.feed = feed().into();
+            a.workspace = Some(ws);
+            a.state.screen = Screen::Project;
+            a.state.side_tab = tab;
+            a
+        }
+    };
+    if want("zz-overview-ready")
+        && let Some(ws) = rounds_project(&out.join("demo-rounds-ready"), true)
+    {
+        render(out, "zz-overview-ready", w, h, scale, app(ws, SideTab::Overview));
+    }
+    if want("zz-overview-narrowest")
+        && let Some(ws) = rounds_project(&out.join("demo-rounds-narrow"), true)
+    {
+        let make = app(ws, SideTab::Overview);
+        render(out, "zz-overview-narrowest", w, h, scale, move || {
+            let mut a = make();
+            a.state.side_width = 260.0;
+            a
+        });
+    }
+    if want("zz-checks")
+        && let Some(ws) = rounds_project(&out.join("demo-rounds-checks"), true)
+    {
+        render_then(out, "zz-checks", w, h, scale, app(ws, SideTab::Checks), settle);
+    }
+    if want("zz-checks-no-pictures")
+        && let Some(ws) = rounds_project(&out.join("demo-rounds-bare"), false)
+    {
+        render_then(out, "zz-checks-no-pictures", w, h, scale, app(ws, SideTab::Checks), settle);
+    }
+    // Mid-build, with the builder quiet past the warning's threshold (shortened here, so the
+    // picture needn't wait three minutes).
+    if want("zz-overview-building")
+        && let Some(mut ws) = rounds_project(&out.join("demo-rounds-building"), false)
+    {
+        use craft_anything_ai::rebuild::{RunOptions, RunSet, StandIns, Step};
+        ws.manifest.status = craft_anything_engine::workspace::Status::Building;
+        let _ = ws.save();
+        let make = app(ws, SideTab::Overview);
+        render_then(
+            out,
+            "zz-overview-building",
+            w,
+            h,
+            scale,
+            move || {
+                let mut a = make();
+                a.stall_after = std::time::Duration::from_secs(1);
+                a.runs = RunSet::new(1).with_starter(StandIns::new().starter());
+                if let Some(ws) = a.workspace.clone() {
+                    let _ = a.runs.start(&a.hub, ws, RunOptions::default());
+                }
+                a.state.feed.push(FeedItem::Step { step: Step::Build, text: "Building round 5: fixing /about on phones…".into() });
+                a
+            },
+            |harness| {
+                std::thread::sleep(std::time::Duration::from_millis(2_100));
+                for _ in 0..8 {
+                    harness.step();
+                }
+            },
+        );
+    }
+    if want("zz-overview-new-project") {
+        let root = out.join("demo-new-project");
+        let _ = std::fs::remove_dir_all(&root);
+        if let Ok(ws) = craft_anything_engine::workspace::Workspace::create(&root, "Snake", "A snake game", craft_anything_engine::workspace::TargetRef::None) {
+            render(out, "zz-overview-new-project", w, h, scale, move || {
+                let mut a = demo::app(demo::engine(Mode::Beginner, true));
+                a.state.feed = vec![FeedItem::User(UserItem::Text("A snake game".into()))].into();
+                a.workspace = Some(ws);
+                a.state.screen = Screen::Project;
+                a
+            });
+        }
+    }
 }

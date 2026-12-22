@@ -7410,3 +7410,364 @@ fn folding_a_pane_from_the_palette_is_said_without_moving_the_keyboard() {
         said(&h, words);
     }
 }
+
+// ---- R2.14: the side panel as Overview and Checks ---------------------------------------------
+
+mod side_tabs {
+    use super::*;
+    use craft_anything_engine::workspace::rounds::{self, ChangeItem, ChangeList, FileChanges, ListVerdict, RoundCheck, RoundEnd, RoundRecord, RoundUsage};
+    use craft_anything_engine::workspace::{CheckResult, Claim, TargetRef, Workspace};
+    use egui::accesskit::Role;
+
+    /// A website project with three checks (70%, 84%, 93%) and, with `records`, three rounds: the
+    /// first's list checked with two files it doesn't name, the second stopped with a problem
+    /// before its check, the third's list unverified. With `pictures`, the second check's two
+    /// pictures are kept; `original` says whether the original's is.
+    pub(super) fn project(records: bool, pictures: bool, original: bool) -> (tempfile::TempDir, Workspace) {
+        let d = tempfile::tempdir().unwrap();
+        let mut ws = Workspace::create(d.path(), "Site", "Recreate this website", TargetRef::Website { url: "https://example.com".into() }).unwrap();
+        let check = |round: u32, s: f64, claims: Vec<Claim>| CheckResult {
+            similarity: Some(s),
+            at_ms: 1,
+            claims,
+            ..CheckResult::new(CheckResult::WEB_VISUAL, round, true, "compared")
+        };
+        ws.manifest.checks = vec![
+            check(1, 70.4, vec![Claim::new("The start page loads every file it asks for", true, "")]),
+            check(2, 84.2, vec![Claim::new("The start page loads every file it asks for", true, "")]),
+            check(
+                3,
+                93.1,
+                vec![
+                    Claim::new("The start page loads every file it asks for", true, ""),
+                    Claim::new("/about doesn't scroll sideways at 390 px", false, "it's 412 px wide"),
+                ],
+            ),
+        ];
+        ws.manifest.number_checks();
+        ws.save().unwrap();
+        if records {
+            let record = |ended, files: Option<FileChanges>, check: Option<u32>, changes| RoundRecord {
+                round: 0,
+                started_ms: 1,
+                ended_ms: 2,
+                ended,
+                builder_worked: true,
+                usage: RoundUsage::default(),
+                files,
+                files_not_counted: None,
+                check: check.map(|round| RoundCheck { round, reused: false, results: Vec::new() }),
+                changes,
+            };
+            let item = |text: &str, matched| ChangeItem { text: text.into(), files: vec!["src".into()], matched };
+            let checked =
+                ChangeList { items: vec![item("The menu opens on a tap.", Some(true))], verdict: ListVerdict::Checked, uncovered_files: 2, cut: false };
+            let unverified =
+                ChangeList { items: vec![item("Made the footer darker.", Some(false))], verdict: ListVerdict::Unverified, uncovered_files: 0, cut: false };
+            let files = FileChanges { added: 1, modified: 3, lines_added: 120, lines_removed: 8, ..FileChanges::default() };
+            rounds::record(&ws.root, record(RoundEnd::Checked, Some(files), Some(1), Some(checked))).unwrap();
+            rounds::record(&ws.root, record(RoundEnd::Failed { why: "npm couldn't install react.".into() }, None, None, None)).unwrap();
+            rounds::record(&ws.root, record(RoundEnd::Checked, Some(FileChanges::default()), Some(3), Some(unverified))).unwrap();
+        }
+        if pictures {
+            use craft_anything_engine::tools::web_common::{Image, encode_png};
+            let width = craft_anything_engine::settings::BuildSettings::default().widths()[0];
+            let png = |rgb: [u8; 3]| encode_png(&Image { width: 64, height: 48, rgba: [rgb[0], rgb[1], rgb[2], 255].repeat(64 * 48) }).unwrap();
+            let shot = format!("screenshot-{width}.png");
+            let built = ws.checks_dir().join("round-3");
+            std::fs::create_dir_all(&built).unwrap();
+            std::fs::write(built.join(&shot), png([40, 90, 200])).unwrap();
+            if original {
+                std::fs::create_dir_all(ws.capture_dir()).unwrap();
+                std::fs::write(ws.capture_dir().join(&shot), png([200, 90, 40])).unwrap();
+            }
+        }
+        (d, ws)
+    }
+
+    pub(super) fn side_harness(ws: Workspace, size: egui::Vec2) -> Harness<'static, CraftApp> {
+        let mut h = harness_sized(size, move || {
+            let mut a = demo::app(demo::engine(Mode::Beginner, true));
+            a.workspace = Some(ws);
+            a.state.screen = Screen::Project;
+            a
+        });
+        h.run_steps(4);
+        h
+    }
+
+    /// The node a screen reader names `name`: by its name, or a label's words.
+    fn named<'a>(h: &'a Harness<'static, CraftApp>, name: &'a str) -> egui_kittest::Node<'a> {
+        h.get_by(|n| n.role() != Role::TextRun && (n.label().as_deref() == Some(name) || (n.label().is_none() && n.value().as_deref() == Some(name))))
+    }
+
+    fn said(n: &egui_kittest::kittest::AccessKitNode<'_>) -> String {
+        n.label().or_else(|| n.value()).unwrap_or_default()
+    }
+
+    fn selected(h: &Harness<'static, CraftApp>, label: &str) -> bool {
+        h.get_by_role_and_label(Role::Tab, label).accesskit_node().is_selected() == Some(true)
+    }
+
+    fn checks_tab(h: &mut Harness<'static, CraftApp>) {
+        h.get_by_role_and_label(Role::Tab, "Checks").click();
+        h.run_steps(4);
+    }
+
+    #[test]
+    fn the_side_panel_has_overview_and_checks_tabs_that_switch_by_mouse_and_keyboard() {
+        let (_d, ws) = project(true, false, false);
+        let mut h = side_harness(ws.clone(), egui::vec2(1280.0, 820.0));
+        assert!(h.query_by_role(Role::TabList).is_some(), "the tabs are a tab list");
+        assert!(selected(&h, "Overview") && !selected(&h, "Checks"));
+        h.get_by_label("Time spent");
+        checks_tab(&mut h);
+        assert!(selected(&h, "Checks") && !selected(&h, "Overview"));
+        assert!(h.query_by_label("Time spent").is_none(), "the Overview's tiles went with it");
+        // The keyboard: Left from Checks goes to Overview, picks it, and the keyboard goes with it.
+        h.get_by_role_and_label(Role::Tab, "Checks").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::ArrowLeft);
+        h.run_steps(3);
+        assert!(selected(&h, "Overview"));
+        assert!(h.get_by_role_and_label(Role::Tab, "Overview").is_focused(), "the keyboard moved to the tab it picked");
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(3);
+        assert!(selected(&h, "Checks") && h.get_by_role_and_label(Role::Tab, "Checks").is_focused());
+        // Kept for the session: the project opened again shows the same tab.
+        h.state_mut().open_workspace(ws);
+        h.run_steps(4);
+        assert!(selected(&h, "Checks"));
+    }
+
+    #[test]
+    fn the_overview_shows_rounds_files_time_and_cost_and_a_dash_for_a_cost_not_reported() {
+        use craft_anything_engine::workspace::ProjectUsage;
+        let (_d, ws) = project(true, false, false);
+        ProjectUsage::update(&ws.root, |u| {
+            u.work_ms = 725_000;
+            u.add_turn(1_000, 100, None, false);
+        })
+        .unwrap();
+        let h = side_harness(ws, egui::vec2(1280.0, 820.0));
+        for label in ["Rounds", "Files changed", "Time spent", "AI cost"] {
+            h.get_by_label(label);
+        }
+        h.get_by_label("3");
+        h.get_by_label("12m 05s");
+        // The last round the builder worked in changed no files: none, not an earlier round's four.
+        h.get_by_label("0");
+        h.get_by_label("—");
+    }
+
+    #[test]
+    fn the_likeness_history_has_a_point_per_check_and_says_its_values_and_change() {
+        let (_d, ws) = project(false, false, false);
+        let h = side_harness(ws, egui::vec2(1280.0, 820.0));
+        named(&h, "Likeness: 93%");
+        let chart = h.get_by_role_and_label(Role::Image, "Likeness at each check");
+        let values = chart.accesskit_node().value().unwrap_or_default().to_string();
+        assert_eq!(values.matches("check ").count(), 3, "one point per check: {values}");
+        for v in ["70%", "84%", "93%"] {
+            assert!(values.contains(v), "{v} in {values}");
+        }
+        h.get_by_label("Up 9 since the check before");
+    }
+
+    #[test]
+    fn a_new_project_says_no_check_yet_and_shows_no_empty_tiles() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Snake", "A snake game", TargetRef::None).unwrap();
+        let mut h = side_harness(ws, egui::vec2(1280.0, 820.0));
+        h.get_by_label("No check yet");
+        assert!(h.query_by_label("Rounds").is_none());
+        h.get_by_label("Rounds, files, time and cost show here once the first build starts.");
+        checks_tab(&mut h);
+        h.get_by_label("No checks yet");
+    }
+
+    #[test]
+    fn the_stall_warning_shows_only_past_its_threshold_while_it_builds() {
+        use craft_anything_ai::rebuild::StandIns;
+        let d = tempfile::tempdir().unwrap();
+        let a = Workspace::create(d.path(), "Alpha", "A notes app", TargetRef::None).unwrap();
+        let runs = StandIns::new();
+        let (dir, r) = (d.path().to_path_buf(), runs.clone());
+        let mut h = harness(move || stand_in_app(dir, &r));
+        h.run_steps(2);
+        h.state_mut().open_workspace(a.clone());
+        h.state_mut().follow_up(Some("Add tags".into()));
+        assert!(wait_for_user(&mut h, "Add tags"));
+        h.run_steps(3);
+        let warned = |h: &Harness<'static, CraftApp>| h.query_all_by_label_contains("Nothing heard from the builder").next().is_some();
+        assert!(!warned(&h), "a builder heard from a moment ago isn't stuck");
+        h.state_mut().stall_after = Duration::ZERO;
+        h.run_steps(2);
+        let node = h.get_by(|n| said(n).starts_with("Nothing heard from the builder"));
+        assert_eq!(node.accesskit_node().live(), egui::accesskit::Live::Polite, "said aloud, away from the keyboard");
+        assert!(runs.finish(&a.root));
+        assert!(wait(&mut h, |app| !app.busy()));
+        h.run_steps(3);
+        assert!(!warned(&h), "nothing to warn about once it stopped");
+    }
+
+    #[test]
+    fn checks_list_rounds_newest_first_the_newest_open_with_what_each_says_changed() {
+        let (_d, ws) = project(true, false, false);
+        let mut h = side_harness(ws, egui::vec2(1280.0, 1000.0));
+        checks_tab(&mut h);
+        let rounds: Vec<(String, Option<bool>, f32)> = h
+            .query_all_by_role(Role::Button)
+            .filter_map(|n| {
+                n.accesskit_node().label().filter(|l| l.starts_with("Round ")).map(|l| (l, n.accesskit_node().data().is_expanded(), n.rect().top()))
+            })
+            .collect();
+        let mut by_place = rounds.clone();
+        by_place.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let names: Vec<&str> = by_place.iter().map(|r| r.0.split(',').next().unwrap_or_default()).collect();
+        assert_eq!(names, ["Round 3", "Round 2", "Round 1"], "newest first");
+        assert_eq!(by_place.iter().map(|r| r.1).collect::<Vec<_>>(), [Some(true), Some(false), Some(false)], "only the newest is open");
+        // The newest: its list claims a change no file backs, said plainly.
+        h.get_by_label("Unverified: the builder lists changes, but no file changed in this round.");
+        // The one that stopped says why; the first counts the files its list doesn't name.
+        for round in ["Round 2", "Round 1"] {
+            h.get_by(|n| n.role() == Role::Button && said(n).starts_with(round)).click();
+            h.run_steps(3);
+        }
+        h.get_by_label("Stopped with a problem: npm couldn't install react.");
+        h.get_by_label("2 other files changed that no item names.");
+        named(&h, "The menu opens on a tap. (Its files changed)");
+        h.get_by_label("4 files, 120 lines added, 8 removed");
+        // Requirements: counted, the unmet one listed.
+        h.get_by_label("1 not met");
+        h.get_by_label("/about doesn't scroll sideways at 390 px: it's 412 px wide");
+    }
+
+    #[test]
+    fn a_round_says_which_pictures_are_missing_instead_of_showing_a_blank() {
+        for (pictures, original, said) in [
+            (false, false, "The pictures from this check aren't kept."),
+            (true, false, "No picture of the original was found for this check, so there's nothing to compare."),
+        ] {
+            let (_d, ws) = project(true, pictures, original);
+            let mut h = side_harness(ws, egui::vec2(1280.0, 1000.0));
+            checks_tab(&mut h);
+            assert!(wait(&mut h, |a| a.jobs.running().next().is_none()));
+            h.run_steps(3);
+            h.get_by_label(said);
+            assert!(h.query_by_role(Role::Slider).is_none(), "nothing to swipe between");
+        }
+    }
+
+    #[test]
+    fn the_swipe_divider_moves_by_keyboard_and_says_its_value() {
+        let (_d, ws) = project(true, true, true);
+        let mut h = side_harness(ws, egui::vec2(1280.0, 1000.0));
+        checks_tab(&mut h);
+        let name = "Swipe between the original and your version";
+        assert!(wait(&mut h, |a| a.jobs.running().next().is_none()));
+        h.run_steps(3);
+        let value = |h: &Harness<'static, CraftApp>| h.get_by_role_and_label(Role::Slider, name).accesskit_node().numeric_value();
+        let start = value(&h).expect("the divider says where it is");
+        h.get_by_role_and_label(Role::Slider, name).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(2);
+        let right = value(&h).unwrap_or_default();
+        assert!(right > start, "Right shows more of the original: {start} then {right}");
+        assert!(h.get_by_role_and_label(Role::Slider, name).is_focused(), "the arrows didn't move the keyboard away");
+        h.key_press(egui::Key::ArrowLeft);
+        h.key_press(egui::Key::ArrowLeft);
+        h.run_steps(2);
+        assert!(value(&h).unwrap_or_default() < start, "Left shows more of your version");
+        h.key_press(egui::Key::End);
+        h.run_steps(2);
+        assert!(value(&h).unwrap_or_default() > right, "End: all of the original");
+    }
+
+    #[test]
+    fn an_older_project_with_checks_but_no_rounds_shows_its_checks_and_says_the_rest_comes_later() {
+        let (_d, ws) = project(false, false, false);
+        let mut h = side_harness(ws, egui::vec2(1280.0, 1000.0));
+        h.get_by_label("Rounds");
+        h.get_by_label("3");
+        checks_tab(&mut h);
+        h.get_by_label("What changed in each round is recorded from the next build.");
+        let mut rounds: Vec<(f32, String)> =
+            h.query_all_by_role(Role::Button).map(|n| (n.rect().top(), said(&n.accesskit_node()))).filter(|(_, l)| l.starts_with("Round ")).collect();
+        rounds.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(rounds.first().is_some_and(|r| r.1.starts_with("Round 3")), "{rounds:?}");
+        assert!(h.query_by_label("The builder gave no list of what it changed.").is_none(), "nothing is said about lists that were never recorded");
+    }
+
+    #[test]
+    fn the_side_panel_fits_at_its_narrowest_over_the_feed_and_at_200_percent() {
+        use craft_anything_ui_egui::panes::{self, Pane};
+        for (size, zoom, width) in [((1280.0, 820.0), 1.0, 260.0), ((760.0, 520.0), 1.0, 260.0), ((1280.0, 820.0), 2.0, 260.0), ((1280.0, 820.0), 1.0, 520.0)] {
+            let (_d, ws) = project(true, false, false);
+            let mut h = side_harness(ws, egui::vec2(size.0, size.1));
+            h.state_mut().state.side_width = width;
+            h.ctx.set_zoom_factor(zoom);
+            h.run_steps(SETTLE);
+            if h.state().state.panes.narrow(Pane::Side) {
+                panes::set_open(h.state_mut(), Pane::Side, true);
+                h.run_steps(SETTLE);
+            }
+            let case = format!("{size:?} at {zoom}x, panel {width}");
+            // The tab row spans the panel's content: everything else stays inside it.
+            let panel = h.get_by_role(Role::TabList).rect();
+            assert!(panel.right() <= h.ctx.content_rect().right() + 0.5, "the panel is cut off, {case}");
+            let rect = |label: &str| named(&h, label).rect();
+            for label in ["Rounds", "Files changed", "Time spent", "AI cost", "Likeness: 93%"] {
+                let r = rect(label);
+                assert!(r.left() >= panel.left() - 0.5 && r.right() <= panel.right() + 0.5, "{label} at {r:?} is cut off by {panel:?}, {case}");
+            }
+            let tab = |label: &str| h.get_by_role_and_label(Role::Tab, label).rect();
+            assert!(tab("Overview").right() <= tab("Checks").left() + 0.5, "the tabs side by side, apart, {case}");
+            let (rounds, files, time) = (rect("Rounds"), rect("Files changed"), rect("Time spent"));
+            assert!(rounds.right() <= files.left() && rounds.bottom() <= time.top(), "the tiles are two by two without overlapping, {case}");
+        }
+    }
+}
+
+/// The builder's change list ends its reply; it is the round's record, never words in the feed,
+/// half written while the reply streams or once the reply is saved.
+#[test]
+fn the_builders_change_list_never_shows_in_the_feed_while_it_streams_or_once_saved() {
+    use craft_anything_ai::AgentEvent;
+    use craft_anything_ai::rebuild::{RunEvent, StandIns};
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    use craft_anything_ui_egui::state::FeedItem;
+    let d = tempfile::tempdir().unwrap();
+    let a = Workspace::create(d.path(), "Alpha", "A notes app", TargetRef::None).unwrap();
+    let runs = StandIns::new();
+    let (dir, r) = (d.path().to_path_buf(), runs.clone());
+    let mut h = harness(move || stand_in_app(dir, &r));
+    h.run_steps(2);
+    h.state_mut().open_workspace(a.clone());
+    h.state_mut().follow_up(Some("Make the header blue".into()));
+    assert!(wait_for_user(&mut h, "Make the header blue"));
+    let say = |h: &mut Harness<'static, CraftApp>, text: &str| {
+        assert!(runs.send(&a.root, RunEvent::Agent(AgentEvent::TextDelta { text: text.into() })));
+        h.run_steps(3);
+    };
+    let leaked = |h: &Harness<'static, CraftApp>| {
+        h.query_all_by_label_contains("[chan").next().is_some() || h.query_all_by_label_contains("Made the header blue.").next().is_some()
+    };
+    say(&mut h, "I made the header blue.\n\n[chan");
+    h.get_by_label_contains("I made the header blue.");
+    assert!(!leaked(&h), "half of the opening line");
+    say(&mut h, "ges]\n- Made the header blue. | files: src/header.css\n");
+    assert!(!leaked(&h), "the list, before it closes");
+    say(&mut h, "[/changes]\n");
+    assert!(!leaked(&h), "the whole list");
+    assert!(runs.finish(&a.root));
+    assert!(wait(&mut h, |app| !app.busy()));
+    h.run_steps(3);
+    assert!(!leaked(&h), "after the run");
+    let words =
+        |items: &[FeedItem]| items.iter().filter_map(|i| if let FeedItem::Agent { text, .. } = i { Some(text.clone()) } else { None }).collect::<Vec<_>>();
+    assert_eq!(words(h.state().state.feed.as_slice()), ["I made the header blue."]);
+    let saved = craft_anything_engine::feed::load(&Workspace::open(&a.root).unwrap());
+    assert_eq!(words(saved.as_slice()), ["I made the header blue."], "the saved conversation keeps the words, not the list");
+}

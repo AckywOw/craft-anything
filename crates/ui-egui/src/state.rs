@@ -354,6 +354,14 @@ pub enum BottomTab {
     Raw,
 }
 
+/// What a project's side panel shows (R2.14): how the build stands, or each round's check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SideTab {
+    #[default]
+    Overview,
+    Checks,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SettingsTab {
     #[default]
@@ -511,6 +519,9 @@ pub struct UiState {
     /// beside it.
     #[serde(skip)]
     pub panes: crate::panes::Live,
+    /// The side panel's tab, the same for every project until the app closes.
+    #[serde(skip)]
+    pub side_tab: SideTab,
     /// The sidebar's Pinned section is folded away.
     #[serde(default)]
     pub pins_collapsed: bool,
@@ -762,6 +773,7 @@ impl Default for UiState {
             side_folded: false,
             side_width: side_width(),
             panes: Default::default(),
+            side_tab: SideTab::Overview,
             pins_collapsed: false,
             just_ask: false,
             plan_height: None,

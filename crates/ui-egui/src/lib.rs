@@ -39,6 +39,7 @@ pub mod paste;
 pub mod pins;
 pub mod project;
 pub mod project_bar;
+pub mod project_side;
 pub mod prompt_box;
 pub mod raw_view;
 pub mod report;
@@ -654,6 +655,13 @@ pub struct CraftApp {
     start_after_pictures: Option<state::MakeDraft>,
     /// Each project's building time and AI use, every build together (read from its usage.json).
     pub usage: std::collections::HashMap<PathBuf, usage::ProjectClock>,
+    /// Each shown project's build rounds (its `rounds.json`, as `project_rounds_list` reads it), or
+    /// why they couldn't be read: read when the project is first shown, and again when it is
+    /// reopened or one of its rounds ends (`project_side`).
+    pub rounds: std::collections::HashMap<PathBuf, Result<Vec<craft_anything_engine::workspace::rounds::RoundRecord>, String>>,
+    /// How long the builder may say nothing before the side panel warns that it may have stalled
+    /// (`project_side::STALL_AFTER`; a test shortens it).
+    pub stall_after: std::time::Duration,
     /// All AI use since the app opened: builds and chat.
     pub session_usage: craft_anything_engine::workspace::ProjectUsage,
     /// What each project's latest run has used so far, shown beside Try again when it fails.
@@ -884,6 +892,8 @@ impl CraftApp {
             send_after_checks: Default::default(),
             start_after_pictures: None,
             usage: Default::default(),
+            rounds: Default::default(),
+            stall_after: project_side::STALL_AFTER,
             session_usage: Default::default(),
             last_run: Default::default(),
             usage_attempt: Default::default(),
