@@ -7629,6 +7629,12 @@ mod side_tabs {
         assert_eq!(by_place.iter().map(|r| r.1).collect::<Vec<_>>(), [Some(true), Some(false), Some(false)], "only the newest is open");
         // The newest: its list claims a change no file backs, said plainly.
         h.get_by_label("Unverified: the builder lists changes, but no file changed in this round.");
+        // An item no file backs is unconfirmed, not failed: it isn't said (or marked) the way a
+        // requirement that isn't met is.
+        let unconfirmed = said(&named(&h, "Made the footer darker. (Not confirmed by the files that changed)").accesskit_node());
+        let unmet = said(&h.get_by(|n| n.role() != Role::TextRun && said(n).starts_with("/about doesn't scroll sideways")).accesskit_node());
+        assert!(unconfirmed.contains("Not confirmed"), "{unconfirmed}");
+        assert!(unmet.contains("Not met") && !unmet.contains("Not confirmed") && !unconfirmed.contains("Not met"), "{unmet} / {unconfirmed}");
         // The one that stopped says why; the first counts the files its list doesn't name.
         for round in ["Round 2", "Round 1"] {
             h.get_by(|n| n.role() == Role::Button && said(n).starts_with(round)).click();
@@ -7640,7 +7646,7 @@ mod side_tabs {
         h.get_by_label("4 files, 120 lines added, 8 removed");
         // Requirements: counted, the unmet one listed.
         h.get_by_label("1 not met");
-        h.get_by_label("/about doesn't scroll sideways at 390 px: it's 412 px wide");
+        named(&h, "/about doesn't scroll sideways at 390 px: it's 412 px wide (Not met)");
     }
 
     #[test]
@@ -7702,9 +7708,23 @@ mod side_tabs {
 
     #[test]
     fn the_side_panel_fits_at_its_narrowest_over_the_feed_and_at_200_percent() {
+        use craft_anything_engine::workspace::ProjectUsage;
         use craft_anything_ui_egui::panes::{self, Pane};
-        for (size, zoom, width) in [((1280.0, 820.0), 1.0, 260.0), ((760.0, 520.0), 1.0, 260.0), ((1280.0, 820.0), 2.0, 260.0), ((1280.0, 820.0), 1.0, 520.0)] {
+        let (mut bars, mut tokens_checked) = (0, 0);
+        for (size, zoom, width) in [
+            ((1280.0, 820.0), 1.0, 260.0),
+            ((1280.0, 820.0), 1.0, 300.0),
+            ((760.0, 520.0), 1.0, 260.0),
+            ((1280.0, 820.0), 2.0, 260.0),
+            ((1280.0, 820.0), 1.0, 520.0),
+        ] {
             let (_d, ws) = project(true, false, false);
+            // Tokens to show: their number is the panel's rightmost text.
+            ProjectUsage::update(&ws.root, |u| {
+                u.work_ms = 725_000;
+                u.add_turn(1_180_000, 42_000, Some(3.21), true);
+            })
+            .unwrap();
             let mut h = side_harness(ws, egui::vec2(size.0, size.1));
             h.state_mut().state.side_width = width;
             h.ctx.set_zoom_factor(zoom);
@@ -7718,7 +7738,7 @@ mod side_tabs {
             let panel = h.get_by_role(Role::TabList).rect();
             assert!(panel.right() <= h.ctx.content_rect().right() + 0.5, "the panel is cut off, {case}");
             let rect = |label: &str| named(&h, label).rect();
-            for label in ["Rounds", "Files changed", "Time spent", "AI cost", "Likeness: 93%"] {
+            for label in ["Rounds", "Files changed", "Time spent", "AI cost (estimate)", "Likeness: 93%"] {
                 let r = rect(label);
                 assert!(r.left() >= panel.left() - 0.5 && r.right() <= panel.right() + 0.5, "{label} at {r:?} is cut off by {panel:?}, {case}");
             }
@@ -7726,7 +7746,21 @@ mod side_tabs {
             assert!(tab("Overview").right() <= tab("Checks").left() + 0.5, "the tabs side by side, apart, {case}");
             let (rounds, files, time) = (rect("Rounds"), rect("Files changed"), rect("Time spent"));
             assert!(rounds.right() <= files.left() && rounds.bottom() <= time.top(), "the tiles are two by two without overlapping, {case}");
+            // The panel's own scroll bar (the one just right of its content) runs clear of it: the
+            // content's right edge, which the right-hand tiles' borders reach, and the token count.
+            let bar =
+                h.query_all_by_role(Role::ScrollBar).map(|n| n.rect()).filter(|r| r.left() > panel.center().x).min_by(|a, b| a.left().total_cmp(&b.left()));
+            if let Some(bar) = bar {
+                bars += 1;
+                assert!(panel.right() < bar.left(), "the content at {panel:?} runs under the scroll bar at {bar:?}, {case}");
+                // Scrolled out of sight in a short window, it isn't drawn there at all.
+                if let Some(tokens) = h.query_by(|n| n.role() == Role::Label && n.value().as_deref() == Some("1.2M")).map(|n| n.rect()) {
+                    tokens_checked += 1;
+                    assert!(tokens.right() < bar.left(), "the token count at {tokens:?} runs under the scroll bar at {bar:?}, {case}");
+                }
+            }
         }
+        assert!(bars > 0 && tokens_checked > 0, "at its narrowest the panel scrolls, so its bar was checked");
     }
 }
 

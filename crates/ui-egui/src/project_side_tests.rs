@@ -47,10 +47,18 @@ fn the_tiles_count_rounds_this_build_or_in_all_and_say_what_isnt_known() {
     let records = [record(1, 1_000, Some(4), Some(1)), record(2, 5_000, Some(2), Some(2)), record(3, 9_000, None, Some(3))];
     let checks = [check(1, Some(70.0)), check(2, Some(80.0)), check(3, Some(90.0))];
     assert_eq!(rounds_tile(&records, &checks, None).value, "3");
-    // A build that began after the first round: two of its rounds finished, of at most seven.
-    let this_run = rounds_tile(&records, &checks, Some((5_000, 7)));
-    assert_eq!(this_run.value, "2 of 7");
+    // A build that began after the first round, with up to six rounds of fixes: two of its rounds
+    // finished, so the third is under way, of the first version and six fixes (the run loop's
+    // `max_rounds + 1`).
+    let this_run = rounds_tile(&records, &checks, Some((5_000, 6)));
+    assert_eq!(this_run.value, "3 of 7");
     assert!(this_run.note.is_some(), "says it counts this build");
+    // Its first round, before anything in it finished: round 1, never round 0.
+    assert!(rounds_tile(&records, &checks, Some((10_000, 6))).value.starts_with("1 of"));
+    // Notes sent while it builds add rounds past the limit: the most grows, never "4 of 2".
+    let past = rounds_tile(&records, &checks, Some((0, 1))).value;
+    let (n, most) = past.split_once(" of ").expect("n of most");
+    assert!(n.parse::<u32>().unwrap() <= most.parse::<u32>().unwrap(), "{past}");
     // An older project: no records, but checks in three rounds.
     assert_eq!(rounds_tile(&[], &checks, None).value, "3");
     // The last round's files weren't counted: a dash, and why on hover; an earlier count isn't

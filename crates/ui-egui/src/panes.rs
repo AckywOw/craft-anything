@@ -315,7 +315,9 @@ pub fn side(app: &mut CraftApp, ui: &mut Ui, page: Rect, add: impl Fn(&mut Craft
                 ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
                     egui::Frame::new().inner_margin(theme::pad::ROOMY).show(ui, |ui| {
                         ui.set_min_height(ui.available_height());
-                        egui::ScrollArea::vertical().show(ui, |ui| add(app, ui));
+                        // Full width, so the scroll bar runs at the pane's edge, not beside
+                        // whatever is widest in it.
+                        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| add(app, ui));
                     });
                 });
             })
@@ -395,7 +397,7 @@ fn over(ctx: &egui::Context, app: &mut CraftApp, pane: Pane, at: Over, add: impl
                 Pane::Sidebar => add(app, &mut child),
                 Pane::Side => {
                     child.set_min_height(inner.height());
-                    egui::ScrollArea::vertical().show(&mut child, |ui| add(app, ui));
+                    egui::ScrollArea::vertical().auto_shrink([false, true]).show(&mut child, |ui| add(app, ui));
                 }
             }
             handle(ui, app, pane, edge, room.center().y);

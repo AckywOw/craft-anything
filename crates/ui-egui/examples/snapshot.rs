@@ -794,7 +794,7 @@ fn side_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn Fn(
         vec![
             FeedItem::User(UserItem::Text("Recreate this website".into())),
             FeedItem::Agent {
-                text: "Round 3 is checked: 88% alike. The header's blue and the link's place are closer now; /about still scrolls sideways on a phone.".into(),
+                text: "Round 4 is checked: 88% alike. The header's blue and the link's place are closer now; /about still scrolls sideways on a phone.".into(),
                 streaming: false,
             },
         ]
@@ -843,7 +843,8 @@ fn side_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn Fn(
         render_then(out, "zz-checks-no-pictures", w, h, scale, app(ws, SideTab::Checks), settle);
     }
     // Mid-build, with the builder quiet past the warning's threshold (shortened here, so the
-    // picture needn't wait three minutes).
+    // picture needn't wait three minutes). A follow-up's first round: the rounds before it belong
+    // to earlier builds, and the run loop words its step "Improving the build…".
     if want("zz-overview-building")
         && let Some(mut ws) = rounds_project(&out.join("demo-rounds-building"), false)
     {
@@ -864,7 +865,7 @@ fn side_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn Fn(
                 if let Some(ws) = a.workspace.clone() {
                     let _ = a.runs.start(&a.hub, ws, RunOptions::default());
                 }
-                a.state.feed.push(FeedItem::Step { step: Step::Build, text: "Building round 5: fixing /about on phones…".into() });
+                a.state.feed.push(FeedItem::Step { step: Step::Build, text: "Improving the build…".into() });
                 a
             },
             |harness| {

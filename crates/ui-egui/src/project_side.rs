@@ -47,6 +47,11 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
         let read = rounds::read(&ws.root).map_err(|e| e.for_people());
         app.rounds.insert(ws.root.clone(), read);
     }
+    // egui sets aside only `allocated_width` for a floating scroll bar and no gap beside it: keep
+    // the rest of the bar's width and its inner margin clear, so no card or number runs under it.
+    let bar = ui.spacing().scroll;
+    let gutter = bar.bar_inner_margin + (bar.bar_width + bar.bar_outer_margin - bar.allocated_width()).max(0.0);
+    ui.set_max_width((ui.available_width() - gutter).max(0.0));
     ui.add_space(theme::space::XS);
     tab_row(ui, &mut app.state.side_tab);
     ui.add_space(theme::space::LG);
@@ -183,20 +188,38 @@ fn rounds_so_far(records: &[RoundRecord], checks: &[CheckResult]) -> u32 {
 }
 
 /// The Rounds tile. While a build this app started is going (`this_run`: when it began, in ms,
-/// and the most rounds it takes), its finished rounds of that most; else every round so far.
+/// and how many rounds of fixes it may take after its first), the round under way of the most
+/// the build loop runs; else every round so far.
+///
+/// The loop (`ai::rebuild`) builds once, checks, and sends the builder back to fix what the
+/// check found at most `max_rounds` times, so a build runs up to `max_rounds + 1` rounds. Notes
+/// sent while it builds start rounds of their own beyond that, so the most grows to the round
+/// under way rather than reading "8 of 7".
 pub(crate) fn rounds_tile(records: &[RoundRecord], checks: &[CheckResult], this_run: Option<(u64, u32)>) -> Tile {
-    let (value, note, tip) = match this_run {
-        Some((began_ms, most)) => {
-            let done = records.iter().filter(|r| r.started_ms >= began_ms).count().to_string();
-            (
-                trf("{n} of {most}", &[("n", &done), ("most", &most.to_string())]),
-                Some(tr("this build")),
-                tr("Rounds finished in this build, of the most it takes (Settings, Builds). It stops sooner once the build is good enough."),
-            )
+    match this_run {
+        Some((began_ms, fixes)) => {
+            let done = records.iter().filter(|r| r.started_ms >= began_ms).count();
+            let now = u32::try_from(done).unwrap_or(u32::MAX).saturating_add(1);
+            let most = fixes.saturating_add(1).max(now);
+            Tile {
+                icon: "refresh-cw",
+                value: trf("{n} of {most}", &[("n", &now.to_string()), ("most", &most.to_string())]),
+                label: tr("Round"),
+                note: Some(tr("this build")),
+                tip: trf(
+                    "The round under way in this build. A build is the first version and up to {fixes} rounds of fixes (Settings, Builds); it stops sooner once it is good enough, and notes you send add rounds.",
+                    &[("fixes", &fixes.to_string())],
+                ),
+            }
         }
-        None => (rounds_so_far(records, checks).to_string(), None, tr("Each round is the builder's turn and the check after it.")),
-    };
-    Tile { icon: "refresh-cw", value, label: tr("Rounds"), note, tip }
+        None => Tile {
+            icon: "refresh-cw",
+            value: rounds_so_far(records, checks).to_string(),
+            label: tr("Rounds"),
+            note: None,
+            tip: tr("Each round is the builder's turn and the check after it."),
+        },
+    }
 }
 
 /// The Files tile: the files the last round the builder worked in changed.
@@ -556,7 +579,8 @@ fn tiles(app: &CraftApp, ui: &mut Ui, ws: &Workspace) {
     let this_run = app.open_run().filter(|_| app.running()).map(|r| {
         (
             craft_anything_engine::inbox::now_ms().saturating_sub(u64::try_from(r.started().elapsed().as_millis()).unwrap_or(u64::MAX)),
-            app.settings.build.max_rounds.saturating_add(1),
+            // What `run_options` gives the run, so the tile counts what the run loop will do.
+            app.settings.build.max_rounds,
         )
     });
     let [time, cost] = usage_tiles(clock);
@@ -900,7 +924,10 @@ fn requirements(ui: &mut Ui, entry: &Entry, t: &Tokens) {
     }
     for c in claims.iter().filter(|c| !c.passed) {
         let words = if c.detail.is_empty() { c.title.clone() } else { format!("{}: {}", c.title, c.detail) };
-        note(ui, "x", t.danger, &words);
+        // The cross says "not met" to the eye; the name says it to a screen reader.
+        let shown = note(ui, "x", t.danger, &words);
+        let name = format!("{words} ({})", tr("Not met"));
+        ui.ctx().accesskit_node_builder(shown.id, |n| n.set_label(name));
     }
     if met > 0 {
         egui::CollapsingHeader::new(RichText::new(tr("Show the ones that are met")).size(theme::SMALL)).id_salt(("side-met", entry.round)).show(ui, |ui| {
@@ -936,8 +963,10 @@ fn what_changed(ui: &mut Ui, r: &RoundRecord, t: &Tokens) {
             for item in &list.items {
                 let (glyph, ink, tip) = match item.matched {
                     Some(true) => ("check", t.success, tr("Its files changed.")),
-                    Some(false) => ("x", t.danger, tr("The files it names didn't change.")),
-                    None => ("circle-help", t.text_faint, tr("Not checked: it names no files, or the files weren't counted.")),
+                    // Not a failure: the change may be real but isn't backed by the files that
+                    // changed. The cross is kept for a requirement that isn't met.
+                    Some(false) => ("circle-help", t.warning, tr("Not confirmed by the files that changed.")),
+                    None => ("minus", t.text_faint, tr("Not checked: it names no files, or the files weren't counted.")),
                 };
                 let shown = note(ui, glyph, ink, &item.text);
                 let name = format!("{} ({})", item.text, tip.trim_end_matches('.'));

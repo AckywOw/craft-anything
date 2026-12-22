@@ -352,7 +352,6 @@ Recorded from the next build.
 Requirements
 Round {n}
 Rounds
-Rounds finished in this build, of the most it takes (Settings, Builds). It stops sooner once the build is good enough.
 Rounds, files, time and cost show here once the first build starts.
 Running for {time}
 Stopped with a problem: {why}
@@ -362,7 +361,6 @@ The builder gave no list of what it changed.
 The builder hasn't reported a price, so the cost isn't known.
 The builder listed more; the rest were left out.
 The dashed line is good enough: {n}%.
-The files it names didn't change.
 The files weren't counted in that round.
 The files weren't counted in this round.
 The picture of your version from this check isn't kept, so there's nothing to compare.
@@ -391,3 +389,6 @@ this build
 {n} of {most}
 {n} other files changed that no item names.
 {n}% of the original shown
+Not confirmed by the files that changed.
+Round
+The round under way in this build. A build is the first version and up to {fixes} rounds of fixes (Settings, Builds); it stops sooner once it is good enough, and notes you send add rounds.
