@@ -297,3 +297,14 @@ fn which_pages_are_the_browsers_own() {
     }
     assert!(!browsers_own_page("https://ntp.msn.com/edge/ntp?x=1", "https://ntp.msn.com/edge/ntp"));
 }
+
+/// A web new-tab page opened on purpose is the same page however its address was written: with
+/// the default port, in capitals, with a final dot or slash; on another port it is not that page.
+#[test]
+fn a_new_tab_page_opened_on_purpose_is_known_however_it_was_written() {
+    let here = "https://ntp.msn.com/edge/ntp?locale=en-gb";
+    for asked in ["https://ntp.msn.com:443/edge/ntp", "HTTPS://NTP.MSN.COM/edge/ntp", "https://ntp.msn.com./edge/ntp/"] {
+        assert!(!browsers_own_page(here, asked), "{asked}");
+    }
+    assert!(browsers_own_page(here, "https://ntp.msn.com:8443/edge/ntp"));
+}

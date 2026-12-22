@@ -206,15 +206,21 @@ const WEB_NEW_TAB_PAGES: [(&str, &str); 2] = [("ntp.msn.com", "/edge/ntp"), ("ww
 /// already was. Nothing is compared with the opened address otherwise, so a site that redirected
 /// elsewhere (to `www.`, a country domain or a sign-in host) is still captured.
 fn browsers_own_page(here: &str, opened: &str) -> bool {
-    // The address after its http(s) scheme, lower-cased; `None` for any other scheme.
+    // The address's host and the rest after it, lower-cased; `None` for a scheme other than
+    // http(s). The host loses any sign-in part, the scheme's default port and a final dot, so the
+    // same page written another way is the same page.
     let web = |u: &str| {
         let u = u.trim().to_ascii_lowercase();
-        u.strip_prefix("https://").or_else(|| u.strip_prefix("http://")).map(str::to_string)
+        let (rest, port) = match u.strip_prefix("https://") {
+            Some(r) => (r, ":443"),
+            None => (u.strip_prefix("http://")?, ":80"),
+        };
+        let (authority, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+        let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        let host = host.strip_suffix(port).unwrap_or(host);
+        Some((host.strip_suffix('.').unwrap_or(host).to_string(), path.to_string()))
     };
-    let new_tab = |rest: &str| {
-        let (host, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
-        WEB_NEW_TAB_PAGES.iter().any(|(h, p)| host == *h && path.starts_with(p))
-    };
+    let new_tab = |(host, path): &(String, String)| WEB_NEW_TAB_PAGES.iter().any(|(h, p)| host == h && path.starts_with(p));
     match web(here) {
         None => true,
         Some(rest) => new_tab(&rest) && !web(opened).is_some_and(|o| new_tab(&o)),
