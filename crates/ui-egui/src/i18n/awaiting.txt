@@ -307,3 +307,18 @@ Build limits…
 More
 Open a project first.
 Rename, duplicate, build limits or delete
+Fold the side panel
+Show the side panel
+Sidebar width
+Side panel width
+Sidebar
+Side panel
+Drag to resize; double-click for the usual width
+Light
+Dark
+Switch to the dark theme
+Switch to the light theme
+Sidebar shown
+Sidebar folded
+Side panel shown
+Side panel folded

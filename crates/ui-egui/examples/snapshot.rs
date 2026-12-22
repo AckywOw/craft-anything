@@ -595,6 +595,41 @@ fn main() {
             }
         });
     }
+    // The panes folded from their tabs, one or both, and the side panel made wider.
+    let panes = |sidebar: bool, side: bool, side_width: Option<f32>| {
+        move || {
+            let mut a = finished_site();
+            demo::fill_projects(&mut a);
+            a.state.sidebar_folded = sidebar;
+            a.state.side_folded = side;
+            if let Some(w) = side_width {
+                a.state.side_width = w;
+            }
+            a
+        }
+    };
+    for (name, sidebar, side, width) in [
+        ("zz-side-folded", false, true, None),
+        ("zz-sidebar-folded", true, false, None),
+        ("zz-both-folded", true, true, None),
+        ("zz-side-wide", false, false, Some(480.0)),
+    ] {
+        if want(name) {
+            render(&out, name, w, h, scale, panes(sidebar, side, width));
+        }
+    }
+    // The smallest window: the side panel opened from its tab, over the feed; and the sidebar.
+    for (name, tab) in [("zz-narrow-side-over-feed", "Show the side panel"), ("zz-narrow-sidebar-over", "Show the sidebar")] {
+        if want(name) {
+            render_then(&out, name, 760.0, 520.0, scale, panes(false, false, None), |harness| {
+                use egui_kittest::kittest::Queryable as _;
+                harness.get_by_label(&craft_anything_ui_egui::i18n::tr(tab)).click();
+                for _ in 0..12 {
+                    harness.step();
+                }
+            });
+        }
+    }
     // The smallest window with a long name: the name is cut short before the buttons lose words.
     if want("zz-narrow-title-bar") {
         render(&out, "zz-narrow-title-bar", 760.0, 520.0, scale, move || {

@@ -292,7 +292,6 @@ pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBo
                 {
                     out.attach = true;
                 }
-                ui.label(RichText::new(tr("Enter to send · Shift+Enter for a new line")).size(theme::CAPTION).color(t.text_faint));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if b.send {
                         let ready = !text.trim().is_empty();
@@ -307,6 +306,12 @@ pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBo
                             out.stop = true;
                         }
                     }
+                    // The hint takes the room the buttons leave, and is cut short in a narrow box
+                    // rather than pushing Send out of it.
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let hint = RichText::new(tr("Enter to send · Shift+Enter for a new line")).size(theme::CAPTION).color(t.text_faint);
+                        ui.add(egui::Label::new(hint).truncate());
+                    });
                 });
             });
         })

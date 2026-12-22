@@ -34,6 +34,7 @@ pub mod model_pick;
 pub mod motion;
 pub mod needs_you;
 pub mod palette;
+pub mod panes;
 pub mod paste;
 pub mod pins;
 pub mod project;
@@ -110,6 +111,7 @@ pub const USED_ICONS: &[&str] = &[
     "lock",
     "message-square",
     "microscope",
+    "moon",
     "network",
     "package",
     "pencil",
@@ -128,6 +130,7 @@ pub const USED_ICONS: &[&str] = &[
     "shield-check",
     "smartphone",
     "sparkles",
+    "sun",
     "terminal",
     "trash-2",
     "triangle-alert",
@@ -505,6 +508,15 @@ pub struct Prefs {
     /// The sidebar was folded to icons.
     #[serde(default)]
     pub sidebar_folded: bool,
+    /// How wide the sidebar was made (`None`: its usual width).
+    #[serde(default)]
+    pub sidebar_width: Option<f32>,
+    /// A project's side panel was folded away.
+    #[serde(default)]
+    pub side_folded: bool,
+    /// How wide a project's side panel was made (`None`: its usual width).
+    #[serde(default)]
+    pub side_width: Option<f32>,
     /// The sidebar's Pinned section was folded away.
     #[serde(default)]
     pub pins_collapsed: bool,
@@ -1009,6 +1021,10 @@ impl CraftApp {
             self.state.bottom_open = v;
         }
         self.state.sidebar_folded = p.sidebar_folded;
+        self.state.side_folded = p.side_folded;
+        // A width saved by another version, or edited by hand, comes back inside the limits.
+        self.state.sidebar_width = panes::SIDEBAR.clamp(p.sidebar_width.unwrap_or(panes::SIDEBAR.default), f32::INFINITY);
+        self.state.side_width = panes::SIDE.clamp(p.side_width.unwrap_or(panes::SIDE.default), f32::INFINITY);
         self.state.pins_collapsed = p.pins_collapsed;
         // Typed drafts come back, so a restart doesn't lose them.
         if let Some(d) = p.make {
@@ -1036,6 +1052,9 @@ impl CraftApp {
             make,
             unsent,
             sidebar_folded: self.state.sidebar_folded,
+            sidebar_width: Some(self.state.sidebar_width),
+            side_folded: self.state.side_folded,
+            side_width: Some(self.state.side_width),
             pins_collapsed: self.state.pins_collapsed,
             purpose: self.state.purpose,
             backend: self.state.backend.clone(),
@@ -2761,11 +2780,7 @@ impl CraftApp {
         }
 
         if self.beginner() || self.state.screen != Screen::Workbench {
-            egui::Panel::left("app-sidebar")
-                .exact_size(sidebar::width(self, &ctx))
-                .resizable(false)
-                .frame(egui::Frame::new().fill(t.chrome).inner_margin(theme::pad::GUTTER))
-                .show(ui, |ui| guard_ui(ui, "sidebar", |ui| sidebar::show(self, ui)));
+            panes::sidebar(self, ui, sidebar::show);
             egui::CentralPanel::default().frame(egui::Frame::new().fill(t.canvas)).show(ui, |ui| {
                 guard_ui(ui, "simple", |ui| match self.state.screen {
                     Screen::Home | Screen::Workbench => home::show(self, ui),
@@ -2940,6 +2955,9 @@ impl CraftApp {
             } else if egui::Popup::is_any_open(ctx) {
                 // A menu or list closes on this Esc by itself (and the project's More menu gives
                 // the keyboard back to its button); the screen under it stays.
+            } else if panes::close_over(self) {
+                // A pane open over the page in a narrow window goes, and the keyboard goes back to
+                // its tab; the screen under it stays.
             } else if !matches!(self.state.screen, Screen::Home | Screen::Workbench) && !self.text_was_focused {
                 // Back to Home, unless Esc was meant for a text field. egui has already let go of
                 // the field's focus this frame, so ask the last one; the field keeps its text,

@@ -1626,9 +1626,6 @@ fn folder_name(root: &std::path::Path) -> String {
     root.file_name().map_or_else(|| "Craft Anything".into(), |n| n.to_string_lossy().into_owned())
 }
 
-/// The side panel's width, and the room the screen needs to keep it beside the feed.
-const SIDE_W: f32 = 300.0;
-const SIDE_BESIDE: f32 = 860.0;
 /// A page shorter than this has a slimmer bar over it: the smallest window's is 480 points under
 /// the title bar, 220 at 200%.
 const SHORT_PAGE: f32 = 500.0;
@@ -1649,6 +1646,8 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     // clock and tally; a stale saved read must not replace them.
     app.usage.entry(ws.root.clone()).or_insert_with(|| crate::usage::ProjectClock::load(&ws.root));
     let t = Tokens::get(ui.ctx());
+    // The whole page, the bar included: what a side panel open over it dims.
+    let page = ui.max_rect();
     // Its name, status, result and rare actions, over the side panel and the feed alike. On a short
     // page it is slimmer, so "Needs you" and the prompt box keep the height they need.
     let (bar_size, bar_pad) = if ui.available_height() < SHORT_PAGE {
@@ -1660,17 +1659,11 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         .frame(egui::Frame::new().fill(t.canvas).inner_margin(bar_pad))
         .show(ui, |ui| crate::guard_ui(ui, "project bar", |ui| crate::project_bar::show(app, ui, &ws, bar_size)));
     // The project's details sit on the right, where there's room for them beside a readable
-    // feed; in a narrow window they fold into the top of the feed instead.
-    let beside = ui.available_width() >= SIDE_BESIDE;
-    if beside {
-        egui::Panel::right("project-side")
-            .exact_size(SIDE_W)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(t.canvas).inner_margin(theme::pad::ROOMY))
-            .show(ui, |ui| egui::ScrollArea::vertical().show(ui, |ui| side(app, ui, &ws)));
-    }
+    // feed; in a narrow window they are folded, and open over the feed (`panes`).
+    crate::panes::side(app, ui, page, |app, ui| side(app, ui, &ws));
     let waiting = app.open_run().filter(|r| r.is_running()).map(RebuildRun::waiting).unwrap_or_default();
-    egui::CentralPanel::default().frame(egui::Frame::new().fill(t.canvas).inner_margin(chat::PANE_MARGIN)).show(ui, |ui| {
+    let margin = crate::panes::clear_of_tabs(chat::PANE_MARGIN);
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(t.canvas).inner_margin(margin)).show(ui, |ui| {
         let width = ui.available_width();
         let max_w = width.min(720.0);
         let pad = ((width - max_w) / 2.0).max(0.0);
@@ -1755,13 +1748,6 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                     ui.add_space(pad);
                     ui.vertical(|ui| {
                         ui.set_width(max_w);
-                        if !beside {
-                            egui::CollapsingHeader::new(RichText::new(tr("Project details")).font(theme::semibold(theme::BODY)))
-                                .id_salt("project-details")
-                                .icon(widgets::disclosure_icon)
-                                .show(ui, |ui| side(app, ui, &ws));
-                            ui.add_space(chat::MESSAGE_GAP);
-                        }
                         feed(app, ui, &ws, &waiting);
                         if jump {
                             ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
@@ -3638,12 +3624,12 @@ mod tests {
         let ws = Workspace::create(d.path(), "Notes", "Make notes", TargetRef::None).unwrap();
         let app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
         let mut initialized = false;
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(SIDE_W, 600.0)).build_ui_state(
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(crate::panes::SIDE.default, 600.0)).build_ui_state(
             move |ui, app: &mut CraftApp| {
                 if initialized {
                     // As wide as the panel is inside its margins. Compared with that number: egui
                     // widens a Ui's own limit to whatever overflows it.
-                    let width = SIDE_W - theme::pad::ROOMY.sum().x;
+                    let width = crate::panes::SIDE.default - theme::pad::ROOMY.sum().x;
                     ui.set_max_width(width);
                     // In its card, as the panel shows it.
                     let t = Tokens::get(ui.ctx());
