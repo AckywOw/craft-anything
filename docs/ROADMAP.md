@@ -3004,6 +3004,10 @@ Gaps found while using the app for real projects.
 - [x] Esc closes the Check for Updates window, after Settings or a dialog drawn over it; only the
       mouse could close it (#2957). An update that is installing keeps it open
       — claimed: justinjohn0306, branch bugfix/r2.9-esc-update-window
+- [x] `build-activity.log`'s lines had UTC times with nothing on the line saying so, so they looked
+      wrong to anyone outside UTC (#1206, first point). Times are now the computer's local time:
+      each run's header gives the date and the offset from UTC, and a line says when it changes
+      — claimed: tanish2k09, branch bugfix/r2.9-activity-log-local-time
 
 ### R2.10 Pinned builds
 Owner: maintainers · Status: in progress
