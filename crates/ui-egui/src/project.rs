@@ -1668,16 +1668,31 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // pane, and gives way to the composer before the feed does (it scrolls inside itself). Its
         // height is measured each frame, like the composer's, and the feed gets the rest.
         let pending = crate::needs_you::pending(&app.state.feed);
+        // The builder's open questions, this project's only.
+        let unknowns: Vec<String> = if app.facts.root == ws.root { app.facts.open_questions.clone() } else { Vec::new() };
+        let needs_you = !pending.is_empty() || !unknowns.is_empty();
+        // What "Answer" or "You decide" wrote on the frame before goes after what's in the prompt
+        // box, and the keyboard goes there; nothing is sent until the person sends it.
+        if let Some(words) = ui.data_mut(|d| d.remove_temp::<Option<String>>(egui::Id::unique(("needs-you-draft", &ws.root)))).flatten() {
+            let input = &mut app.state.project_input;
+            if !input.trim().is_empty() {
+                input.push_str("\n\n");
+            }
+            input.push_str(&words);
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique(FOCUS_PROMPT), true));
+        }
         // "Go to what needs you": the keyboard goes to the region's first entry, never to a choice.
-        if std::mem::take(&mut app.state.focus_needs_you) && !crate::needs_you::ask_focus(ui.ctx(), &ws.root, &app.state.feed) {
+        if std::mem::take(&mut app.state.focus_needs_you) && !crate::needs_you::ask_focus(ui.ctx(), &ws.root, &app.state.feed, &unknowns) {
             app.toast(tr("Nothing needs you right now."), false);
         }
         let region_id = egui::Id::unique(("needs-you-height", &ws.root));
         // The prompt box itself (and what's above it in the composer) is never squeezed; the rows
         // under it scroll in the composer as before. Measured on the frame before, like `comp_h`.
         let comp_must = ui.data(|d| d.get_temp::<f32>(egui::Id::unique(PROMPT_BOX_BOTTOM))).unwrap_or(comp_h).min(comp_h);
-        let region_gap = theme::space::SM + ui.spacing().item_spacing.y;
-        let region_cap = if pending.is_empty() {
+        // The region sits one item gap under the feed's last item (the gap the feed's content ends
+        // with) and takes the composer's gap below it, so nothing is extra.
+        let region_gap = 0.0;
+        let region_cap = if !needs_you {
             0.0
         } else {
             let share = crate::needs_you::SHARE * available;
@@ -1687,16 +1702,21 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             let most = (room_for_feed_and_composer - comp_must - region_gap).max(0.0);
             spare.max(crate::needs_you::floor().min(most)).min(share).min(most)
         };
-        let region_h = if pending.is_empty() { 0.0 } else { ui.data(|d| d.get_temp::<f32>(region_id)).unwrap_or(region_cap).min(region_cap) + region_gap };
+        let region_h = if !needs_you { 0.0 } else { ui.data(|d| d.get_temp::<f32>(region_id)).unwrap_or(region_cap).min(region_cap) + region_gap };
         let limits = Room {
             pane: available,
             text: text_limit,
             plan: (room_for_feed_and_composer - min_feed - (comp_h - plan_shown)).max(0.0),
-            plan_in_region: !pending.is_empty(),
+            plan_in_region: !pending.is_empty() && region_cap > 0.0,
         };
         // The feed keeps its few lines unless the prompt box and what needs the person need them.
-        let feed_floor = if pending.is_empty() { min_feed } else { min_feed.min(room_for_feed_and_composer - comp_must - region_h).max(0.0) };
+        let feed_floor = if !needs_you { min_feed } else { min_feed.min(room_for_feed_and_composer - comp_must - region_h).max(0.0) };
         let feed_h = (room_for_feed_and_composer - comp_h - region_h).max(feed_floor);
+        // The requests "Needs you" shows this frame: their items in the feed are one compact row
+        // each, so their choices are on screen once. With no room for the region (a pane the
+        // prompt box alone fills), the feed keeps their whole cards.
+        let in_region: Vec<String> = if region_cap > 0.0 { pending.iter().map(|p| p.request.id.clone()).collect() } else { Vec::new() };
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique(("needs-you-in-region", &ws.root)), in_region));
         let rest = Vec2::new(width, feed_h);
         // "Jump to latest" was used on the frame before: scroll to the end, where the feed
         // sticks again.
@@ -1736,21 +1756,29 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                 }
             }
         }
-        ui.add_space(chat::COMPOSER_GAP);
+        let region_shows = needs_you && region_cap > 0.0;
+        if region_shows {
+            // The feed's content already ends with an item's gap: no second one before the region.
+            ui.add_space(-ui.spacing().item_spacing.y);
+        } else {
+            ui.add_space(chat::COMPOSER_GAP);
+        }
         // Said whether or not the region shows, so its last words are heard when it goes.
         crate::needs_you::announce(ui, &ws.root, &pending);
-        if pending.is_empty() {
+        if !region_shows {
             crate::needs_you::gone(ui.ctx(), &ws.root);
             ui.data_mut(|d| d.remove::<f32>(region_id));
         } else {
             let running = app.running();
+            // The plan is one line here only while a request waits; else it stays pinned.
             let steps: Option<Vec<PlanStep>> =
-                plan(&app.state.feed).filter(|p| running || p.iter().any(|s| s.status != PlanStatus::Done)).map(<[PlanStep]>::to_vec);
+                plan(&app.state.feed).filter(|p| !pending.is_empty() && (running || p.iter().any(|s| s.status != PlanStatus::Done))).map(<[PlanStep]>::to_vec);
             let answers = &app.conversation_jobs.answers;
             let root = ws.root.clone();
             let sending = |id: &str| answers.contains_key(&(root.clone(), id.to_string()));
             let registry = app.engine.registry();
             let effects = |id: &str| registry.get(id).map(|s| s.effects);
+            let drafts = &mut app.state.answers;
             let out = ui
                 .horizontal_top(|ui| {
                     ui.add_space(pad);
@@ -1761,10 +1789,12 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                             crate::needs_you::Region {
                                 root: &ws.root,
                                 pending: &pending,
+                                open_questions: &unknowns,
                                 plan: steps.as_deref().map(|steps| crate::needs_you::Plan { steps, running }),
                                 max_height: region_cap,
                                 sending: &sending,
                                 effects: &effects,
+                                drafts,
                             },
                         )
                     })
@@ -1776,12 +1806,17 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                 ui.ctx().request_discard("what needs the person changed height");
             }
             ui.data_mut(|d| d.insert_temp(region_id, out.height));
-            ui.add_space(theme::space::SM);
+            ui.add_space(chat::COMPOSER_GAP);
             if let Some((id, answer, shown)) = out.answer {
                 app.answer_request(&id, answer, shown);
             }
             if out.fold_plan {
                 app.fold_plan();
+            }
+            // "Answer" and "You decide" write into the prompt box on the next frame: the prompt
+            // box is drawn after this, and would take the Enter that pressed the button as its own.
+            if let Some(words) = out.draft {
+                ui.data_mut(|d| d.insert_temp(egui::Id::unique(("needs-you-draft", &ws.root)), Some(words)));
             }
         }
         let room = ui.available_height().max(0.0);
@@ -1842,7 +1877,6 @@ fn side(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
         app.reset_usage(&ws.root);
     }
     ui.add_space(theme::space::LG);
-    open_questions(app, ui);
     if craft_anything_engines::game::Builder::from_stack(&m.stack).is_some() {
         widgets::card(&t).inner_margin(theme::pad::ROW).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1945,59 +1979,6 @@ fn outcome_button(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, size: theme::
 /// Show a folder in the system file manager (a `file://` URL would open the browser instead).
 fn open_folder(app: &mut CraftApp, ws: &Workspace) {
     app.act("project_open_folder", serde_json::json!({"project": ws.root}), tr("Open the folder"));
-}
-
-/// What the builder couldn't find out about the original, so the person can answer it in a
-/// follow-up; nothing when it has no open questions.
-fn open_questions(app: &CraftApp, ui: &mut Ui) {
-    if app.facts.open_questions.is_empty() {
-        return;
-    }
-    let t = Tokens::get(ui.ctx());
-    widgets::card(&t).inner_margin(theme::pad::ROW).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        widgets::caption(ui, "Open questions");
-        ui.add_space(theme::space::SM);
-        const SHOWN: usize = 5;
-        let row = |ui: &mut Ui, q: &String| {
-            ui.horizontal_wrapped(|ui| {
-                icons::show(ui, "info", theme::icon::SM, t.text_dim);
-                ui.add(egui::Label::new(RichText::new(q).size(theme::SMALL).line_height(Some(theme::leading(theme::SMALL))).color(t.text)).wrap());
-            });
-        };
-        let (first, rest) = app.facts.open_questions.split_at(app.facts.open_questions.len().min(SHOWN));
-        for q in first {
-            row(ui, q);
-        }
-        if !rest.is_empty() {
-            // The rest unfold in place (#3104), each project's on its own. A disclosure, so screen
-            // readers hear whether it is open; its words say what a click does next. Kept here
-            // rather than read from egui's header, so the words can follow it. Keyed by the
-            // project alone, not the layout, so it stays open across the narrow-window breakpoint.
-            let salt = ("open-questions", &app.facts.root);
-            let id = egui::Id::unique(salt);
-            let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-            let label = if open { tr("Show fewer") } else { trf("Show {n} more", &[("n", &rest.len().to_string())]) };
-            let header = egui::CollapsingHeader::new(RichText::new(label).size(theme::SMALL).color(t.text_dim))
-                .id_salt(salt)
-                .open(Some(open))
-                .icon(widgets::disclosure_icon)
-                .show_unindented(ui, |ui| {
-                    for q in rest {
-                        row(ui, q);
-                    }
-                });
-            // egui's header shows no keyboard focus of its own.
-            widgets::focus_ring(ui, &header.header_response, header.header_response.rect);
-            if header.header_response.clicked() {
-                ui.data_mut(|d| d.insert_temp(id, !open));
-                ui.ctx().request_repaint();
-            }
-        }
-        ui.add_space(theme::space::XS);
-        ui.label(RichText::new(tr("Answer any of them in a message below.")).size(theme::SMALL).color(t.text_dim));
-    });
-    ui.add_space(theme::space::LG);
 }
 
 /// The project's progress and usage; true when the person asked to set an unreadable usage
@@ -2422,7 +2403,9 @@ fn draw_items(
     let arrivals_id = egui::Id::unique(("feed-arrivals", &ws.root));
     let mut arrivals = ctx.data_mut(|d| d.remove_temp::<feed_view::Arrivals>(arrivals_id)).unwrap_or_default();
     arrivals.begin(ctx, items);
+    let in_region = ctx.data(|d| d.get_temp::<Vec<String>>(egui::Id::unique(("needs-you-in-region", &ws.root)))).unwrap_or_default();
     let mut pass = Pass {
+        in_region,
         t: Tokens::get(ctx),
         advanced,
         width,
@@ -2462,6 +2445,8 @@ thread_local! {
 
 /// One frame's drawing of the feed.
 struct Pass<'a> {
+    /// The waiting requests "Needs you" shows (by request id): each is one compact row here.
+    in_region: Vec<String>,
     t: Tokens,
     advanced: bool,
     width: f32,
@@ -2576,6 +2561,11 @@ impl Pass<'_> {
     /// its name at the start of its answer), a step, a card.
     fn item(&mut self, app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, items: &Feed, i: usize) {
         let (Some(item), Some(id)) = (items.get(i), items.id(i)) else { return };
+        // Nothing is drawn for these here (the plan is pinned or in "Needs you"; Simple mode hides
+        // the tool-by-tool work), so they take no gap either: else the feed ends in an empty band.
+        if matches!(item, FeedItem::Plan(_) | FeedItem::PlanDismissed) || (matches!(item, FeedItem::Work { .. }) && !self.advanced) {
+            return;
+        }
         let named = match item {
             FeedItem::User(_) => {
                 self.named = false;
@@ -2620,6 +2610,19 @@ impl Pass<'_> {
                 FeedItem::Work { .. } => {}
                 // Pinned above the prompt box instead (see `checklist`).
                 FeedItem::Plan(_) | FeedItem::PlanDismissed => {}
+                // Waiting, and answered in "Needs you": one row, which takes the keyboard there.
+                FeedItem::Ask { request, answer: None, .. } if self.in_region.contains(&request.id) => {
+                    let approval = request.kind == RequestKind::Approval;
+                    let title = if approval {
+                        let registry = app.engine.registry();
+                        crate::needs_you::title(request, crate::needs_you::Asked::of(request, |id| registry.get(id).map(|s| s.effects)))
+                    } else {
+                        request.title.clone()
+                    };
+                    if crate::needs_you::feed_row(ui, &title, approval).clicked() {
+                        crate::needs_you::focus_entry(ui.ctx(), &ws.root, id.clone());
+                    }
+                }
                 FeedItem::Ask { request, answer, .. } => {
                     if let Some(a) = ask_card(app, ui, request, answer.as_deref()) {
                         self.answers.push(a);
@@ -2794,8 +2797,7 @@ fn ask_card(app: &mut CraftApp, ui: &mut Ui, r: &Request, answered: Option<&str>
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             icons::show(ui, if approval { "shield" } else { "circle-help" }, theme::icon::LG, border);
-            let title = if approval { crate::needs_you::question(r) } else { r.title.clone() };
-            ui.add(egui::Label::new(RichText::new(title).font(theme::semibold(theme::BODY))).wrap());
+            ui.add(egui::Label::new(RichText::new(crate::needs_you::heading(r)).font(theme::semibold(theme::BODY))).wrap());
         });
         if !r.detail.is_empty() {
             if approval {
@@ -2829,27 +2831,8 @@ fn ask_card(app: &mut CraftApp, ui: &mut Ui, r: &Request, answered: Option<&str>
             out = crate::needs_you::choices(ui, r);
             return;
         }
-        ui.horizontal_wrapped(|ui| {
-            for c in &r.choices {
-                if widgets::secondary(ui, None, c).clicked() {
-                    out = Some((r.id.clone(), Answer { choice: Some(c.clone()), ..Default::default() }, c.clone()));
-                }
-            }
-        });
-        if r.allow_text {
-            ui.add_space(theme::space::XS);
-            ui.horizontal(|ui| {
-                let text = app.state.answers.entry(r.id.clone()).or_default();
-                let w = ui.available_width() - 120.0;
-                let resp = ui.add(widgets::field(ui, text, "Or type your answer…").desired_width(w));
-                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let ready = !text.trim().is_empty();
-                if (widgets::primary_icon(ui, Some("send"), "Send", ready).clicked() || enter) && ready {
-                    let v = text.trim().to_string();
-                    out = Some((r.id.clone(), Answer { text: Some(v.clone()), ..Default::default() }, v));
-                }
-            });
-        }
+        // The same answers as in "Needs you", which shows them while the question waits.
+        out = crate::needs_you::question_controls(ui, r, app.state.answers.entry(r.id.clone()).or_default());
     });
     out
 }

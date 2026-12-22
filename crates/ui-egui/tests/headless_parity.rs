@@ -180,6 +180,10 @@ const ACTIONS: &[Action] = &[
     a("Needs you › Go to what needs you", "move the keyboard to the oldest waiting approval", UiOnly("keyboard focus in this window; project_show lists what waits")),
     a("Needs you › an approval's line", "open or fold an approval above the prompt box", UiOnly("view state kept in memory; project_show gives every request whole")),
     a("Needs you › Plan line", "open or fold the plan while something waits", UiOnly("view state kept in memory; project_show gives the whole plan")),
+    a("Needs you › Open questions line", "open or fold the builder's open questions above the prompt box", UiOnly("view state kept in memory; the list is the project investigation's unresolved unknowns")),
+    a("Needs you › Answer, You decide", "write an open question into the prompt box, to answer it or leave it to the builder", UiOnly("drafting in this window; send_message sends the message, like rebuild --continue-in")),
+    a("Project feed › a waiting request's row", "put the keyboard on that request's entry in Needs you", UiOnly("keyboard focus in this window; project_show gives every request")),
+    a("Needs you › Show more open questions", "unfold the open questions past the first five", UiOnly("view state kept in memory; the list is the project investigation's unresolved unknowns")),
     a("Project feed › Show more", "show a long message whole, or cut again",   UiOnly("view state kept in memory; project_show gives each message's whole text")),
     a("Project feed › Jump to latest", "scroll the feed back to its newest item", UiOnly("scrolling; project_show gives every item")),
 ];

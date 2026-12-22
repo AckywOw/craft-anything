@@ -270,7 +270,6 @@ Lets the build go on spending on its AI.
 Lets the builder spend more on generated pictures and models.
 Low risk
 Medium risk
-Needs you: {n} approvals are waiting.
 Needs you: {n} waiting, the oldest first
 Needs you: {what}
 No risk level: Craft Anything has no rule to judge this kind of request by.
@@ -284,3 +283,23 @@ Runs a program on this computer that isn't one of the usual build commands.
 Runs code from the original or a script on this computer.
 Show the whole plan
 Uses a tool that has no approval rule of its own.
+About the open question “{q}”: decide it yourself, and tell me what you chose.
+Answer
+Answer and You decide write into your message; nothing is sent until you send it.
+Answer: {q}
+1 open question
+{n} open questions
+Change a connected device?
+Change a file outside the project?
+Change the system?
+Delete something outside the project?
+Publish or push something?
+Read files outside the project?
+Read from the web?
+Run a command?
+Run code from the original?
+Writes a note to the builder in the box below; send it when ready.
+waiting for your answer below
+Needs you: {n} requests are waiting.
+You decide
+You decide: {q}
