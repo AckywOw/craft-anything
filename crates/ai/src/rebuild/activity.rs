@@ -392,6 +392,17 @@ pub(super) struct ActivityFile {
     failed: bool,
     /// The time now in this computer's time zone; a test gives its own.
     clock: fn() -> chrono::DateTime<chrono::FixedOffset>,
+    /// Opens the log to append to; a test gives its own.
+    opener: fn(&Path) -> std::io::Result<std::fs::File>,
+}
+
+/// The log opened to append to, readable only by its owner.
+fn open_to_append(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
 }
 
 /// The time now on this computer's clock, in its time zone.
@@ -406,17 +417,13 @@ fn stamp_of(now: &chrono::DateTime<chrono::FixedOffset>) -> (chrono::NaiveDate, 
 
 impl ActivityFile {
     pub(super) fn new(root: &Path) -> ActivityFile {
-        ActivityFile { root: root.to_path_buf(), file: None, written: 0, told: false, stamp: None, failed: false, clock: local_now }
+        ActivityFile { root: root.to_path_buf(), file: None, written: 0, told: false, stamp: None, failed: false, clock: local_now, opener: open_to_append }
     }
 
     fn open(&mut self, now: &chrono::DateTime<chrono::FixedOffset>) -> std::io::Result<&mut std::fs::File> {
         let path = self.root.join(ACTIVITY_LOG);
         if self.file.is_none() {
-            let mut options = std::fs::OpenOptions::new();
-            options.create(true).append(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            let mut file = options.open(&path)?;
+            let mut file = (self.opener)(&path)?;
             self.written = file.metadata()?.len();
             // A failed write, this header's own included, may have stopped part-way through a
             // line: start the header on a new one.
@@ -819,8 +826,8 @@ mod tests {
         assert_reads_as(reading_of(&log, "third"), MOMENTS[1], &log);
     }
 
-    /// When a run's header was cut short by a failed write and the log couldn't be opened, the
-    /// header written once it can be starts on a line of its own, so the lines under it read
+    /// When a run's header was cut short by a failed write and the next header can't be written
+    /// either, the header written once it can be starts on a line of its own, so the lines under it read
     /// with its date and offset.
     #[test]
     fn a_header_after_a_cut_short_one_starts_its_own_line() {
@@ -829,19 +836,19 @@ mod tests {
             static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             tick(&CALLS, &MOMENTS)
         }
+        // The first time, the log is opened for reading only, so its header can't be written
+        // (whoever runs the test); after that, as usual.
+        fn opener(path: &Path) -> std::io::Result<std::fs::File> {
+            static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            if CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { std::fs::File::open(path) } else { open_to_append(path) }
+        }
         let d = tempfile::tempdir().unwrap();
         let path = d.path().join(ACTIVITY_LOG);
+        // What a header cut short by a failed write left.
         std::fs::write(&path, "--- Craft Anything 0.7.0: a run started 2026-12-2").unwrap();
-        let read_only = |yes: bool| {
-            let mut perms = std::fs::metadata(&path).unwrap().permissions();
-            perms.set_readonly(yes);
-            std::fs::set_permissions(&path, perms).unwrap();
-        };
-        read_only(true);
         let a = Activity::new(Vec::new());
-        let mut file = ActivityFile { clock, ..ActivityFile::new(d.path()) };
+        let mut file = ActivityFile { clock, opener, ..ActivityFile::new(d.path()) };
         file.append(&[note("lost")], &a);
-        read_only(false);
         file.append(&[note("third")], &a);
         let log = std::fs::read_to_string(&path).unwrap();
         assert!(!log.contains("lost"), "{log}");
