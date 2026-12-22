@@ -1063,6 +1063,12 @@ whole label in some translations, so the side panel's cards ran past it. egui tr
 edge rather than the panel being cut on the right. `tests/side_panel.rs` checks the panel in
 every language.
 
+**Reading a collapsing header's state from outside it.** egui makes a `CollapsingHeader`'s id
+inside a `ui.vertical` of its own, so `ui.make_persistent_id(salt)` beside it names a different
+id, and `CollapsingState::load` with it never finds the header open (#3104: the header's words
+stayed "Show {n} more" once it was open). To change the words with the state, keep the state
+yourself and pass it with `.open(Some(open))`, flipping it when `header_response.clicked()`.
+
 **Long content above a fixed prompt box.** Answers to questions were cards between the feed and
 the prompt box, sized to their text; the feed got what was left, so a long answer squeezed it and
 pushed the box off the window. Content of any length belongs inside the scroll area. And an X on

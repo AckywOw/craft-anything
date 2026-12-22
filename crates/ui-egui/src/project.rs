@@ -1843,15 +1843,40 @@ fn open_questions(app: &CraftApp, ui: &mut Ui) {
         widgets::caption(ui, "Open questions");
         ui.add_space(theme::space::SM);
         const SHOWN: usize = 5;
-        for q in app.facts.open_questions.iter().take(SHOWN) {
+        let row = |ui: &mut Ui, q: &String| {
             ui.horizontal_wrapped(|ui| {
                 icons::show(ui, "info", theme::icon::SM, t.text_dim);
                 ui.add(egui::Label::new(RichText::new(q).size(theme::SMALL).line_height(Some(theme::leading(theme::SMALL))).color(t.text)).wrap());
             });
+        };
+        let (first, rest) = app.facts.open_questions.split_at(app.facts.open_questions.len().min(SHOWN));
+        for q in first {
+            row(ui, q);
         }
-        if app.facts.open_questions.len() > SHOWN {
-            let more = trf("and {n} more", &[("n", &(app.facts.open_questions.len() - SHOWN).to_string())]);
-            ui.label(RichText::new(more).size(theme::SMALL).color(t.text_dim));
+        if !rest.is_empty() {
+            // The rest unfold in place (#3104), each project's on its own. A disclosure, so screen
+            // readers hear whether it is open; its words say what a click does next. Kept here
+            // rather than read from egui's header, so the words can follow it. Keyed by the
+            // project alone, not the layout, so it stays open across the narrow-window breakpoint.
+            let salt = ("open-questions", &app.facts.root);
+            let id = egui::Id::unique(salt);
+            let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+            let label = if open { tr("Show fewer") } else { trf("Show {n} more", &[("n", &rest.len().to_string())]) };
+            let header = egui::CollapsingHeader::new(RichText::new(label).size(theme::SMALL).color(t.text_dim))
+                .id_salt(salt)
+                .open(Some(open))
+                .icon(widgets::disclosure_icon)
+                .show_unindented(ui, |ui| {
+                    for q in rest {
+                        row(ui, q);
+                    }
+                });
+            // egui's header shows no keyboard focus of its own.
+            widgets::focus_ring(ui, &header.header_response, header.header_response.rect);
+            if header.header_response.clicked() {
+                ui.data_mut(|d| d.insert_temp(id, !open));
+                ui.ctx().request_repaint();
+            }
         }
         ui.add_space(theme::space::XS);
         ui.label(RichText::new(tr("Answer any of them in a message below.")).size(theme::SMALL).color(t.text_dim));
