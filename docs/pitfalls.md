@@ -1530,6 +1530,11 @@ is the problem, not the input. Every Python step names a script file.
 Twice more in one task with this rule in its brief: once as a heredoc, once tacked onto a `sed`
 line "to do nothing". A step that does nothing is not typed at all.
 
+**A commit message split into paths.** In Windows PowerShell 5.1, `git commit -m @'…'@` with
+double quotes inside the message hands git a broken argument list: the words after the first
+quote arrived as pathspecs, and the commit didn't happen. Write the message to a file and run
+`git commit -F <file>`.
+
 **A shell script tried in bash, run by dash.** A watcher script written for `/bin/sh` used
 `kill -0 -- -<group>` and passed in Git Bash; on Ubuntu `/bin/sh` is dash, whose `kill` takes `--`
 as a process id, so the script quit at once and both of its tests failed in CI. Try a `/bin/sh`
