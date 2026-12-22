@@ -388,6 +388,8 @@ pub(super) struct ActivityFile {
     told: bool,
     /// The date and offset from UTC written last, which the lines below them are read with.
     stamp: Option<(chrono::NaiveDate, chrono::FixedOffset)>,
+    /// The last write failed: part of it may be in the file, ending part-way through a line.
+    failed: bool,
     /// The time now in this computer's time zone; a test gives its own.
     clock: fn() -> chrono::DateTime<chrono::FixedOffset>,
 }
@@ -404,7 +406,7 @@ fn stamp_of(now: &chrono::DateTime<chrono::FixedOffset>) -> (chrono::NaiveDate, 
 
 impl ActivityFile {
     pub(super) fn new(root: &Path) -> ActivityFile {
-        ActivityFile { root: root.to_path_buf(), file: None, written: 0, told: false, stamp: None, clock: local_now }
+        ActivityFile { root: root.to_path_buf(), file: None, written: 0, told: false, stamp: None, failed: false, clock: local_now }
     }
 
     fn open(&mut self, now: &chrono::DateTime<chrono::FixedOffset>) -> std::io::Result<&mut std::fs::File> {
@@ -436,13 +438,23 @@ impl ActivityFile {
         let now = (self.clock)();
         let stamp = stamp_of(&now);
         let mut text = String::new();
+        if self.failed && self.file.is_some() {
+            // The failed write may have stopped part-way through a line: start a new one.
+            text.push('\n');
+        }
         if self.file.is_some() && self.stamp != Some(stamp) {
             text.push_str(&format!("--- times from here are {} ---\n", now.format("%Y-%m-%d %:z")));
         }
         let time = now.format("%H:%M:%S");
         text.extend(lines.iter().map(|l| format!("{time} {:<5} {}\n", l.kind.tag(), l.text)));
-        self.open(&now)?.write_all(text.as_bytes())?;
-        // Only once written: after a failed write, the next lines say their date and offset again.
+        if let Err(e) = self.open(&now).and_then(|f| f.write_all(text.as_bytes())) {
+            // Part of it may be in the file, a new date or offset among it: the next lines say
+            // their date and offset again, on a line of their own.
+            self.stamp = None;
+            self.failed = true;
+            return Err(e);
+        }
+        self.failed = false;
         self.stamp = Some(stamp);
         self.written = self.written.saturating_add(text.len() as u64);
         Ok(())
@@ -772,8 +784,19 @@ mod tests {
         assert_reads_as(reading_of(&log, "after"), MOMENTS[1], &log);
     }
 
-    /// When the lines after an offset change can't be written, the next lines that are written
-    /// still say the new offset.
+    /// Appends `lines` while the log can't be written (opened for reading only), with `left`
+    /// standing for what of them reached the file before the write failed; then lets it be
+    /// written again.
+    fn append_failing(file: &mut ActivityFile, path: &Path, lines: &[ActivityLine], left: &str, a: &Activity) {
+        file.file = Some(std::fs::File::open(path).unwrap());
+        file.append(lines, a);
+        std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(left.as_bytes()).unwrap();
+        file.file = Some(std::fs::OpenOptions::new().append(true).open(path).unwrap());
+    }
+
+    /// When the lines after an offset change can't be written, and the failed write stopped
+    /// part-way through a line, the next lines that are written still say the new offset, on a
+    /// line of its own.
     #[test]
     fn a_failed_write_says_the_new_offset_again_with_the_next_lines() {
         const MOMENTS: [&str; 2] = ["2026-12-27T19:41:58+05:30", "2026-12-27T20:41:58+06:30"];
@@ -786,14 +809,31 @@ mod tests {
         let a = Activity::new(Vec::new());
         let mut file = ActivityFile { clock, ..ActivityFile::new(d.path()) };
         file.append(&[note("first")], &a);
-        // The log can't be written for a while: opened for reading only.
-        file.file = Some(std::fs::File::open(&path).unwrap());
-        file.append(&[note("lost")], &a);
-        file.file = Some(std::fs::OpenOptions::new().append(true).open(&path).unwrap());
+        append_failing(&mut file, &path, &[note("lost")], "20:41:5", &a);
         file.append(&[note("third")], &a);
         let log = std::fs::read_to_string(&path).unwrap();
         assert!(!log.contains("lost"), "{log}");
         assert_reads_as(reading_of(&log, "third"), MOMENTS[1], &log);
+    }
+
+    /// When a failed write left a new offset's line in the file and the offset then goes back,
+    /// the next lines say the offset they are in again.
+    #[test]
+    fn after_a_failed_write_a_return_to_the_old_offset_is_said() {
+        const MOMENTS: [&str; 3] = ["2026-12-27T19:41:58+05:30", "2026-12-27T20:41:58+06:30", "2026-12-27T19:42:30+05:30"];
+        fn clock() -> chrono::DateTime<chrono::FixedOffset> {
+            static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            tick(&CALLS, &MOMENTS)
+        }
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join(ACTIVITY_LOG);
+        let a = Activity::new(Vec::new());
+        let mut file = ActivityFile { clock, ..ActivityFile::new(d.path()) };
+        file.append(&[note("first")], &a);
+        append_failing(&mut file, &path, &[note("lost")], "--- times from here are 2026-12-27 +06:30 ---\n", &a);
+        file.append(&[note("third")], &a);
+        let log = std::fs::read_to_string(&path).unwrap();
+        assert_reads_as(reading_of(&log, "third"), MOMENTS[2], &log);
     }
 
     #[test]
