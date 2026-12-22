@@ -377,7 +377,8 @@ fn cut_middle(s: &str, most: usize) -> String {
 ///
 /// Times are this computer's local time, so they read right wherever it is (#1206): the header
 /// gives the date and the offset from UTC, each line the time of day, and a line says when the
-/// offset changes mid-run (summer time starting, or the computer's time zone changed).
+/// date or the offset changes mid-run (midnight, summer time starting, or the computer's time zone
+/// changed).
 #[derive(Debug)]
 pub(super) struct ActivityFile {
     root: PathBuf,
@@ -385,20 +386,25 @@ pub(super) struct ActivityFile {
     written: u64,
     /// A write failed and that was said: the run isn't told again for each line.
     told: bool,
-    /// The offset from UTC the times written last are in.
-    offset: Option<chrono::FixedOffset>,
-    /// What time it is; a test gives its own.
-    clock: fn() -> chrono::DateTime<chrono::Utc>,
+    /// The date and offset from UTC written last, which the lines below them are read with.
+    stamp: Option<(chrono::NaiveDate, chrono::FixedOffset)>,
+    /// The time now in this computer's time zone; a test gives its own.
+    clock: fn() -> chrono::DateTime<chrono::FixedOffset>,
+}
+
+/// The time now on this computer's clock, in its time zone.
+fn local_now() -> chrono::DateTime<chrono::FixedOffset> {
+    chrono::Local::now().fixed_offset()
+}
+
+/// The date and offset a time of day is read with.
+fn stamp_of(now: &chrono::DateTime<chrono::FixedOffset>) -> (chrono::NaiveDate, chrono::FixedOffset) {
+    (now.date_naive(), *now.offset())
 }
 
 impl ActivityFile {
     pub(super) fn new(root: &Path) -> ActivityFile {
-        ActivityFile { root: root.to_path_buf(), file: None, written: 0, told: false, offset: None, clock: chrono::Utc::now }
-    }
-
-    /// The time now on this computer's clock, in its time zone.
-    fn now(&self) -> chrono::DateTime<chrono::FixedOffset> {
-        (self.clock)().with_timezone(&chrono::Local).fixed_offset()
+        ActivityFile { root: root.to_path_buf(), file: None, written: 0, told: false, stamp: None, clock: local_now }
     }
 
     fn open(&mut self, now: &chrono::DateTime<chrono::FixedOffset>) -> std::io::Result<&mut std::fs::File> {
@@ -412,7 +418,7 @@ impl ActivityFile {
             self.written = file.metadata()?.len();
             let head = format!("--- Craft Anything {}: a run started {} ---\n", env!("CARGO_PKG_VERSION"), now.format("%Y-%m-%d %H:%M:%S %:z"));
             file.write_all(head.as_bytes())?;
-            self.offset = Some(*now.offset());
+            self.stamp = Some(stamp_of(now));
             self.file = Some(file);
         }
         self.file.as_mut().ok_or_else(|| std::io::Error::other("the log isn't open"))
@@ -427,15 +433,17 @@ impl ActivityFile {
             self.written = 0;
             std::fs::rename(self.root.join(ACTIVITY_LOG), self.root.join(ACTIVITY_LOG_OLD))?;
         }
-        let now = self.now();
+        let now = (self.clock)();
+        let stamp = stamp_of(&now);
         let mut text = String::new();
-        if self.file.is_some() && self.offset != Some(*now.offset()) {
+        if self.file.is_some() && self.stamp != Some(stamp) {
             text.push_str(&format!("--- times from here are {} ---\n", now.format("%Y-%m-%d %:z")));
-            self.offset = Some(*now.offset());
         }
         let time = now.format("%H:%M:%S");
         text.extend(lines.iter().map(|l| format!("{time} {:<5} {}\n", l.kind.tag(), l.text)));
         self.open(&now)?.write_all(text.as_bytes())?;
+        // Only once written: after a failed write, the next lines say their date and offset again.
+        self.stamp = Some(stamp);
         self.written = self.written.saturating_add(text.len() as u64);
         Ok(())
     }
@@ -680,13 +688,25 @@ mod tests {
         assert_eq!(read_log(&d.path().join("nowhere"), 0, 10).unwrap().1, 0, "no log yet is no lines");
     }
 
-    /// The moment the log's test clock gives.
-    fn the_moment() -> chrono::DateTime<chrono::Utc> {
-        chrono::DateTime::from_timestamp(1_798_404_718, 0).unwrap_or_default()
+    /// A test clock: the `moments` in turn, one each time it is read, then the last one again.
+    fn tick(calls: &std::sync::atomic::AtomicUsize, moments: &[&str]) -> chrono::DateTime<chrono::FixedOffset> {
+        let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst).min(moments.len() - 1);
+        chrono::DateTime::parse_from_rfc3339(moments[n]).unwrap()
+    }
+
+    /// The same reading of a clock: the same wall time in the same offset, not only the same
+    /// instant (`DateTime`'s `==` compares instants only).
+    fn assert_reads_as(seen: chrono::DateTime<chrono::FixedOffset>, moment: &str, log: &str) {
+        let moment = chrono::DateTime::parse_from_rfc3339(moment).unwrap();
+        assert_eq!((seen.naive_local(), seen.offset()), (moment.naive_local(), moment.offset()), "{log}");
+    }
+
+    fn note(text: &str) -> ActivityLine {
+        ActivityLine { at: Duration::ZERO, kind: LineKind::Note, text: text.into() }
     }
 
     /// The instant a line's time stands for, read back from the log with the date and offset
-    /// written above it (a run's header, or a line saying the offset changed).
+    /// written above it (a run's header, or a line saying the date or offset changed).
     fn instant_of(log: &str, line: &str) -> chrono::DateTime<chrono::FixedOffset> {
         let above = log.lines().take_while(|l| *l != line).filter(|l| l.starts_with("--- ")).last().unwrap();
         let (date, offset) = if let Some(rest) = above.split_once("a run started ") {
@@ -702,29 +722,78 @@ mod tests {
         chrono::DateTime::parse_from_str(&format!("{date} {time} {offset}"), "%Y-%m-%d %H:%M:%S %:z").unwrap()
     }
 
-    /// A line's time is this computer's local time, and with the offset written above it gives
-    /// the moment it was written; when the offset changes mid-run the log says so (#1206).
+    /// The line ending in `text`, read with the date and offset above it.
+    fn reading_of(log: &str, text: &str) -> chrono::DateTime<chrono::FixedOffset> {
+        instant_of(log, log.lines().find(|l| l.ends_with(text)).unwrap())
+    }
+
+    /// The header and each line show the clock's local wall time, and with the date and offset
+    /// written above them give the moment they were written; when the offset changes mid-run
+    /// (here the computer's time zone, at the same instant) the log says so (#1206).
     #[test]
     fn a_lines_time_and_the_offset_above_it_give_the_moment() {
+        const MOMENTS: [&str; 2] = ["2026-12-27T19:41:58+05:30", "2026-12-27T20:41:58+06:30"];
+        fn clock() -> chrono::DateTime<chrono::FixedOffset> {
+            static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            tick(&CALLS, &MOMENTS)
+        }
         let d = tempfile::tempdir().unwrap();
         let a = Activity::new(Vec::new());
-        let mut file = ActivityFile { clock: the_moment, ..ActivityFile::new(d.path()) };
-        let line = |text: &str| ActivityLine { at: Duration::ZERO, kind: LineKind::Note, text: text.into() };
-        file.append(&[line("first")], &a);
-        // As if summer time started: the next line says its new offset.
-        file.offset = file.offset.and_then(|o| chrono::FixedOffset::east_opt(o.local_minus_utc() + 3600));
-        file.append(&[line("second")], &a);
+        let mut file = ActivityFile { clock, ..ActivityFile::new(d.path()) };
+        file.append(&[note("first")], &a);
+        file.append(&[note("second")], &a);
         let log = std::fs::read_to_string(d.path().join(ACTIVITY_LOG)).unwrap();
         let header = log.lines().next().unwrap();
         let started =
             chrono::DateTime::parse_from_str(header.split_once("a run started ").unwrap().1.trim_end_matches(" ---"), "%Y-%m-%d %H:%M:%S %:z").unwrap();
-        assert_eq!(started, the_moment(), "{log}");
+        assert_reads_as(started, MOMENTS[0], &log);
         assert!(log.lines().any(|l| l.starts_with("--- times from here are ")), "{log}");
-        for text in ["first", "second"] {
-            let written = log.lines().find(|l| l.ends_with(text)).unwrap();
-            assert_eq!(instant_of(&log, written), the_moment(), "{log}");
-        }
+        assert_reads_as(reading_of(&log, "first"), MOMENTS[0], &log);
+        assert_reads_as(reading_of(&log, "second"), MOMENTS[1], &log);
         assert_eq!(read_log(d.path(), 0, 10).unwrap().1, 4, "read back as lines: {log}");
+    }
+
+    /// A run that goes past midnight says the new date, so the lines after it read as the next
+    /// day, though the offset stays the same.
+    #[test]
+    fn a_run_past_midnight_says_the_new_date() {
+        const MOMENTS: [&str; 2] = ["2026-12-21T23:59:59+01:00", "2026-12-22T00:00:01+01:00"];
+        fn clock() -> chrono::DateTime<chrono::FixedOffset> {
+            static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            tick(&CALLS, &MOMENTS)
+        }
+        let d = tempfile::tempdir().unwrap();
+        let a = Activity::new(Vec::new());
+        let mut file = ActivityFile { clock, ..ActivityFile::new(d.path()) };
+        file.append(&[note("before")], &a);
+        file.append(&[note("after")], &a);
+        let log = std::fs::read_to_string(d.path().join(ACTIVITY_LOG)).unwrap();
+        assert_reads_as(reading_of(&log, "before"), MOMENTS[0], &log);
+        assert_reads_as(reading_of(&log, "after"), MOMENTS[1], &log);
+    }
+
+    /// When the lines after an offset change can't be written, the next lines that are written
+    /// still say the new offset.
+    #[test]
+    fn a_failed_write_says_the_new_offset_again_with_the_next_lines() {
+        const MOMENTS: [&str; 2] = ["2026-12-27T19:41:58+05:30", "2026-12-27T20:41:58+06:30"];
+        fn clock() -> chrono::DateTime<chrono::FixedOffset> {
+            static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            tick(&CALLS, &MOMENTS)
+        }
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join(ACTIVITY_LOG);
+        let a = Activity::new(Vec::new());
+        let mut file = ActivityFile { clock, ..ActivityFile::new(d.path()) };
+        file.append(&[note("first")], &a);
+        // The log can't be written for a while: opened for reading only.
+        file.file = Some(std::fs::File::open(&path).unwrap());
+        file.append(&[note("lost")], &a);
+        file.file = Some(std::fs::OpenOptions::new().append(true).open(&path).unwrap());
+        file.append(&[note("third")], &a);
+        let log = std::fs::read_to_string(&path).unwrap();
+        assert!(!log.contains("lost"), "{log}");
+        assert_reads_as(reading_of(&log, "third"), MOMENTS[1], &log);
     }
 
     #[test]
