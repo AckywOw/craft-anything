@@ -1610,6 +1610,8 @@ const SIDE_W: f32 = 300.0;
 const SIDE_BESIDE: f32 = 860.0;
 /// The least the feed keeps when a tall composer needs the room: a few lines, still scrollable.
 const MIN_FEED_HEIGHT: f32 = 80.0;
+/// Asks the project's prompt box to take the keyboard on its next frame.
+const FOCUS_PROMPT: &str = "project-focus-prompt";
 
 pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     let Some(ws) = app.workspace.clone() else {
@@ -1655,6 +1657,10 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         let limits = Room { pane: available, text: text_limit, plan: (room_for_feed_and_composer - min_feed - (comp_h - plan_shown)).max(0.0) };
         let feed_h = (room_for_feed_and_composer - comp_h).max(min_feed);
         let rest = Vec2::new(width, feed_h);
+        // "Jump to latest" was used on the frame before: scroll to the end, where the feed
+        // sticks again.
+        let jump_id = egui::Id::unique(("feed-jump", &ws.root));
+        let jump = ui.data_mut(|d| d.remove_temp::<bool>(jump_id)).unwrap_or(false);
         let feed_area = ui.allocate_ui_with_layout(rest, egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_min_height(rest.y);
             egui::ScrollArea::vertical().min_scrolled_height(0.0).max_height(rest.y).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
@@ -1670,10 +1676,25 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                             ui.add_space(chat::MESSAGE_GAP);
                         }
                         feed(app, ui, &ws, &waiting);
+                        if jump {
+                            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                        }
                     });
                 });
             })
         });
+        let view = feed_area.inner.inner_rect;
+        let below = feed_area.inner.content_size.y - feed_area.inner.state.clamped_offset().y - view.height();
+        if below > view.height() * feed_view::JUMP_AWAY {
+            let used = feed_view::jump_button(ui, view, jump_id.with("button"));
+            if used.clicked() {
+                ui.data_mut(|d| d.insert_temp(jump_id, true));
+                // The button goes once the end is in view; the keyboard goes on in the prompt box.
+                if used.has_focus() {
+                    ui.data_mut(|d| d.insert_temp(egui::Id::unique(FOCUS_PROMPT), true));
+                }
+            }
+        }
         ui.add_space(chat::COMPOSER_GAP);
         let room = ui.available_height().max(0.0);
         let r = egui::ScrollArea::vertical().id_salt("project-composer").min_scrolled_height(0.0).max_height(room).auto_shrink([false, true]).show(ui, |ui| {
@@ -2284,6 +2305,10 @@ fn draw_items(
     }
     // A question is drawn before the item it was asked after, so no run of work goes across one.
     let breaks: Vec<usize> = app.asked.get(&ws.root).map(|l| l.iter().map(|a| a.after).collect()).unwrap_or_default();
+    // When each item came, for its fade; kept per project.
+    let arrivals_id = egui::Id::unique(("feed-arrivals", &ws.root));
+    let mut arrivals = ctx.data_mut(|d| d.remove_temp::<feed_view::Arrivals>(arrivals_id)).unwrap_or_default();
+    arrivals.begin(ctx, items);
     let mut pass = Pass {
         t: Tokens::get(ctx),
         advanced,
@@ -2296,6 +2321,7 @@ fn draw_items(
         retry,
         builder: app.resolve_builder(ws.manifest.builder.as_deref()).unwrap_or_else(|| tr("The builder")),
         named: false,
+        arrivals,
     };
     for block in feed_view::blocks(items, advanced, &breaks, app.running()) {
         match block {
@@ -2311,6 +2337,7 @@ fn draw_items(
     }
     heights.heights = pass.kept;
     app.feed_heights = heights;
+    ctx.data_mut(|d| d.insert_temp(arrivals_id, pass.arrivals));
     questions_up_to(app, ui, usize::MAX);
 }
 
@@ -2336,11 +2363,18 @@ struct Pass<'a> {
     builder: String,
     /// The builder has been named since the person last spoke.
     named: bool,
+    arrivals: feed_view::Arrivals,
 }
 
 impl Pass<'_> {
     /// Take the room of a part that's out of view and whose height is known, without drawing it;
     /// false when it has to be drawn.
+    /// How far in the part keyed `key`, about to be drawn at the cursor, has faded.
+    fn fade(&mut self, ui: &Ui, key: &(FeedId, bool)) -> f32 {
+        let in_view = ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, Vec2::new(self.width, 1.0)));
+        self.arrivals.shown(ui.ctx(), key, in_view)
+    }
+
     fn skip(&mut self, ui: &mut Ui, key: &(FeedId, bool), mark: Option<SizeMark>) -> bool {
         let Some((m, h)) = self.before.get(key).copied().filter(|(m, _)| !self.whole && mark == Some(*m)) else { return false };
         let size = Vec2::new(self.width, h);
@@ -2375,8 +2409,10 @@ impl Pass<'_> {
             u8::from(timed) | (u8::from(named) << 1),
         ));
         if !self.skip(ui, &key, mark) {
+            let shown = self.fade(ui, &key);
             let builder = &self.builder;
             let drawn = ui.push_id(("feed run", &first), |ui| {
+                ui.multiply_opacity(shown);
                 if named {
                     feed_view::speaker(ui, feed_view::Speaker::Builder(builder));
                 }
@@ -2450,74 +2486,78 @@ impl Pass<'_> {
         let mut moving = false;
         // Keyed by the item's id, so what egui keeps for it (a folded section) stays with it
         // when items before it go.
-        let drawn = ui.push_id(("feed item", &id), |ui| match item {
-            FeedItem::User(text) => {
-                feed_view::speaker(ui, feed_view::Speaker::You);
-                chat::user_bubble(ui, text.text(), false);
-            }
-            FeedItem::Step { text, .. } => chat::activity_row(ui, RichText::new(text).color(t.text_dim).size(theme::SMALL)),
-            FeedItem::Paused => chat::activity_row(ui, RichText::new(tr("Paused.")).color(t.text_dim).size(theme::SMALL)),
-            FeedItem::Agent { text, streaming } => {
-                if named {
-                    feed_view::speaker(ui, feed_view::Speaker::Builder(&self.builder));
+        let faded = self.fade(ui, &key);
+        let drawn = ui.push_id(("feed item", &id), |ui| {
+            ui.multiply_opacity(faded);
+            match item {
+                FeedItem::User(text) => {
+                    feed_view::speaker(ui, feed_view::Speaker::You);
+                    chat::user_bubble(ui, text.text(), false);
                 }
-                moving = feed_view::prose(ui, prose, text.trim(), *streaming, !advanced).moving;
-            }
-            // Tool-by-tool work is for Advanced mode; Simple mode shows the plain-words story.
-            FeedItem::Work { tools, notes } if advanced => work(ui, tools, notes, advanced, &t),
-            FeedItem::Work { .. } => {}
-            // Pinned above the prompt box instead (see `checklist`).
-            FeedItem::Plan(_) | FeedItem::PlanDismissed => {}
-            FeedItem::Ask { request, answer, .. } => {
-                if let Some(a) = ask_card(app, ui, request, answer.as_deref()) {
-                    self.answers.push(a);
+                FeedItem::Step { text, .. } => chat::activity_row(ui, RichText::new(text).color(t.text_dim).size(theme::SMALL)),
+                FeedItem::Paused => chat::activity_row(ui, RichText::new(tr("Paused.")).color(t.text_dim).size(theme::SMALL)),
+                FeedItem::Agent { text, streaming } => {
+                    if named {
+                        feed_view::speaker(ui, feed_view::Speaker::Builder(&self.builder));
+                    }
+                    moving = feed_view::prose(ui, prose, text.trim(), *streaming, !advanced).moving;
                 }
-            }
-            FeedItem::Check(c) => {
-                let ctx = ui.ctx().clone();
-                check_card(app, ui, &ctx, ws, c);
-            }
-            FeedItem::Error { message, remediation, log } => {
-                egui::Frame::new()
-                    .fill(t.card)
-                    .stroke(egui::Stroke::new(1.0, t.danger.gamma_multiply(0.6)))
-                    .corner_radius(t.r_lg())
-                    .inner_margin(theme::pad::CARD)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            icons::show(ui, "triangle-alert", theme::icon::MD, t.danger);
-                            ui.add(egui::Label::new(RichText::new(message).color(t.text)).wrap());
-                        });
-                        if let Some(r) = remediation {
-                            ui.add(egui::Label::new(RichText::new(r).color(t.text_dim)).wrap());
-                        }
-                        if let Some(l) = log
-                            && widgets::open_log_button(ui, l)
-                        {
-                            app.open_log(l);
-                        }
-                        let last = i + 1 == items.len();
-                        // A pause or a stop part-way gets the Continue card below instead.
-                        if last && !app.running() && !can_continue(app, ws) {
-                            ui.add_space(theme::space::SM);
+                // Tool-by-tool work is for Advanced mode; Simple mode shows the plain-words story.
+                FeedItem::Work { tools, notes } if advanced => work(ui, tools, notes, advanced, &t),
+                FeedItem::Work { .. } => {}
+                // Pinned above the prompt box instead (see `checklist`).
+                FeedItem::Plan(_) | FeedItem::PlanDismissed => {}
+                FeedItem::Ask { request, answer, .. } => {
+                    if let Some(a) = ask_card(app, ui, request, answer.as_deref()) {
+                        self.answers.push(a);
+                    }
+                }
+                FeedItem::Check(c) => {
+                    let ctx = ui.ctx().clone();
+                    check_card(app, ui, &ctx, ws, c);
+                }
+                FeedItem::Error { message, remediation, log } => {
+                    egui::Frame::new()
+                        .fill(t.card)
+                        .stroke(egui::Stroke::new(1.0, t.danger.gamma_multiply(0.6)))
+                        .corner_radius(t.r_lg())
+                        .inner_margin(theme::pad::CARD)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                if widgets::primary_icon(ui, Some("refresh-cw"), "Try again", true).clicked() {
-                                    *self.retry = true;
-                                }
-                                done_button(app, ui, ws);
-                                // A fix that names a command to run (sign in, install…) offers to copy it.
-                                if let Some(cmd) = remediation.as_deref().and_then(command_in)
-                                    && widgets::secondary(ui, Some("copy"), "Copy the command").on_hover_text(cmd).clicked()
-                                {
-                                    ui.ctx().copy_text(cmd.to_string());
-                                }
+                                icons::show(ui, "triangle-alert", theme::icon::MD, t.danger);
+                                ui.add(egui::Label::new(RichText::new(message).color(t.text)).wrap());
                             });
-                            if let Some(words) = last_run_words(app, &ws.root) {
-                                ui.add(egui::Label::new(RichText::new(words).color(t.text_dim).size(theme::SMALL)).wrap());
+                            if let Some(r) = remediation {
+                                ui.add(egui::Label::new(RichText::new(r).color(t.text_dim)).wrap());
                             }
-                        }
-                    });
+                            if let Some(l) = log
+                                && widgets::open_log_button(ui, l)
+                            {
+                                app.open_log(l);
+                            }
+                            let last = i + 1 == items.len();
+                            // A pause or a stop part-way gets the Continue card below instead.
+                            if last && !app.running() && !can_continue(app, ws) {
+                                ui.add_space(theme::space::SM);
+                                ui.horizontal(|ui| {
+                                    if widgets::primary_icon(ui, Some("refresh-cw"), "Try again", true).clicked() {
+                                        *self.retry = true;
+                                    }
+                                    done_button(app, ui, ws);
+                                    // A fix that names a command to run (sign in, install…) offers to copy it.
+                                    if let Some(cmd) = remediation.as_deref().and_then(command_in)
+                                        && widgets::secondary(ui, Some("copy"), "Copy the command").on_hover_text(cmd).clicked()
+                                    {
+                                        ui.ctx().copy_text(cmd.to_string());
+                                    }
+                                });
+                                if let Some(words) = last_run_words(app, &ws.root) {
+                                    ui.add(egui::Label::new(RichText::new(words).color(t.text_dim).size(theme::SMALL)).wrap());
+                                }
+                            }
+                        });
+                }
             }
         });
         // A message folding or unfolding is between heights: neither is the one to remember.
@@ -2935,6 +2975,11 @@ fn composer(app: &mut CraftApp, ui: &mut Ui, width: f32, t: &Tokens, last_waitin
             .unwrap_or("Ask for a change, e.g. \"make the header blue\" or \"add a contact form\""))
     };
     ui.allocate_ui(Vec2::new(width, 0.0), |ui| {
+        if ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(FOCUS_PROMPT))).unwrap_or(false) {
+            // The same id the prompt box gives its editor, made in the same place.
+            let editor = ui.make_persistent_id(("prompt-box", "Ask for a change"));
+            ui.memory_mut(|m| m.request_focus(editor));
+        }
         let previews = app.previews(ui.ctx(), &app.state.project_attachments.clone());
         let history = || {
             let asked = app.workspace.as_ref().and_then(|w| app.asked.get(&w.root)).map_or(&[][..], Vec::as_slice);

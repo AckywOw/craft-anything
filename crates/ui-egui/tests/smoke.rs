@@ -6619,3 +6619,105 @@ fn the_readable_feed_fits_the_smallest_window_and_200_percent_in_both_modes_and_
         }
     }
 }
+
+/// Every piece of text painted this frame: its words, where, and how faded.
+fn texts(h: &Harness<'static, CraftApp>) -> Vec<(String, egui::Pos2, f32)> {
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.pos, t.opacity_factor)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A short project conversation with motion reduced or allowed, left for Home and opened again:
+/// the harness holds the frame that opens it.
+fn opened_feed(reduce: bool) -> Harness<'static, CraftApp> {
+    use craft_anything_engine::settings::ReduceMotion;
+    use craft_anything_ui_egui::state::{FeedItem, UserItem};
+    let mut h = harness_sized(egui::vec2(1280.0, 820.0), move || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        demo::fill_project(&mut a);
+        a.settings.reduce_motion = if reduce { ReduceMotion::On } else { ReduceMotion::Off };
+        a.state.feed = vec![
+            FeedItem::User(UserItem::Text("Make a clock".into())),
+            FeedItem::Agent { text: "A clock with hands.".into(), streaming: false },
+            FeedItem::Agent { text: "It ticks each second.".into(), streaming: false },
+        ]
+        .into();
+        a
+    });
+    h.state_mut().state.screen = Screen::Home;
+    h.step();
+    h.state_mut().state.screen = Screen::Project;
+    h.step();
+    h
+}
+
+/// The feed fades in as it opens and every new item fades in once; nothing is laid out anywhere
+/// but where it ends up, and with Reduce motion the first frame is already the last.
+#[test]
+fn the_feed_fades_in_without_moving_and_reduce_motion_shows_it_at_once() {
+    let words = ["Make a clock", "A clock with hands.", "It ticks each second."];
+    let feed_text = |all: &[(String, egui::Pos2, f32)]| all.iter().filter(|(s, ..)| words.contains(&s.as_str())).cloned().collect::<Vec<_>>();
+    let place = |all: &[(String, egui::Pos2, f32)]| all.iter().map(|(s, p, _)| (s.clone(), *p)).collect::<Vec<_>>();
+
+    let mut still = opened_feed(true);
+    let first = feed_text(&texts(&still));
+    assert_eq!(first.len(), words.len(), "the reduced first frame paints every message: {first:?}");
+    assert!(first.iter().all(|(.., o)| *o >= 1.0), "nothing fades with Reduce motion: {first:?}");
+    still.run();
+    let settled = feed_text(&texts(&still));
+    assert_eq!(place(&first), place(&settled), "the reduced first frame is the settled one");
+
+    let mut moving = opened_feed(false);
+    let opening = feed_text(&texts(&moving));
+    assert!(opening.iter().any(|(.., o)| *o < 1.0) || opening.len() < words.len(), "the feed fades in as it opens: {opening:?}");
+    moving.run();
+    let landed = feed_text(&texts(&moving));
+    assert!(landed.iter().all(|(.., o)| *o >= 1.0), "the fade ends: {landed:?}");
+    assert_eq!(place(&landed), place(&settled), "with motion the feed lands where it is without");
+
+    // A new item fades in once; the ones already there stay as they are.
+    moving.state_mut().state.feed.push(craft_anything_ui_egui::state::FeedItem::Agent { text: "Now it chimes.".into(), streaming: false });
+    moving.step();
+    let all = texts(&moving);
+    assert!(feed_text(&all).iter().all(|(.., o)| *o >= 1.0), "the earlier messages don't fade again: {all:?}");
+    assert!(all.iter().filter(|(s, ..)| s == "Now it chimes.").all(|(.., o)| *o < 1.0), "the new message fades in");
+    moving.run();
+    assert!(texts(&moving).iter().filter(|(s, ..)| s == "Now it chimes.").all(|(.., o)| *o >= 1.0), "and its fade ends");
+}
+
+/// Scrolled back up a long conversation, "Jump to latest" shows; used from the keyboard it brings
+/// the end into view, goes, and leaves the keyboard in the prompt box.
+#[test]
+fn jump_to_latest_shows_away_from_the_end_and_takes_the_keyboard_to_the_prompt_box() {
+    use craft_anything_ui_egui::state::FeedItem;
+    let mut h = readable_feed(Mode::Beginner, egui::vec2(1280.0, 820.0), |a| {
+        a.state.feed = (0..40).map(|i| FeedItem::Agent { text: format!("Answer number {i}."), streaming: false }).collect::<Vec<_>>().into();
+    });
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0));
+    assert!(h.query_by_label("Jump to latest").is_none(), "at the end there's nothing to jump to");
+    let last = h.get_by_label("Answer number 39.").rect();
+    h.event(egui::Event::PointerMoved(egui::pos2(last.center().x, 300.0)));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 4000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(8);
+    assert!(!window.contains_rect(h.get_by_label("Answer number 39.").rect()), "scrolled away from the end");
+    let jump = h.get_by_label("Jump to latest");
+    assert!(window.contains_rect(jump.rect()), "the button is in the window");
+    jump.focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run_steps(8);
+    assert!(window.contains_rect(h.get_by_label("Answer number 39.").rect()), "the end is in view");
+    assert!(h.query_by_label("Jump to latest").is_none(), "the button went");
+    assert!(h.get_by_label("Ask for a change").is_focused(), "the keyboard is in the prompt box");
+}
