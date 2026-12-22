@@ -1714,3 +1714,9 @@ one-row card that moves the keyboard there) until it is answered, and a test cou
 in the accessibility tree. Gaps add up the same way: the feed ended with an item gap, and the
 region added the composer's gap and its own spacing on top, so check the space between two parts
 against the one gap meant to be there.
+
+**Esc in a menu left the page.** The app reads Esc before it draws, and on a project's page Esc
+goes Home; egui closes an open menu on the same Esc, so pressing Esc in the project's More menu
+closed it and left the page. A popup that is open takes the Esc first (`Popup::is_any_open`), and
+the button that opened it takes the keyboard back. Test a menu's Esc on a screen where Esc means
+something else.

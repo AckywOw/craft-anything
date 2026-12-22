@@ -233,6 +233,40 @@ fn menu_item_layout(ui: &mut Ui, selected: bool, text: String, truncate: bool) -
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// One action in a menu: an icon and a label (looked up here; one already translated stays as it
+/// is) on a row as wide as the menu, with a
+/// soft fill under the pointer. `danger` letters it in the danger colour on a danger wash, for the
+/// one that deletes. Disabled with its `ui`; screen readers hear a menu item.
+pub fn menu_action(ui: &mut Ui, icon: &str, label: &str, danger: bool) -> Response {
+    let t = Tokens::get(ui.ctx());
+    ui.set_opacity(popup_fade(ui));
+    ui.spacing_mut().item_spacing.y = theme::space::XXS;
+    let size = ControlSize::Medium;
+    let enabled = ui.is_enabled();
+    let text = tr(label);
+    let galley = ui.painter().layout_no_wrap(text.clone(), egui::FontId::proportional(size.text()), t.text);
+    // Room for the icon and the label, and as much again after it as before the icon.
+    let wanted = theme::space::SM * 4.0 + size.icon() + galley.size().x;
+    // As wide as the menu, which is as wide as its widest row (see `menu_item_layout`).
+    let width = if ui.is_sizing_pass() { wanted } else { wanted.max(ui.available_width()) };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, size.height()), Sense::click());
+    let h = if enabled { hover_t(ui, &resp) } else { 0.0 };
+    let under = if danger { t.danger_soft } else { t.hover };
+    let fill = if enabled && resp.is_pointer_button_down_on() { t.pressed } else { theme::mix(Color32::TRANSPARENT, under, h) };
+    ui.painter().rect_filled(rect, t.radius_sm, fill);
+    let (ink, tint) = match (enabled, danger) {
+        (false, _) => (t.text_faint, t.text_faint),
+        (true, true) => (t.danger, t.danger),
+        (true, false) => (theme::mix(t.text_dim, t.text, h), theme::mix(t.icon, t.text, h)),
+    };
+    let at = egui::Rect::from_min_size(egui::pos2(rect.left() + theme::space::SM, rect.center().y - size.icon() / 2.0), Vec2::splat(size.icon()));
+    icons::paint(ui, at, icon, size.icon(), tint);
+    ui.painter().galley_with_override_text_color(egui::pos2(at.right() + theme::space::SM, rect.center().y - galley.size().y / 2.0), galley, ink);
+    focus_ring(ui, &resp, rect);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MenuItem, enabled, &text));
+    if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
+}
+
 /// One of a list of things to do with what is shown (a panel's actions): an icon and a label on
 /// a row as wide as the list, with a soft fill under the pointer. `danger` letters it in the
 /// danger colour, for the one that deletes.
@@ -606,16 +640,24 @@ impl<'a> Button<'a> {
         self.enabled = enabled;
         self
     }
+
+    /// How wide it is drawn (unless [`Self::wide`]), for a row that must know before drawing it.
+    pub fn width(&self, ui: &Ui) -> f32 {
+        let galley = label_galley(ui, &tr(self.label), self.size.text(), Tokens::get(ui.ctx()).text);
+        let icon_w = if self.icon.is_some() { self.size.icon() + ICON_GAP } else { 0.0 };
+        galley.size().x + icon_w + self.size.pad_x() * 2.0
+    }
 }
 
 impl egui::Widget for Button<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
+        let width = self.width(ui);
         let Button { kind, size, icon, label, enabled, wide } = self;
         let t = Tokens::get(ui.ctx());
         let galley = label_galley(ui, &tr(label), size.text(), t.text);
         let icon_w = if icon.is_some() { size.icon() + ICON_GAP } else { 0.0 };
         // Taller than its size only when the label is (a zoomed or fallback font).
-        let wanted = Vec2::new(galley.size().x + icon_w + size.pad_x() * 2.0, (galley.size().y + theme::space::SM).max(size.height()));
+        let wanted = Vec2::new(width, (galley.size().y + theme::space::SM).max(size.height()));
         let wanted = if wide { Vec2::new(wanted.x.max(ui.available_width()), wanted.y) } else { wanted };
         let (rect, resp) = ui.allocate_exact_size(wanted, if enabled { Sense::click() } else { Sense::hover() });
         let h = if enabled { hover_t(ui, &resp) } else { 0.0 };

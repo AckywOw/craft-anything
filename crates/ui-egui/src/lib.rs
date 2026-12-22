@@ -37,6 +37,7 @@ pub mod palette;
 pub mod paste;
 pub mod pins;
 pub mod project;
+pub mod project_bar;
 pub mod prompt_box;
 pub mod raw_view;
 pub mod report;
@@ -86,6 +87,7 @@ pub const USED_ICONS: &[&str] = &[
     "cpu",
     "database",
     "download",
+    "ellipsis",
     "external-link",
     "file",
     "file-code",
@@ -103,12 +105,14 @@ pub const USED_ICONS: &[&str] = &[
     "key-round",
     "layers",
     "link",
+    "list-checks",
     "list-tree",
     "lock",
     "message-square",
     "microscope",
     "network",
     "package",
+    "pencil",
     "play",
     "plus",
     "puzzle",
@@ -2933,6 +2937,9 @@ impl CraftApp {
                 self.state.settings_open = false;
             } else if self.updates.dismiss() {
                 // After the dialogs and Settings: they are Modals, drawn over the update window.
+            } else if egui::Popup::is_any_open(ctx) {
+                // A menu or list closes on this Esc by itself (and the project's More menu gives
+                // the keyboard back to its button); the screen under it stays.
             } else if !matches!(self.state.screen, Screen::Home | Screen::Workbench) && !self.text_was_focused {
                 // Back to Home, unless Esc was meant for a text field. egui has already let go of
                 // the field's focus this frame, so ask the last one; the field keeps its text,

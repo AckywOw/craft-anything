@@ -19,6 +19,11 @@ pub(crate) enum AppCommand {
     ExportReport,
     Home,
     NeedsYou,
+    /// The open project's rare actions, as its page's More menu has them.
+    RenameProject,
+    DuplicateProject,
+    ProjectLimits,
+    DeleteProject,
 }
 
 const APP_COMMANDS: &[(AppCommand, &str, &str)] = &[
@@ -31,6 +36,10 @@ const APP_COMMANDS: &[(AppCommand, &str, &str)] = &[
     (AppCommand::ExportReport, "Export a report (Markdown)", "download"),
     (AppCommand::Home, "Go home", "house"),
     (AppCommand::NeedsYou, "Go to what needs you", "shield"),
+    (AppCommand::RenameProject, "Rename this project…", "pencil"),
+    (AppCommand::DuplicateProject, "Duplicate this project", "copy"),
+    (AppCommand::ProjectLimits, "This project's build limits…", "gauge"),
+    (AppCommand::DeleteProject, "Delete this project…", "trash-2"),
 ];
 
 enum Entry {
@@ -248,6 +257,26 @@ pub(crate) fn run_app_command(app: &mut CraftApp, c: AppCommand) {
         // there's nothing (see `needs_you::ask_focus`).
         AppCommand::NeedsYou if app.state.screen == Screen::Project && app.workspace.is_some() => app.state.focus_needs_you = true,
         AppCommand::NeedsYou => app.toast(tr("Nothing needs you right now."), false),
+        AppCommand::RenameProject | AppCommand::DuplicateProject | AppCommand::ProjectLimits | AppCommand::DeleteProject => project_command(app, c),
+    }
+}
+
+/// One of the open project's rare actions. Each goes through its tool, as the CLI and MCP do:
+/// rename (project_rename) and delete (project_delete) ask first, the limits open their dialog
+/// (project_build_budget, project_command_limit), duplicate (project_duplicate) runs at once.
+fn project_command(app: &mut CraftApp, c: AppCommand) {
+    let Some(root) = app.workspace.as_ref().filter(|_| app.state.screen == Screen::Project).map(|w| w.root.clone()) else {
+        return app.toast(tr("Open a project first."), true);
+    };
+    match c {
+        AppCommand::RenameProject => crate::manage::ask_rename(app, &root),
+        AppCommand::DuplicateProject => app.duplicate_project(&root),
+        AppCommand::ProjectLimits => app.state.modal = Some(crate::state::Modal::Limits(root)),
+        // Never one that's building: `delete_project` refuses it too, so the dialog isn't opened
+        // to fail.
+        AppCommand::DeleteProject if app.runs.is_busy(&root) => app.toast(tr("Pause the build first, then delete the project."), true),
+        AppCommand::DeleteProject => app.state.modal = Some(crate::state::Modal::Delete(root)),
+        _ => {}
     }
 }
 
