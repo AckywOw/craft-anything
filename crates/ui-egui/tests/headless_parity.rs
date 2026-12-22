@@ -176,6 +176,8 @@ const ACTIONS: &[Action] = &[
     a("open_log",            "show a failure log in the system's text viewer", UiOnly("a native viewer; headless callers read the reported log file")),
     a("Palette",             "find a command or tool",                         UiOnly("a view; `commands` and `tool <id> --help` list the same tools")),
     a("Panels and screens",  "Home, Ask, Workbench, Settings, panels",         UiOnly("navigation")),
+    a("Project feed › a run of work's line", "open or fold the work between two messages", UiOnly("view state kept in memory; project_show gives every item, folded or not")),
+    a("Project feed › Show more", "show a long message whole, or cut again",   UiOnly("view state kept in memory; project_show gives each message's whole text")),
 ];
 
 /// `CraftApp` methods that aren't person-facing actions: callbacks, polling, drawing, helpers.

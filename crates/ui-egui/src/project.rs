@@ -7,7 +7,7 @@ use crate::i18n::{tr, trf};
 use crate::make::{self, resolve_target};
 use crate::state::{Feed, FeedItem, MakeDraft, Modal, PlanStatus, PlanStep, Screen, UserItem};
 use crate::theme::{self, Tokens};
-use crate::{CraftApp, Done, chat, icons, prompt_box, widgets};
+use crate::{CraftApp, Done, chat, feed_view, icons, prompt_box, widgets};
 use craft_anything_ai::AgentEvent;
 use craft_anything_ai::rebuild::activity::{Action, ActivityNow};
 use craft_anything_ai::rebuild::feed::{self, FeedId, apply};
@@ -2197,17 +2197,20 @@ fn run_details(app: &mut CraftApp, ui: &mut Ui, status_row: bool) {
 #[derive(Default)]
 pub(crate) struct FeedHeights {
     key: Option<(PathBuf, [u32; 3], bool, String)>,
-    /// By the item's id, with its [`size_mark`] then, so a height stays with its item when items
+    /// By the item's id (`false`), or for the line a run of work folds into, by the run's first
+    /// item's id (`true`), with its [`size_mark`] then, so a height stays with its item when items
     /// before it go (a folded checklist replaced).
-    heights: HashMap<FeedId, (SizeMark, f32)>,
+    heights: HashMap<(FeedId, bool), (SizeMark, f32)>,
 }
 
-type SizeMark = (std::mem::Discriminant<FeedItem>, usize, usize);
+/// An item's kind, two of its lengths, and how it is shown (cut or whole, under a name or not).
+type SizeMark = (std::mem::Discriminant<FeedItem>, usize, usize, u8);
 
 /// What tells an item from another that may take its place or a later state of itself, for the
-/// kinds that can be skipped out of view. The rarer kinds ask or load something.
+/// kinds that can be skipped out of view. The rarer kinds ask or load something. `shown`: how the
+/// view shows it, which changes its height as much as its words do.
 // shortcut: lengths, not the words; another item of the same kind and length keeps the old height until it's in view.
-fn size_mark(item: &FeedItem) -> Option<SizeMark> {
+fn size_mark(item: &FeedItem, shown: u8) -> Option<SizeMark> {
     let (a, b) = match item {
         FeedItem::User(u) => (u.text().len(), 0),
         FeedItem::Step { text, .. } | FeedItem::Agent { text, streaming: false } => (text.len(), 0),
@@ -2215,7 +2218,7 @@ fn size_mark(item: &FeedItem) -> Option<SizeMark> {
         FeedItem::Paused => (0, 0),
         _ => return None,
     };
-    Some((std::mem::discriminant(item), a, b))
+    Some((std::mem::discriminant(item), a, b, shown))
 }
 
 /// Whether items out of view are needed this frame: a screen reader reads them, the keyboard may
@@ -2252,7 +2255,8 @@ fn last_run_words(app: &CraftApp, root: &Path) -> Option<String> {
         .or_else(|| app.usage.get(root).and_then(|clock| clock.saved.last_run.as_ref()).map(crate::usage::RunTally::from_saved).and_then(|tally| tally.words()))
 }
 
-/// Each item of the feed, in order. Answers and "Try again" are collected, to act on afterwards.
+/// Each item of the feed, in order, with the work between messages folded into one line each.
+/// Answers and "Try again" are collected, to act on afterwards.
 fn draw_items(
     app: &mut CraftApp,
     ui: &mut Ui,
@@ -2262,7 +2266,6 @@ fn draw_items(
     answers: &mut Vec<(String, Answer, String)>,
     retry: &mut bool,
 ) {
-    let t = Tokens::get(ui.ctx());
     let advanced = !app.beginner();
     // Questions about the build, among the items they were asked after.
     let mut next_asked = 0;
@@ -2279,37 +2282,186 @@ fn draw_items(
     if heights.key.as_ref() != Some(&key) {
         heights = FeedHeights { key: Some(key), heights: HashMap::new() };
     }
-    // Only the items still in the conversation keep a height.
-    let mut kept = HashMap::with_capacity(items.len());
-    let whole = needs_whole_feed(ui);
-    for (i, entry) in items.entries().enumerate() {
-        let item = entry.item;
-        questions_up_to(app, ui, i);
-        // The last item may still be growing.
-        let mark = size_mark(item).filter(|_| i + 1 < items.len());
-        if let Some((m, h)) = heights.heights.get(&entry.id).copied().filter(|(m, _)| !whole && mark == Some(*m)) {
-            let size = Vec2::new(width, h);
-            if !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size)) {
-                // One id, as drawing it takes.
-                ui.allocate_space(size);
-                ui.add_space(chat::MESSAGE_GAP);
-                kept.insert(entry.id.clone(), (m, h));
-                continue;
+    // A question is drawn before the item it was asked after, so no run of work goes across one.
+    let breaks: Vec<usize> = app.asked.get(&ws.root).map(|l| l.iter().map(|a| a.after).collect()).unwrap_or_default();
+    let mut pass = Pass {
+        t: Tokens::get(ctx),
+        advanced,
+        width,
+        whole: needs_whole_feed(ui),
+        before: std::mem::take(&mut heights.heights),
+        // Only the items still in the conversation keep a height.
+        kept: HashMap::with_capacity(items.len()),
+        answers,
+        retry,
+        builder: app.resolve_builder(ws.manifest.builder.as_deref()).unwrap_or_else(|| tr("The builder")),
+        named: false,
+    };
+    for block in feed_view::blocks(items, advanced, &breaks, app.running()) {
+        match block {
+            feed_view::Block::Item(i) => {
+                questions_up_to(app, ui, i);
+                pass.item(app, ui, ws, items, i);
+            }
+            feed_view::Block::Run(run) => {
+                questions_up_to(app, ui, run.start);
+                pass.run(app, ui, ws, items, run);
             }
         }
+    }
+    heights.heights = pass.kept;
+    app.feed_heights = heights;
+    questions_up_to(app, ui, usize::MAX);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many feed items were laid out on this thread, to see that folded work isn't.
+    static ITEMS_LAID_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One frame's drawing of the feed.
+struct Pass<'a> {
+    t: Tokens,
+    advanced: bool,
+    width: f32,
+    /// Items out of view are needed too ([`needs_whole_feed`]).
+    whole: bool,
+    /// The heights known from the frames before, and the ones kept for the next.
+    before: HashMap<(FeedId, bool), (SizeMark, f32)>,
+    kept: HashMap<(FeedId, bool), (SizeMark, f32)>,
+    answers: &'a mut Vec<(String, Answer, String)>,
+    retry: &'a mut bool,
+    /// The builder's name, as the person chose it.
+    builder: String,
+    /// The builder has been named since the person last spoke.
+    named: bool,
+}
+
+impl Pass<'_> {
+    /// Take the room of a part that's out of view and whose height is known, without drawing it;
+    /// false when it has to be drawn.
+    fn skip(&mut self, ui: &mut Ui, key: &(FeedId, bool), mark: Option<SizeMark>) -> bool {
+        let Some((m, h)) = self.before.get(key).copied().filter(|(m, _)| !self.whole && mark == Some(*m)) else { return false };
+        let size = Vec2::new(self.width, h);
+        if ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size)) {
+            return false;
+        }
+        // One id, as drawing it takes.
+        ui.allocate_space(size);
+        ui.add_space(chat::MESSAGE_GAP);
+        self.kept.insert(key.clone(), (m, h));
+        true
+    }
+
+    /// The line a run of finished work folds into, and under it, while it's open, the run's items
+    /// as they are drawn on their own. Opening and folding ease the height; Reduce motion makes
+    /// it instant.
+    fn run(&mut self, app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, items: &Feed, run: std::ops::Range<usize>) {
+        let Some(first) = items.id(run.start) else { return };
+        let ctx = ui.ctx().clone();
+        // Keyed on the run's first item, so it stays with the run when items before it go.
+        let fold = egui::Id::unique(("feed-work", &ws.root, &first));
+        let open = ctx.data(|d| d.get_temp::<bool>(fold)).unwrap_or(false);
+        let summary = feed_view::summary(items, &run, self.advanced);
+        let key = (first.clone(), true);
+        let timed = summary.span.is_some_and(|d| d.as_secs() >= 1);
+        // The builder's answer starts with its work: its name goes over the line.
+        let named = !std::mem::replace(&mut self.named, true);
+        let mark = Some((
+            std::mem::discriminant(&items[run.start]),
+            run.len(),
+            summary.actions + summary.failed + summary.notes,
+            u8::from(timed) | (u8::from(named) << 1),
+        ));
+        if !self.skip(ui, &key, mark) {
+            let builder = &self.builder;
+            let drawn = ui.push_id(("feed run", &first), |ui| {
+                if named {
+                    feed_view::speaker(ui, feed_view::Speaker::Builder(builder));
+                }
+                feed_view::work_row(ui, fold, &feed_view::parts(&summary), open)
+            });
+            let row = &drawn.inner;
+            if row.clicked() {
+                ctx.data_mut(|d| d.insert_temp(fold, !open));
+            }
+            if let Some(m) = mark {
+                self.kept.insert(key, (m, drawn.response.rect.height()));
+            }
+            ui.add_space(chat::MESSAGE_GAP);
+        }
+        let open = ctx.data(|d| d.get_temp::<bool>(fold)).unwrap_or(false);
+        let openness = ctx.animate_bool_with_time(fold.with("openness"), open, crate::motion::duration(&ctx, crate::motion::Motion::Fold));
+        if openness <= 0.0 {
+            return;
+        }
+        // The open run's height, where an opening one stops and a folding one starts.
+        let full = fold.with("full");
+        let top = ui.cursor().min;
+        if openness >= 1.0 {
+            for i in run {
+                self.item(app, ui, ws, items, i);
+            }
+            ctx.data_mut(|d| d.insert_temp(full, ui.cursor().min.y - top.y));
+            return;
+        }
+        // Moving: the items as they will be, cut at the height reached so far.
+        let reached = ctx.data(|d| d.get_temp::<f32>(full)).unwrap_or(0.0) * openness;
+        let mut body = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(egui::Rect::from_min_size(top, Vec2::new(self.width, f32::INFINITY)))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        body.set_clip_rect(ui.clip_rect().intersect(egui::Rect::from_min_size(top, Vec2::new(self.width, reached))));
+        for i in run {
+            self.item(app, &mut body, ws, items, i);
+        }
+        ctx.data_mut(|d| d.insert_temp(full, body.min_rect().height()));
+        if reached > 0.0 {
+            ui.advance_cursor_after_rect(egui::Rect::from_min_size(top, Vec2::new(self.width, reached)));
+        }
+    }
+
+    /// One item: the person's message under their name, the builder's words on the page (under
+    /// its name at the start of its answer), a step, a card.
+    fn item(&mut self, app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, items: &Feed, i: usize) {
+        let (Some(item), Some(id)) = (items.get(i), items.id(i)) else { return };
+        let named = match item {
+            FeedItem::User(_) => {
+                self.named = false;
+                false
+            }
+            FeedItem::Agent { .. } => !std::mem::replace(&mut self.named, true),
+            _ => false,
+        };
+        let prose = egui::Id::unique(("feed-prose", &ws.root, &id));
+        let open = ui.data(|d| d.get_temp::<bool>(prose.with("open"))).unwrap_or(false);
+        let shown = u8::from(open) | (u8::from(named) << 1);
+        let key = (id.clone(), false);
+        // The last item may still be growing.
+        if self.skip(ui, &key, size_mark(item, shown).filter(|_| i + 1 < items.len())) {
+            return;
+        }
+        #[cfg(test)]
+        ITEMS_LAID_OUT.with(|n| n.set(n.get() + 1));
+        let t = self.t;
+        let advanced = self.advanced;
+        let mut moving = false;
         // Keyed by the item's id, so what egui keeps for it (a folded section) stays with it
         // when items before it go.
-        let drawn = ui.push_id(("feed item", &entry.id), |ui| match item {
-            FeedItem::User(text) => chat::user_bubble(ui, text.text(), false),
+        let drawn = ui.push_id(("feed item", &id), |ui| match item {
+            FeedItem::User(text) => {
+                feed_view::speaker(ui, feed_view::Speaker::You);
+                chat::user_bubble(ui, text.text(), false);
+            }
             FeedItem::Step { text, .. } => chat::activity_row(ui, RichText::new(text).color(t.text_dim).size(theme::SMALL)),
             FeedItem::Paused => chat::activity_row(ui, RichText::new(tr("Paused.")).color(t.text_dim).size(theme::SMALL)),
             FeedItem::Agent { text, streaming } => {
-                chat::answer_bubble(ui, false, text.trim(), |ui| {
-                    chat::rich_text(ui, text.trim(), !advanced);
-                    if *streaming {
-                        widgets::thinking(ui);
-                    }
-                });
+                if named {
+                    feed_view::speaker(ui, feed_view::Speaker::Builder(&self.builder));
+                }
+                moving = feed_view::prose(ui, prose, text.trim(), *streaming, !advanced).moving;
             }
             // Tool-by-tool work is for Advanced mode; Simple mode shows the plain-words story.
             FeedItem::Work { tools, notes } if advanced => work(ui, tools, notes, advanced, &t),
@@ -2318,10 +2470,13 @@ fn draw_items(
             FeedItem::Plan(_) | FeedItem::PlanDismissed => {}
             FeedItem::Ask { request, answer, .. } => {
                 if let Some(a) = ask_card(app, ui, request, answer.as_deref()) {
-                    answers.push(a);
+                    self.answers.push(a);
                 }
             }
-            FeedItem::Check(c) => check_card(app, ui, ctx, ws, c),
+            FeedItem::Check(c) => {
+                let ctx = ui.ctx().clone();
+                check_card(app, ui, &ctx, ws, c);
+            }
             FeedItem::Error { message, remediation, log } => {
                 egui::Frame::new()
                     .fill(t.card)
@@ -2348,7 +2503,7 @@ fn draw_items(
                             ui.add_space(theme::space::SM);
                             ui.horizontal(|ui| {
                                 if widgets::primary_icon(ui, Some("refresh-cw"), "Try again", true).clicked() {
-                                    *retry = true;
+                                    *self.retry = true;
                                 }
                                 done_button(app, ui, ws);
                                 // A fix that names a command to run (sign in, install…) offers to copy it.
@@ -2365,14 +2520,12 @@ fn draw_items(
                     });
             }
         });
-        if let Some(m) = size_mark(item) {
-            kept.insert(entry.id.clone(), (m, drawn.response.rect.height()));
+        // A message folding or unfolding is between heights: neither is the one to remember.
+        if !moving && let Some(m) = size_mark(item, shown) {
+            self.kept.insert(key, (m, drawn.response.rect.height()));
         }
         ui.add_space(chat::MESSAGE_GAP);
     }
-    heights.heights = kept;
-    app.feed_heights = heights;
-    questions_up_to(app, ui, usize::MAX);
 }
 
 fn work(ui: &mut Ui, tools: &[(String, Option<bool>)], notes: &[String], advanced: bool, t: &Tokens) {
@@ -4522,8 +4675,8 @@ mod tests {
         assert!(frame(Vec::new(), false).0 * 2 > all);
     }
 
-    /// What egui keeps for an item (a section the person folded) is keyed by the item's id, so it
-    /// stays with that item when an item before it goes.
+    /// What is kept for an item (a run of work the person opened, a section in it they folded) is
+    /// keyed by the item's id, so it stays with that item when an item before it goes.
     #[test]
     fn a_folded_section_stays_folded_when_an_earlier_item_goes() {
         let d = tempfile::tempdir().unwrap();
@@ -4559,15 +4712,110 @@ mod tests {
             }
             shown
         };
+        let press = |at, pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
         let shown = frames(Vec::new(), false);
-        assert!(shown.iter().any(|(t, _)| t.contains("folded tool")), "a finished run of tools shows open in Advanced mode: {shown:?}");
+        assert!(!shown.iter().any(|(t, _)| t.contains("folded tool")), "a finished run of tools between two messages is one line: {shown:?}");
+        // Opening the line shows the run as it is drawn on its own: its section open.
+        let (_, at) = shown.iter().find(|(t, _)| t == "1 action").cloned().expect("the run's line");
+        frames(vec![egui::Event::PointerMoved(at), press(at, true)], false);
+        let shown = frames(vec![press(at, false)], false);
+        assert!(shown.iter().any(|(t, _)| t.contains("folded tool")), "the line opens the run: {shown:?}");
         let (_, at) = shown.iter().find(|(t, _)| t.starts_with("Worked through")).cloned().expect("the section's title");
-        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-        frames(vec![egui::Event::PointerMoved(at), press(true)], false);
-        assert!(!frames(vec![press(false)], false).iter().any(|(t, _)| t.contains("folded tool")), "the click folds it");
+        frames(vec![egui::Event::PointerMoved(at), press(at, true)], false);
+        assert!(!frames(vec![press(at, false)], false).iter().any(|(t, _)| t.contains("folded tool")), "the click folds it");
         let shown = frames(Vec::new(), true);
-        assert!(shown.iter().any(|(t, _)| t.starts_with("Worked through")), "{shown:?}");
+        assert!(shown.iter().any(|(t, _)| t.starts_with("Worked through")), "the run is still open after the item before it went: {shown:?}");
         assert!(!shown.iter().any(|(t, _)| t.contains("folded tool")), "still folded after the item before it went: {shown:?}");
+    }
+
+    /// The text the last of `frames` frames of the app painted.
+    fn painted(ctx: &egui::Context, app: &mut CraftApp, events: Vec<egui::Event>, frames: usize) -> Vec<String> {
+        let mut events = Some(events);
+        let mut shown = Vec::new();
+        for _ in 0..frames {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 820.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events: events.take().unwrap_or_default(), ..Default::default() }, |ui| app.show(ui));
+            out.textures_delta.clear();
+            shown = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect();
+        }
+        shown
+    }
+
+    /// While a build works, its latest steps show as they happen, not behind a fold; once its
+    /// words follow them, they fold into one line.
+    #[test]
+    fn live_work_shows_as_it_happens_and_folds_once_words_follow() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Alpha", "A notes app", TargetRef::None).unwrap();
+        let root = ws.root.clone();
+        let runs = rebuild::StandIns::new();
+        let mut app = app_with_runs(&runs);
+        app.open_workspace(ws);
+        settle_conversation(&mut app);
+        app.resume(Some("Make notes".into()), Some("Make notes".into()), Vec::new());
+        assert!(app.running());
+        for text in ["Writing the list…", "Adding search…"] {
+            assert!(runs.send(&root, RunEvent::Step { step: Step::Build, text: text.into() }));
+        }
+        settle(&mut app);
+        let ctx = egui::Context::default();
+        CraftApp::setup_context(&ctx);
+        let shown = painted(&ctx, &mut app, Vec::new(), 6);
+        assert!(shown.iter().any(|t| t == "Writing the list…"), "the steps show while the build works: {shown:?}");
+        assert!(!shown.iter().any(|t| t.ends_with(" steps")), "no fold over live work: {shown:?}");
+        assert!(runs.send(&root, RunEvent::Agent(AgentEvent::TextDelta { text: "Here is the list.".into() })));
+        settle(&mut app);
+        let shown = painted(&ctx, &mut app, Vec::new(), 6);
+        assert!(shown.iter().any(|t| t.ends_with(" steps")), "the work before the words is one line: {shown:?}");
+        assert!(!shown.iter().any(|t| t == "Writing the list…"), "{shown:?}");
+        runs.send(&root, RunEvent::Finished { ok: true, message: "Stopped".into(), paused: true });
+        app.runs.stop_all();
+    }
+
+    /// A long conversation's finished work stays folded without being laid out, even on a frame
+    /// that needs every item (the keyboard moving, a screen reader); opening one run lays out only
+    /// its own items.
+    #[test]
+    fn folded_work_is_not_laid_out_in_a_long_conversation() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Game", "Make a game", TargetRef::None).unwrap();
+        let root = ws.root.clone();
+        let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Experienced, true));
+        app.workspace = Some(ws);
+        app.state.screen = Screen::Project;
+        for i in 0..100 {
+            app.state.feed.push(FeedItem::Agent { text: format!("Answer {i}."), streaming: false });
+            app.state.feed.push(FeedItem::Step { step: Step::Build, text: format!("Building {i}") });
+            app.state.feed.push(FeedItem::Work { tools: vec![(format!("tool_{i}"), Some(true)); 3], notes: Vec::new() });
+            app.state.feed.push(FeedItem::Step { step: Step::Check, text: format!("Checking {i}") });
+        }
+        app.state.feed.push(FeedItem::Agent { text: "The end.".into(), streaming: false });
+        let messages = app.state.feed.iter().filter(|i| !matches!(i, FeedItem::Step { .. } | FeedItem::Work { .. })).count();
+        let ctx = egui::Context::default();
+        CraftApp::setup_context(&ctx);
+        let laid_out = |app: &mut CraftApp, events: Vec<egui::Event>| {
+            ITEMS_LAID_OUT.with(|n| n.set(0));
+            painted(&ctx, app, events, 1);
+            ITEMS_LAID_OUT.with(std::cell::Cell::get)
+        };
+        for _ in 0..6 {
+            laid_out(&mut app, Vec::new());
+        }
+        let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let whole = laid_out(&mut app, vec![tab.clone()]);
+        assert!(whole <= messages, "{whole} items laid out for {messages} messages of {}", app.state.feed.len());
+        // Open the last run: its three items join, nothing else.
+        let first = app.state.feed.id(app.state.feed.len() - 4).unwrap();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("feed-work", &root, &first)), true));
+        let opened = laid_out(&mut app, vec![tab]);
+        assert!(opened > whole && opened <= whole + 3, "{opened} laid out with one run of three open, {whole} without");
     }
 
     #[test]
