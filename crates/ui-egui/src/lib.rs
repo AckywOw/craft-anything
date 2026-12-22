@@ -15,6 +15,7 @@ pub mod demo;
 pub mod detect_tabs;
 pub mod engine_ui;
 pub mod evidence_ui;
+pub mod feed_view;
 pub mod first_run;
 pub mod folders;
 pub mod game_files;

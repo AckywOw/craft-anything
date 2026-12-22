@@ -5689,6 +5689,9 @@ fn a_long_status_note_in_the_work_rows_stays_in_the_window() {
         a
     });
     h.run_steps(3);
+    // The finished work is one line until it's opened.
+    h.get_by_label("1 action").click();
+    h.run();
     let r = h.get_by_label_contains("first local_10b0").rect();
     eprintln!("RECT {r:?}");
     assert!(r.min.x >= 0.0 && r.max.x <= 1280.0, "the note leaves the window: {r:?}");
@@ -6454,4 +6457,165 @@ fn saved_findings_are_browsed_and_asked_about_by_keyboard() {
         h.state().state.chat.iter().any(|i| matches!(i, ChatItem::User(t) if t.starts_with("What calls this?") && t.contains("Attached:"))),
         "the message shows its attachment"
     );
+}
+
+// ---- The readable feed (R2.14) -----------------------------------------------------------------
+
+/// The demo project's feed in `mode`, with `more` done to the app, settled.
+fn readable_feed(mode: Mode, size: egui::Vec2, more: impl FnOnce(&mut CraftApp) + 'static) -> Harness<'static, CraftApp> {
+    let mut h = harness_sized(size, move || {
+        let mut a = demo::app(demo::engine(mode, true));
+        demo::fill_project(&mut a);
+        more(&mut a);
+        a
+    });
+    h.run();
+    h
+}
+
+fn expanded(h: &Harness<'static, CraftApp>, label: &str) -> Option<bool> {
+    use egui_kittest::kittest::NodeT;
+    h.get_by_label(label).accesskit_node().data().is_expanded()
+}
+
+/// A builder's message of 40 numbered lines.
+fn long_words(tag: &str) -> String {
+    (1..=40).map(|i| format!("{tag} line {i}.")).collect::<Vec<_>>().join("\n")
+}
+
+/// The work between two of the builder's messages is one line; Enter opens it in place and Space
+/// folds it, the tree says which, and the keyboard's focus stays on the line and moves on with Tab.
+#[test]
+fn finished_work_between_messages_is_one_line_that_opens_and_folds_by_keyboard() {
+    let mut h = readable_feed(Mode::Beginner, egui::vec2(1280.0, 820.0), |_| {});
+    let step = "Photographing the page and reading its layout…";
+    assert!(h.query_by_label(step).is_none(), "the steps are folded into their line");
+    assert_eq!(expanded(&h, "3 steps"), Some(false));
+    h.get_by_label("3 steps").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(expanded(&h, "3 steps"), Some(true), "Enter opens it");
+    h.get_by_label(step);
+    assert!(h.get_by_label("3 steps").is_focused(), "focus stays on the line");
+    h.key_press(egui::Key::Space);
+    h.run();
+    assert_eq!(expanded(&h, "3 steps"), Some(false), "Space folds it again");
+    assert!(h.query_by_label(step).is_none());
+    assert!(h.get_by_label("3 steps").is_focused(), "focus stays on the line");
+    h.key_press(egui::Key::Tab);
+    h.run();
+    assert!(!h.get_by_label("3 steps").is_focused(), "Tab moves on: no trap");
+}
+
+/// A finished message longer than the fold height is cut above its last line, with Show more;
+/// Show less brings the cut back. A message still arriving is never cut.
+#[test]
+fn a_long_message_is_cut_with_show_more_and_one_still_arriving_is_not() {
+    use craft_anything_ui_egui::state::FeedItem;
+    use egui_kittest::kittest::NodeT;
+    for streaming in [false, true] {
+        let tag = if streaming { "Arriving" } else { "Finished" };
+        let text = long_words(tag);
+        let mut h = readable_feed(Mode::Beginner, egui::vec2(1280.0, 820.0), move |a| a.state.feed.push(FeedItem::Agent { text, streaming }));
+        let last = format!("{tag} line 40.");
+        if streaming {
+            assert!(h.query_by_label("Show more").is_none(), "a message still arriving isn't cut");
+            continue;
+        }
+        let more = h.get_by_label("Show more");
+        assert_eq!(more.accesskit_node().data().is_expanded(), Some(false));
+        assert!(more.rect().top() < h.get_by_label(&last).rect().bottom(), "the message is cut above its last line");
+        more.click();
+        h.run();
+        assert_eq!(expanded(&h, "Show less"), Some(true));
+        assert!(h.get_by_label("Show less").rect().top() >= h.get_by_label(&last).rect().bottom() - 0.5, "the whole message shows above Show less");
+        h.get_by_label("Show less").click();
+        h.run();
+        assert!(h.get_by_label("Show more").rect().top() < h.get_by_label(&last).rect().bottom(), "cut again");
+    }
+}
+
+/// An opened run and a message shown whole stay so when an item before them goes and a new one
+/// arrives: they're kept by the items' ids, not their places.
+#[test]
+fn an_open_run_and_a_whole_message_stay_so_when_earlier_items_go_and_new_ones_arrive() {
+    use craft_anything_ui_egui::state::FeedItem;
+    let mut h = readable_feed(Mode::Beginner, egui::vec2(1280.0, 820.0), |a| a.state.feed.push(FeedItem::Agent { text: long_words("Kept"), streaming: false }));
+    // Scrolled out of view at the top, so reached by the keyboard.
+    h.get_by_label("3 steps").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.get_by_label("Show more").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!((expanded(&h, "3 steps"), expanded(&h, "Show less")), (Some(true), Some(true)), "both opened");
+    let feed = &mut h.state_mut().state.feed;
+    feed.remove(0);
+    feed.push(FeedItem::Agent { text: "One more thing.".into(), streaming: false });
+    h.run();
+    h.get_by_label("One more thing.");
+    assert_eq!(expanded(&h, "3 steps"), Some(true), "the run is still open");
+    assert_eq!(expanded(&h, "Show less"), Some(true), "the message is still whole");
+}
+
+/// The person's messages and the builder's are told apart by a mark and a name in the tree, not
+/// by colour alone: each mark is a picture named for what the speaker is, beside a different name.
+#[test]
+fn the_person_and_the_builder_have_different_names_and_marks() {
+    use egui::accesskit::Role;
+    let h = readable_feed(Mode::Beginner, egui::vec2(1280.0, 820.0), |_| {});
+    let person = h.get_by_role_and_label(Role::Image, "Person").rect();
+    let builder = h.get_by_role_and_label(Role::Image, "Builder").rect();
+    let beside = |mark: egui::Rect, name: &str| {
+        h.query_all_by_label(name)
+            .map(|n| n.rect())
+            .find(|r| (r.center().y - mark.center().y).abs() < mark.height())
+            .unwrap_or_else(|| panic!("{name} beside its mark"))
+    };
+    let you = beside(person, "You");
+    let builder_name = beside(builder, "Claude Code");
+    assert!(you.center().x > builder_name.center().x, "the person's messages sit on the trailing side");
+}
+
+/// The feed's new parts fit the smallest window and 200% zoom, in both modes and both themes:
+/// inside the window across, and none over another.
+#[test]
+fn the_readable_feed_fits_the_smallest_window_and_200_percent_in_both_modes_and_themes() {
+    use craft_anything_ui_egui::state::FeedItem;
+    use egui::accesskit::Role;
+    for mode in [Mode::Beginner, Mode::Experienced] {
+        for light in [false, true] {
+            for (size, zoom) in [(egui::vec2(760.0, 520.0), 1.0), (egui::vec2(760.0, 520.0), 2.0), (egui::vec2(1280.0, 820.0), 2.0)] {
+                let mut h = harness_sized(size, move || {
+                    let mut a = demo::app(demo::engine(mode, true));
+                    demo::fill_project(&mut a);
+                    a.state.feed.push(FeedItem::Agent { text: long_words("Fits"), streaming: false });
+                    if light {
+                        a.settings.theme = "studio-light".into();
+                    }
+                    a
+                });
+                h.ctx.set_zoom_factor(zoom);
+                h.run();
+                let case = format!("{mode:?}, light {light}, {size:?} at {zoom}x");
+                let screen = h.ctx.content_rect();
+                let rects = [
+                    h.get_by_label("3 steps").rect(),
+                    h.get_by_role_and_label(Role::Image, "Person").rect(),
+                    h.get_by_label("You").rect(),
+                    h.get_by_role_and_label(Role::Image, "Builder").rect(),
+                    h.get_by_label("Show more").rect(),
+                ];
+                for (i, r) in rects.iter().enumerate() {
+                    assert!(r.left() >= screen.left() - 0.5 && r.right() <= screen.right() + 0.5, "part {i} at {r:?} leaves {screen:?}, {case}");
+                    for (j, other) in rects.iter().enumerate().skip(i + 1) {
+                        assert!(!r.shrink(0.5).intersects(other.shrink(0.5)), "parts {i} {r:?} and {j} {other:?} overlap, {case}");
+                    }
+                }
+            }
+        }
+    }
 }

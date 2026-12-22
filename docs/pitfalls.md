@@ -1663,6 +1663,13 @@ declaration to decide that translation was requested. Missing original-language 
 unknown and keeps content comparison. Saved language choices, check-cache keys and the check
 itself must use the same workspace snapshot.
 
+**A row centred in a scroll area's open height.** The feed's speaker line used `ui.with_layout`
+with `Align::Center`; inside a vertical scroll area that layout is given the open height below the
+cursor, so the line was 8 points taller when drawn out of view than on screen, the feed's height
+cache stored the wrong one, and everything in view jumped when the keyboard made the whole feed
+draw. Give a row inside a scroll area its own height (`allocate_ui_with_layout` with the row's
+size), and test that what's in view holds still when items out of view are drawn.
+
 **An `Index` impl on a type that derefs to a slice hid slice ranges.** The project feed's `Feed`
 reads as `[FeedItem]` through `Deref`; giving it `Index<usize>` as well made `feed[a..]` fail to
 compile, because indexing stops at the first type with an `Index` impl instead of reaching the
