@@ -160,31 +160,171 @@ The largest gain, and all of it native.
 4. **Pop out.** The plan, checks and activity can each open in their own window, using the
    viewport mechanism "More detail" already has.
 
-### C. Panes the person controls
+### C. The three panes, redesigned
 
-1. Make the three columns resizable with remembered widths, and let the feed column's reading
-   width be chosen (narrow, comfortable, wide) instead of a fixed 720.
-2. Turn the side panel into tabs (Overview, Checks, Pinned, Files) instead of one long scroll,
-   each card foldable, with its folded state remembered.
-3. A focus mode that folds both side columns.
-4. Move destructive and rare actions (Delete, Duplicate, Rename, limits) into a project menu.
-5. Decide on docking separately. Full drag-and-dock (a tiling crate) is a large change with its
-   own accessibility cost; resizable columns, tabs and pop-outs give most of the benefit first.
-   Recommended: not now; revisit for the workbench once the project page has settled.
+Three panes are the right shape for this app. What is wrong is what each one holds and that the
+person cannot control them. The redesign below is derived from four principles, stated first so
+each choice can be checked against them.
+
+#### The principles, and where the page breaks them today
+
+**Frequency: what is done most must be the easiest and most obvious.** Actions on the project
+page, by how often they happen (inferred from the run loop, not measured):
+
+| How often | Action | Where it is today | Verdict |
+| --- | --- | --- | --- |
+| Every turn | Read what just happened | Feed, same weight as everything else | Not emphasised |
+| Every turn | Type and send | Prompt box | Good |
+| Every turn | Answer a question or approval | Card somewhere in the feed; open questions bottom of the right pane | Can be off screen |
+| Every turn | Open the result (site, app, game) | A button in the right pane | Far from where you read |
+| Often | See stage, likeness, stop or continue | Right pane; stop in the feed | Split in two places |
+| Sometimes | Open folder, pin a build, add pictures, switch project | Right pane list; sidebar | Fine, but mixed with rare ones |
+| Rarely | Rename, duplicate, spending and time limits, approvals policy | Always visible (right pane, under the prompt box) | Too prominent |
+| Almost never | Delete the project | Always visible, in red | Far too prominent |
+
+The page gives permanent space to the rare actions and makes two of the every-turn actions
+travel across the window.
+
+**Proximity: things that belong together sit together; a thing sits next to where it is used.**
+Broken today by: open questions in the right pane that say "answer in a message below", 300 px
+and a column away from the box they mean; status in three places (title bar pill, side panel
+stepper, feed status row); cost in the title bar and again in the side panel; "Approvals" and
+"Builder's questions" beside the prompt though they are project settings; Delete one row under
+Duplicate.
+
+**Contrast: the eye should land on the one thing that matters now.** Broken today by: every
+card having the same edge and fill; panes separated only by a hairline; "needs you" looking like
+any other card apart from an amber border; values in the side panel shown in faint text.
+
+**Motion: movement explains a change, and otherwise stays still.** Broken today by: the sidebar
+and side panel appear and vanish with no transition; the side panel teleports into the feed at
+a width threshold; a ring pulses on the current step for as long as a build runs; no setting to
+reduce motion.
+
+#### What each pane is for
+
+One job per pane, so a person knows where to look without reading.
+
+| Pane | Job | Holds | Does not hold |
+| --- | --- | --- | --- |
+| Left | Where am I: move between projects | New project, pinned builds, projects with status, Settings | Anything about the open project |
+| Centre | What is happening and what do I say | Project header, the feed, "needs you", the prompt box | Reference data, settings |
+| Right | What do I know about this project | Overview, Checks, Pinned, Files, as tabs | Actions on the project, questions, limits |
+
+A **project header** across the top of the centre pane carries what is used every turn or often:
+project name (click: project menu), one status with stage, the result button (Open site, Play),
+Stop or Continue, and the two pane toggles. This puts status in one place and the result next to
+the reading column. The project menu holds Open folder, Pin this build, Add pictures, Rename,
+Duplicate, "How this project runs" (approvals, builder's questions, limits), and Delete last,
+behind a separator.
 
 ```
-+--------+-----------+----------------------------------+------------------+
-| Projects| Outline  |  Turn 3 · Claude Code · 14:02 · 6m | Overview|Checks|  |
-|  rows   |  1 Make… |  You: add a contact form           | Pinned |Files  |  |
-|         |  2 Darker|  Prose, no box…                    |                  |
-|         |> 3 Add a…|  > 14 commands, 6 files, 1 failure |  Progress        |
-|         |          |  Prose…                            |  Likeness 93%    |
-|         |          |  [Check 2: 93%  open in Checks]    |  Pinned (2)      |
-| Settings|          |  [ Needs you: 1 question ]         |                  |
-|         |          |  [ prompt box            ] [send]  |                  |
-+--------+-----------+----------------------------------+------------------+
-   drag      fold            reading width                  drag, tabs
++----------+----------------------------------------------+-------------------+
+| [=]      | example.com v   Building · Check 2 of 6      | Overview Checks   |
+| + New    |                 [Open site] [Stop]   [<] [>] | Pinned   Files    |
+|          |----------------------------------------------|-------------------|
+| Pinned   |  Turn 3 · Claude Code · 14:02 · 6 min        | Stage             |
+|  v1 site |  You: add a contact form                     | [==|==|= |  ]     |
+|          |                                              | Study Build Check |
+| Projects |  I added the form under the card and…        |                   |
+| * example|  > 14 commands · 6 files · 1 failure         | Likeness   93%    |
+|   Snake  |  The form posts to a placeholder address…    | [=========  ]     |
+|   Notes !|  [Check 2 · 93% like the original   >]       |                   |
+|          |                                              | Usage         v   |
+|          |  ............................................| 12 min · about $3 |
+|          |  Needs you (1)        2 open questions  v    |                   |
+|          |  May I run `curl …/robots.txt`?              |                   |
+|          |  [Allow once] [Always] [Don't allow]         |                   |
+|          |  [ Ask for a change…              ] [send]   |                   |
+| Settings |  [attach]  Change it | Just ask              |                   |
++----------+----------------------------------------------+-------------------+
+  drag edge          reading width setting                 drag edge
+  [=] or [<] folds to a rail                               [>] folds away
 ```
+
+#### Collapsing and resizing, done properly
+
+- **Every pane edge drags**, with a visible grip on hover and focus, arrow keys when focused, and
+  double-click to reset. Widths are remembered (`Prefs`). Left 200 to 360; right 280 to 480.
+- **Dragging below the minimum collapses** the pane; dragging out from the edge brings it back.
+- **A toggle for each pane lives in the project header**, always in the same place, with a
+  shortcut each (for example Ctrl+B left, Ctrl+Alt+B right) and a command in the palette. The
+  left pane's current fold arrow sits inside the pane it folds, and the right pane has none.
+- **Collapsed states are useful, not blank.** Left folds to a rail of project icons with their
+  status dot (as now). Right folds away completely; its header toggle shows a dot when something
+  in it changed (a new check, a new pinned item).
+- **Narrow windows:** panes collapse by priority, right first, then left to its rail. A pane
+  opened by its toggle in a narrow window slides over the feed as a drawer and closes on Esc or a
+  click outside. The side panel is never poured into the feed.
+- **Focus mode** folds both with one key and restores the previous state.
+- **The feed's reading width** is a setting (narrow, comfortable, wide) instead of a fixed 720;
+  the column stays centred in whatever the panes leave.
+
+#### The right pane
+
+Today: seven cards in one scroll, mixing status, numbers, questions, actions, settings and a
+destructive button. Proposed: four tabs, each one kind of thing.
+
+- **Overview** (default). Top to bottom by how often it is read:
+  1. Stage as one compact horizontal bar of four segments with the current one named, in place
+     of the tall four-row stepper. It takes one line instead of a third of the pane.
+  2. Likeness: the figure large, its bar, and the change since the last check.
+  3. Usage, folded to one line ("12 min · about $3.21"); open it for tokens, plan limits and the
+     note about estimates.
+  4. Source: where it came from and what it is built with.
+  Values in normal text, labels dim; no faint paragraphs.
+- **Checks.** Each round, latest first: likeness, requirements met and not, the two screenshots.
+  Compare two rounds.
+- **Pinned.** Messages, answers and checks the person pinned.
+- **Files.** The project's folder and generated assets.
+
+Removed from the pane: the actions list and build limits (project menu), open questions (below),
+the result button (project header).
+
+#### Questions
+
+There are two kinds, and today they live in two places with two looks: a question or approval
+the build is **waiting on** (a card in the feed, which can scroll away), and **open questions**
+the builder noted but did not stop for (bottom of the right pane, read-only, answered by typing
+somewhere else).
+
+Proposed: one **"Needs you" tray docked directly above the prompt box**, because that is where
+the answer is given (proximity) and answering is an every-turn action (frequency).
+
+- **Waiting questions** show in full with their buttons, one at a time with a count if several.
+  The tray has the strongest contrast on the page while it holds one: the accent edge and a
+  raised surface, and nothing else on the page uses that treatment.
+- **Open questions** are a quiet line in the same tray ("2 open questions"), which opens the
+  list in place. Each has **Answer** (puts the question into the prompt box as the thing being
+  replied to, so the answer is tied to it) and **You decide**.
+- With nothing pending the tray is absent: no empty box.
+- The feed keeps a one-line record of each question and its answer, in the turn where it
+  happened. The right pane shows nothing about questions.
+- Arriving: the tray slides up once and is announced to screen readers. No pulsing.
+
+This also settles #3104 (the list is no longer cut at five in a 300 px column). Two stale drafts
+touch the same ground and should be closed or folded into this: #1502 (answer where listed) and
+#634 (one-click answers).
+
+#### Motion rules
+
+| Change | Motion | Time |
+| --- | --- | --- |
+| Hover, press, focus | Fade | 120 ms (as now) |
+| Pane collapse or expand, drawer | Slide, ease out; the feed's column re-centres with it | 180 ms |
+| Fold or unfold in the feed (work, long prose, a tab's card) | Height ease; nothing above it moves | 150 ms |
+| "Needs you" arrives | Slide up once | 200 ms |
+| A new feed item while reading older ones | No scroll jump; a "New activity" button appears | fade |
+| Work in progress | One spinner by the status in the project header | continuous |
+
+No other continuous animation: the pulsing step ring and the separate sweeps go. Everything
+above becomes instant when the reduced-motion setting is on, which follows the OS by default.
+
+#### Docking
+
+Full drag-and-dock (a tiling crate) is a large change with its own accessibility cost.
+Resizable, collapsible panes, tabs and pop-out windows give most of the control for a fraction
+of it. Recommended: not now; revisit for the workbench once the project page has settled.
 
 ### D. Give the visual system depth
 
@@ -232,17 +372,21 @@ the ideas, add the "open in peasant" action only if someone asks, and do not dep
 Each line is roughly one roadmap item and one PR.
 
 1. Tokens: surface levels, elevation, `info` and soft roles, contrast test widened (D1, D2, D7).
-2. One notice component; one selection style; icon rules (D3, D4, D6).
-3. Feed: time on items, turns, prose without boxes, work folded with counts (A1 to A4).
-4. Feed: outline, jump to latest, search, filters; markdown finished (A5 to A7).
-5. Resizable columns with remembered widths; reading width; focus mode (C1, C3).
-6. Side panel tabs; project menu; checks as a view (C2, C4, B3).
-7. Pinning and the decisions tray (B1, B2).
-8. Pop-out windows for plan and checks (B4).
-9. Settings as a screen with search; composer simplified (E).
-10. Reduced motion and a high-contrast theme (D8).
+2. Project header and project menu: one status, the result button, Stop or Continue, rare
+   actions and limits moved out of view (C, frequency and proximity).
+3. Panes: drag to resize, collapse with toggles and shortcuts, drawer in narrow windows,
+   remembered widths, focus mode, the motion rules and a reduced-motion setting (C, D8).
+4. The "Needs you" tray above the prompt box, with open questions in it (C, questions).
+5. Right pane as tabs: Overview rebuilt, Checks as a view (C, B3).
+6. Feed: time on items, turns, prose without boxes, work folded with counts (A1 to A4).
+7. Feed: outline, jump to latest, search, filters; markdown finished (A5 to A7).
+8. One notice component; one selection style; icon rules (D3, D4, D6).
+9. Pinning (B1) and pop-out windows for plan and checks (B4).
+10. Settings as a screen with search; composer simplified (E).
+11. A high-contrast theme (D8).
 
-Steps 1 to 4 change how the app feels most for the least risk. Steps 5 to 8 are the layout work.
+Steps 2 to 5 are the pane redesign and fix what is most wrong with the project page. Step 1
+comes first because the tray and the panes need the contrast it provides.
 
 ## Open decisions
 
