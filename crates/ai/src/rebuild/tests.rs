@@ -2348,11 +2348,11 @@ mod picking_up_a_build {
         assert_eq!(keys.get("fal"), Some("k-1"));
     }
 
-    fn try_it(b: &Bench, ws: &Workspace) -> (bool, Vec<feed::FeedItem>) {
+    fn try_it(b: &Bench, ws: &Workspace) -> (bool, feed::Feed) {
         try_with(b, ws, RunOptions::default())
     }
 
-    fn try_with(b: &Bench, ws: &Workspace, opts: RunOptions) -> (bool, Vec<feed::FeedItem>) {
+    fn try_with(b: &Bench, ws: &Workspace, opts: RunOptions) -> (bool, feed::Feed) {
         let (ok, _) = try_checking(b, ws, opts);
         (ok, feed::load(&Workspace::open(&ws.root).unwrap()))
     }

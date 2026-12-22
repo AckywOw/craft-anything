@@ -3647,7 +3647,8 @@ fn up_and_down_in_the_prompt_box_go_through_earlier_prompts() {
     assert!(wait_for_user(&mut h, "A notes app"), "the conversation is loaded before editing its presentation");
     h.run_steps(2);
     let user = |t: &str| FeedItem::User(UserItem::Text(t.into()));
-    h.state_mut().state.feed = vec![user("A notes app"), user("Make it blue\n(1 picture attached)"), user("Make it blue"), user("First line\nSecond line")];
+    h.state_mut().state.feed =
+        vec![user("A notes app"), user("Make it blue\n(1 picture attached)"), user("Make it blue"), user("First line\nSecond line")].into();
     h.state_mut().state.project_input = String::new();
     h.get_by_label("Ask for a change").focus();
     h.run_steps(2);
@@ -4700,7 +4701,7 @@ fn long_agent_answers_do_not_push_the_conversation_under_the_sidebar() {
                         a.state.chat = vec![ChatItem::Assistant { text: "Before the long answer".into(), backend: None, streaming: false }];
                     } else {
                         demo::fill_project(&mut a);
-                        a.state.feed = vec![FeedItem::Agent { text: "Before the long answer".into(), streaming: false }];
+                        a.state.feed = vec![FeedItem::Agent { text: "Before the long answer".into(), streaming: false }].into();
                     }
                     a
                 });
@@ -5376,7 +5377,8 @@ fn a_paused_build_shows_where_it_stopped() {
             FeedItem::Step { step: Step::Study, text: "Studying".into() },
             FeedItem::Step { step: Step::Build, text: "Building".into() },
             FeedItem::Paused,
-        ];
+        ]
+        .into();
         a
     });
     h.run_steps(3);

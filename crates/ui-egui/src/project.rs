@@ -5,18 +5,19 @@
 
 use crate::i18n::{tr, trf};
 use crate::make::{self, resolve_target};
-use crate::state::{FeedItem, MakeDraft, Modal, PlanStatus, PlanStep, Screen, UserItem};
+use crate::state::{Feed, FeedItem, MakeDraft, Modal, PlanStatus, PlanStep, Screen, UserItem};
 use crate::theme::{self, Tokens};
 use crate::{CraftApp, Done, chat, icons, prompt_box, widgets};
 use craft_anything_ai::AgentEvent;
 use craft_anything_ai::rebuild::activity::{Action, ActivityNow};
-use craft_anything_ai::rebuild::feed::{self, apply};
+use craft_anything_ai::rebuild::feed::{self, FeedId, apply};
 use craft_anything_ai::rebuild::{self, AppKind, KindRegistry, KindWords, Note, RebuildRun, RunEvent, RunOptions, Started, Step, Stopped, TargetKind};
 use craft_anything_engine::inbox::{Answer, Inbox, Request, RequestKind};
 use craft_anything_engine::outputs::CargoEnv;
 use craft_anything_engine::tools::project_tools::{BUILD_BUDGET_TOOL, COMMAND_LIMIT_TOOL, USAGE_RESET_TOOL};
 use craft_anything_engine::workspace::{CheckResult, Status, TargetRef, Workspace, suggest_name};
 use egui::{Color32, RichText, Ui, Vec2};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// A run that reported its end, until it is seen to have stopped.
@@ -193,13 +194,13 @@ impl CraftApp {
             };
             let ws = created.map_err(|e| e.for_people())?;
             let pictures = ws.add_references(&draft.pictures).err().map(|e| e.message);
-            let feed = if attached { feed::for_display_with(&ws, delivery_notice) } else { Vec::new() };
+            let feed = if attached { feed::for_display_with(&ws, delivery_notice) } else { Feed::new() };
             Ok(Done::Created { ws: Box::new(ws), request, backend, pictures, attached, feed })
         }));
     }
 
     /// A project from [`Self::start_make`] was made: its build starts.
-    pub(crate) fn created(&mut self, ws: Workspace, request: String, backend: String, pictures: Option<String>, attached: bool, saved_feed: Vec<FeedItem>) {
+    pub(crate) fn created(&mut self, ws: Workspace, request: String, backend: String, pictures: Option<String>, attached: bool, saved_feed: Feed) {
         self.conversation_jobs.reading = None;
         if let Some(e) = pictures {
             self.toast(format!("{} {}", tr("Couldn't add the pictures:"), e), true);
@@ -232,7 +233,8 @@ impl CraftApp {
             self.read_conversation(&ws);
             self.state.feed.push(FeedItem::User(UserItem::Text(request.clone())));
         } else {
-            self.state.feed = vec![FeedItem::User(UserItem::Text(request.clone()))];
+            // As the project's history numbers it: its first item, with no saved time.
+            self.state.feed = Feed::from(vec![FeedItem::User(UserItem::Text(request.clone()))]);
         }
         self.start_run(ws, Some(backend), message.clone(), message, Vec::new());
         // Keep an edited draft; clear it only once this request is running or queued.
@@ -501,7 +503,7 @@ impl CraftApp {
         }
     }
 
-    fn read_conversation_from(&mut self, ws: Workspace, live: Option<Vec<FeedItem>>) {
+    fn read_conversation_from(&mut self, ws: Workspace, live: Option<Feed>) {
         let from_run = live.is_some();
         let job = self.jobs.spawn(tr("Read the conversation"), false, move |_| {
             let items = match live {
@@ -523,7 +525,7 @@ impl CraftApp {
         }
     }
 
-    pub(crate) fn conversation_read(&mut self, job: u64, root: PathBuf, mut items: Vec<FeedItem>) {
+    pub(crate) fn conversation_read(&mut self, job: u64, root: PathBuf, mut items: Feed) {
         if !self.conversation_jobs.reading.as_ref().is_some_and(|read| read.job == Some(job) && read.root == root) {
             return;
         }
@@ -539,7 +541,8 @@ impl CraftApp {
         }
         // A failed start may have added an error while the worker read the existing feed.
         // The history already on screen is replaced, not appended for a second time.
-        items.extend(self.state.feed.drain(read.retained_items.min(self.state.feed.len())..));
+        // They keep their ids where the new read doesn't use them.
+        items.append(self.state.feed.split_off(read.retained_items));
         self.state.feed = items;
         if !self.state.feed.iter().any(|item| matches!(item, FeedItem::Ask { answer: None, .. })) {
             self.asking.remove(&root);
@@ -2190,8 +2193,9 @@ fn run_details(app: &mut CraftApp, ui: &mut Ui, status_row: bool) {
 #[derive(Default)]
 pub(crate) struct FeedHeights {
     key: Option<(PathBuf, [u32; 3], bool, String)>,
-    /// With the item's [`size_mark`] then: entries move when a folded checklist is replaced.
-    heights: Vec<Option<(SizeMark, f32)>>,
+    /// By the item's id, with its [`size_mark`] then, so a height stays with its item when items
+    /// before it go (a folded checklist replaced).
+    heights: HashMap<FeedId, (SizeMark, f32)>,
 }
 
 type SizeMark = (std::mem::Discriminant<FeedItem>, usize, usize);
@@ -2249,7 +2253,7 @@ fn draw_items(
     app: &mut CraftApp,
     ui: &mut Ui,
     ws: &Workspace,
-    items: &[FeedItem],
+    items: &Feed,
     ctx: &egui::Context,
     answers: &mut Vec<(String, Answer, String)>,
     retry: &mut bool,
@@ -2269,24 +2273,29 @@ fn draw_items(
     let key = (ws.root.clone(), sizes, advanced, crate::i18n::language());
     let mut heights = std::mem::take(&mut app.feed_heights);
     if heights.key.as_ref() != Some(&key) {
-        heights = FeedHeights { key: Some(key), heights: Vec::new() };
+        heights = FeedHeights { key: Some(key), heights: HashMap::new() };
     }
-    heights.heights.resize(items.len(), None);
+    // Only the items still in the conversation keep a height.
+    let mut kept = HashMap::with_capacity(items.len());
     let whole = needs_whole_feed(ui);
-    for (i, item) in items.iter().enumerate() {
+    for (i, entry) in items.entries().enumerate() {
+        let item = entry.item;
         questions_up_to(app, ui, i);
         // The last item may still be growing.
         let mark = size_mark(item).filter(|_| i + 1 < items.len());
-        if let Some((_, h)) = heights.heights[i].filter(|(m, _)| !whole && mark == Some(*m)) {
+        if let Some((m, h)) = heights.heights.get(&entry.id).copied().filter(|(m, _)| !whole && mark == Some(*m)) {
             let size = Vec2::new(width, h);
             if !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size)) {
-                // One id, as drawing it takes, so the items after it keep theirs.
+                // One id, as drawing it takes.
                 ui.allocate_space(size);
                 ui.add_space(chat::MESSAGE_GAP);
+                kept.insert(entry.id, (m, h));
                 continue;
             }
         }
-        let drawn = ui.push_id(i, |ui| match item {
+        // Keyed by the item's id, so what egui keeps for it (a folded section) stays with it
+        // when items before it go.
+        let drawn = ui.push_id(("feed item", entry.id), |ui| match item {
             FeedItem::User(text) => chat::user_bubble(ui, text.text(), false),
             FeedItem::Step { text, .. } => chat::activity_row(ui, RichText::new(text).color(t.text_dim).size(theme::SMALL)),
             FeedItem::Paused => chat::activity_row(ui, RichText::new(tr("Paused.")).color(t.text_dim).size(theme::SMALL)),
@@ -2352,9 +2361,12 @@ fn draw_items(
                     });
             }
         });
-        heights.heights[i] = size_mark(item).map(|m| (m, drawn.response.rect.height()));
+        if let Some(m) = size_mark(item) {
+            kept.insert(entry.id, (m, drawn.response.rect.height()));
+        }
         ui.add_space(chat::MESSAGE_GAP);
     }
+    heights.heights = kept;
     app.feed_heights = heights;
     questions_up_to(app, ui, usize::MAX);
 }
@@ -4506,6 +4518,54 @@ mod tests {
         assert!(frame(Vec::new(), false).0 * 2 > all);
     }
 
+    /// What egui keeps for an item (a section the person folded) is keyed by the item's id, so it
+    /// stays with that item when an item before it goes.
+    #[test]
+    fn a_folded_section_stays_folded_when_an_earlier_item_goes() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Game", "Make a game", TargetRef::None).unwrap();
+        let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Experienced, true));
+        app.workspace = Some(ws);
+        app.state.screen = Screen::Project;
+        app.state.feed.push(FeedItem::Agent { text: "Looking first.".into(), streaming: false });
+        app.state.feed.push(FeedItem::Work { tools: vec![("folded_tool".into(), Some(true))], notes: Vec::new() });
+        app.state.feed.push(FeedItem::Agent { text: "Done after.".into(), streaming: false });
+        let ctx = egui::Context::default();
+        CraftApp::setup_context(&ctx);
+        // The text shown once the frames settle, with where each piece is.
+        let mut frames = |events: Vec<egui::Event>, remove_first: bool| {
+            if remove_first {
+                app.state.feed.remove(0);
+            }
+            let mut events = Some(events);
+            let mut shown = Vec::new();
+            for _ in 0..12 {
+                let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 820.0)));
+                let raw = egui::RawInput { screen_rect, events: events.take().unwrap_or_default(), ..Default::default() };
+                let mut out = ctx.run_ui(raw, |ui| app.show(ui));
+                out.textures_delta.clear();
+                shown = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.pos + t.galley.rect.center().to_vec2())),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+            }
+            shown
+        };
+        let shown = frames(Vec::new(), false);
+        assert!(shown.iter().any(|(t, _)| t.contains("folded tool")), "a finished run of tools shows open in Advanced mode: {shown:?}");
+        let (_, at) = shown.iter().find(|(t, _)| t.starts_with("Worked through")).cloned().expect("the section's title");
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frames(vec![egui::Event::PointerMoved(at), press(true)], false);
+        assert!(!frames(vec![press(false)], false).iter().any(|(t, _)| t.contains("folded tool")), "the click folds it");
+        let shown = frames(Vec::new(), true);
+        assert!(shown.iter().any(|(t, _)| t.starts_with("Worked through")), "{shown:?}");
+        assert!(!shown.iter().any(|(t, _)| t.contains("folded tool")), "still folded after the item before it went: {shown:?}");
+    }
+
     #[test]
     fn automatically_forwarded_notes_keep_their_saved_identities() {
         use craft_anything_ai::{AiConfig, BackendConfig, BackendEntry, BackendKind};
@@ -4916,7 +4976,7 @@ mod tests {
 
     #[test]
     fn events_fold_into_a_readable_feed() {
-        let mut feed = Vec::new();
+        let mut feed = Feed::new();
         let ev = |e| RunEvent::Agent(e);
         for e in [
             RunEvent::Step { step: Step::Build, text: "Building".into() },
@@ -4965,7 +5025,7 @@ mod tests {
         let ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
         let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
         assert!(app.projects.is_empty());
-        app.created(ws.clone(), "A notes app".into(), "test-backend".into(), None, false, Vec::new());
+        app.created(ws.clone(), "A notes app".into(), "test-backend".into(), None, false, Feed::new());
         assert!(!app.projects.is_empty(), "project is added to app.projects immediately");
         assert_eq!(app.projects[0].root, ws.root);
     }

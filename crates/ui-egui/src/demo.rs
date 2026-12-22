@@ -343,7 +343,8 @@ pub fn fill_project(app: &mut CraftApp) {
             answer: None,
             submission: None,
         },
-    ];
+    ]
+    .into();
     app.facts = crate::project::Facts {
         root: ws.root.clone(),
         open_questions: vec!["May the original's logo and text be reused, or must they be placeholders?".into()],

@@ -7,7 +7,8 @@ use super::activity::{Activity, ActivityFile};
 use super::*;
 
 /// Fold one workflow event into the feed.
-pub fn apply(feed: &mut Vec<FeedItem>, e: &RunEvent) {
+/// An item updated in place (growing text, a checklist, a tool finishing, an answer) keeps its id.
+pub fn apply(feed: &mut Feed, e: &RunEvent) {
     match e {
         RunEvent::Step { step, text } => {
             end_stream(feed);
@@ -93,14 +94,14 @@ pub fn apply(feed: &mut Vec<FeedItem>, e: &RunEvent) {
     }
 }
 
-fn end_stream(feed: &mut [FeedItem]) {
+fn end_stream(feed: &mut Feed) {
     if let Some(FeedItem::Agent { streaming, .. }) = feed.last_mut() {
         *streaming = false;
     }
 }
 
 /// Share the existing card and dismissal behavior between checklist tools and native plans.
-fn update_plan(feed: &mut Vec<FeedItem>, steps: Vec<PlanStep>) {
+fn update_plan(feed: &mut Feed, steps: Vec<PlanStep>) {
     end_stream(feed);
     if feed.iter().any(|i| matches!(i, FeedItem::Plan(_))) && craft_anything_engine::feed::visible_plan(feed).is_none() {
         // The person folded the last list (#504): a new list is a new card at the end,
@@ -191,7 +192,7 @@ impl FeedLog {
         }
     }
 
-    pub(super) fn items(&self) -> &[FeedItem] {
+    pub(super) fn items(&self) -> &Feed {
         &self.feed
     }
 
@@ -221,12 +222,14 @@ impl FeedLog {
             // actually present on disk, preserving this run's unsaved events and read guard.
             // A pre-write failure must not turn the attempted reply into saved history.
             if let Ok(ws) = Workspace::open(&self.root) {
-                for saved in load(&ws) {
-                    let FeedItem::Ask { request, submission: Some(_), .. } = &saved else { continue };
+                let saved = load(&ws);
+                for entry in saved.entries() {
+                    let FeedItem::Ask { request, submission: Some(_), .. } = entry.item else { continue };
                     if let Some(local) = self.feed.iter_mut().find(|item| matches!(item, FeedItem::Ask { request: local, .. } if local.id == request.id)) {
-                        *local = saved;
+                        *local = entry.item.clone();
                     } else {
-                        self.feed.push(saved);
+                        let end = self.feed.len();
+                        self.feed.adopt(end, entry.id, entry.at_ms, entry.item.clone());
                     }
                 }
             }
@@ -422,8 +425,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let ws = Workspace::create(d.path(), "checklist", "Build a clock", TargetRef::None).unwrap();
         let mut log = FeedLog::open(&ws);
+        // The live copy and the run make their items at their own moments; one clock for both.
+        log.feed.set_clock(|| 1_000);
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut displayed = log.items().to_vec();
+        let mut displayed = log.items().clone();
         let mut parser = StreamParser::new(adapter_for("codex"));
         for (id, status) in [("first", "in_progress"), ("second", "completed")] {
             for kind in ["item.started", "item.completed"] {
@@ -445,7 +450,7 @@ mod tests {
                 for event in rx.try_iter() {
                     apply(&mut displayed, &event);
                 }
-                assert_eq!(displayed, log.items(), "live event consumers see the same accepted plan as the saved feed");
+                assert_eq!(&displayed, log.items(), "live event consumers see the same accepted plan as the saved feed");
             }
             let plan = visible_plan(log.items()).unwrap();
             assert_eq!(plan[0].status, if status == "completed" { PlanStatus::Done } else { PlanStatus::Doing });
@@ -463,10 +468,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let ws = Workspace::create(d.path(), "checklist", "Keep the plan", TargetRef::None).unwrap();
         let mut log = FeedLog::open(&ws);
+        log.feed.set_clock(|| 1_000);
         let (tx, rx) = std::sync::mpsc::channel();
         let original = vec![PlanStep { text: "Keep this step".into(), doing: "Keeping this step".into(), status: PlanStatus::Todo }];
         log.record_and_send(RunEvent::Agent(AgentEvent::PlanUpdated { steps: original.clone() }), &tx);
-        let mut displayed = log.items().to_vec();
+        let mut displayed = log.items().clone();
         rx.try_iter().for_each(drop);
         let start = |id: &str, input: Value| RunEvent::Agent(AgentEvent::ToolStarted { call_id: id.into(), tool: "build_checklist".into(), input });
         let finish = |id: &str, ok: bool| {
@@ -487,7 +493,7 @@ mod tests {
                 apply(&mut displayed, &event);
             }
             assert_eq!(visible_plan(log.items()), Some(original.as_slice()));
-            assert_eq!(displayed, log.items());
+            assert_eq!(&displayed, log.items());
         }
         // Distinct in-flight calls must not borrow each other's input or revive a failed call.
         log.record_and_send(start("pending", valid), &tx);
@@ -499,7 +505,7 @@ mod tests {
             assert!(!matches!(event, RunEvent::Agent(AgentEvent::PlanUpdated { .. })));
             apply(&mut displayed, &event);
         }
-        assert_eq!(displayed, log.items());
+        assert_eq!(&displayed, log.items());
         assert_eq!(visible_plan(log.items()), Some(original.as_slice()));
         assert_eq!(visible_plan(FeedLog::open(&ws).items()), Some(original.as_slice()), "only the accepted plan survives reopening");
     }
@@ -508,7 +514,7 @@ mod tests {
     fn malformed_codex_checklists_preserve_the_previous_plan() {
         use crate::cli_agents::{StreamParser, adapter_for};
         let mut parser = StreamParser::new(adapter_for("codex"));
-        let mut feed = Vec::new();
+        let mut feed = Feed::new();
         for event in parser.line(r#"{"type":"item.started","item":{"id":"p","type":"todo_list","items":[{"text":"Keep this step","completed":false}]}}"#) {
             apply(&mut feed, &RunEvent::Agent(event));
         }
@@ -549,7 +555,7 @@ mod tests {
         let rows: Vec<_> = log.items().iter().filter(|item| matches!(item, FeedItem::Ask { request, .. } if request.id == id)).collect();
         assert_eq!(rows.len(), 1, "a delayed relay must not revive an already answered request");
         assert!(matches!(rows[0], FeedItem::Ask { answer: Some(shown), submission: Some(saved), .. } if shown == "Blue" && saved == &submission));
-        let mut displayed = log.items().to_vec();
+        let mut displayed = log.items().clone();
         project_deliveries(&ws.root, &mut displayed);
         assert!(!displayed.iter().any(|item| matches!(item, FeedItem::Ask { request, answer: None, .. } if request.id == id)));
 
@@ -570,16 +576,16 @@ mod tests {
         let inbox = Inbox::new(ws.inbox_dir());
         let id = inbox.post(craft_anything_engine::inbox::RequestKind::Question, "Which colour?", "", vec![], true, None).unwrap();
         let mut log = FeedLog::open(&ws);
-        let before = log.items().to_vec();
+        let before = log.items().clone();
         std::fs::create_dir(ws.root.join(FEED_FILE)).unwrap();
         let result = inbox.answer_with(&id, &Answer { text: Some("Blue".into()), ..Default::default() }, "Blue", |request, submission| {
             log.persist_submission(request, "Blue", submission)
         });
         assert!(result.is_err());
-        assert_eq!(log.items(), before.as_slice());
+        assert_eq!(log.items(), &before);
         assert!(log.items().iter().any(|item| matches!(item, FeedItem::Ask { request, answer: None, submission: None } if request.id == id)));
         assert!(!ws.inbox_dir().join(format!("{id}.answer.json")).exists());
-        let mut displayed = log.items().to_vec();
+        let mut displayed = log.items().clone();
         project_deliveries(&ws.root, &mut displayed);
         assert!(!displayed.iter().any(|item| matches!(item, FeedItem::Error { message, .. } if message.contains("is saved"))));
     }
@@ -606,7 +612,7 @@ mod tests {
         assert!(matches!(&saved_reply, FeedItem::Ask { answer: Some(shown), submission: Some(_), .. } if shown == "Blue"));
         assert!(log.items().iter().any(|item| matches!(item, FeedItem::Agent { text, streaming: true } if text == "Still building.")));
         assert!(!ws.inbox_dir().join(format!("{id}.answer.json")).exists(), "the failed save still prevents publication");
-        let mut displayed = log.items().to_vec();
+        let mut displayed = log.items().clone();
         project_deliveries(&ws.root, &mut displayed);
         assert!(displayed.iter().any(|item| matches!(item, FeedItem::Ask { request, answer: None, .. } if request.id == id)));
         assert!(displayed.iter().any(|item| matches!(item, FeedItem::Error { message, .. } if message.contains("Blue") && message.contains("is saved"))));
@@ -674,7 +680,7 @@ mod tests {
             ]})
         };
         let call = |status: &str| RunEvent::Agent(AgentEvent::ToolStarted { call_id: "t".into(), tool: "TodoWrite".into(), input: todo(status) });
-        let mut feed = vec![FeedItem::User(UserItem::Text("A snake game".into()))];
+        let mut feed = Feed::from(vec![FeedItem::User(UserItem::Text("A snake game".into()))]);
         apply(&mut feed, &call("in_progress"));
         apply(&mut feed, &RunEvent::Agent(AgentEvent::TextDelta { text: "Working.".into() }));
         apply(&mut feed, &call("completed"));
@@ -711,7 +717,7 @@ mod tests {
         let todo = |status: &str| json!({"todos": [{"content": "Lay out the arena", "activeForm": "Laying out the arena", "status": status}]});
         let call = |status: &str| RunEvent::Agent(AgentEvent::ToolStarted { call_id: "t".into(), tool: "TodoWrite".into(), input: todo(status) });
         let plans = |f: &[FeedItem]| f.iter().filter(|i| matches!(i, FeedItem::Plan(_))).count();
-        let mut feed = vec![FeedItem::User(UserItem::Text("A game".into()))];
+        let mut feed = Feed::from(vec![FeedItem::User(UserItem::Text("A game".into()))]);
         apply(&mut feed, &call("in_progress"));
         apply(&mut feed, &call("completed"));
         assert_eq!(plans(&feed), 1, "updates in place while the list isn't folded");
@@ -737,7 +743,7 @@ mod tests {
         };
         let call = |status: &str| RunEvent::Agent(AgentEvent::ToolStarted { call_id: "t".into(), tool: "TodoWrite".into(), input: todo(status) });
         let steps = |f: &[FeedItem]| craft_anything_engine::feed::visible_plan(f).unwrap().to_vec();
-        let mut feed = vec![FeedItem::User(UserItem::Text("A snake game".into()))];
+        let mut feed = Feed::from(vec![FeedItem::User(UserItem::Text("A snake game".into()))]);
         apply(&mut feed, &call("in_progress"));
         apply(&mut feed, &RunEvent::Finished { ok: true, message: "Ready.".into(), paused: false });
         let after = steps(&feed);
@@ -745,14 +751,14 @@ mod tests {
         assert_eq!(after[1].status, PlanStatus::Stopped, "the step left open stops");
         assert_eq!(after[2].status, PlanStatus::Todo, "never-started steps stay as they were");
         // A paused run stops the open step too, and the next run's checklist takes the list over.
-        let mut paused = vec![FeedItem::User(UserItem::Text("A snake game".into()))];
+        let mut paused = Feed::from(vec![FeedItem::User(UserItem::Text("A snake game".into()))]);
         apply(&mut paused, &call("in_progress"));
         apply(&mut paused, &RunEvent::Finished { ok: true, message: "Paused.".into(), paused: true });
         assert!(steps(&paused).iter().any(|s| s.status == PlanStatus::Stopped), "pausing stops the open step too");
         apply(&mut paused, &call("in_progress"));
         assert!(steps(&paused).iter().any(|s| s.status == PlanStatus::Doing), "the next run's checklist takes over");
         // No checklist: nothing to mark, nothing to lose.
-        let mut bare = vec![FeedItem::User(UserItem::Text("A game".into()))];
+        let mut bare = Feed::from(vec![FeedItem::User(UserItem::Text("A game".into()))]);
         apply(&mut bare, &RunEvent::Finished { ok: true, message: "Ready.".into(), paused: false });
         assert!(matches!(bare.last(), Some(FeedItem::User(_))));
     }
@@ -775,5 +781,61 @@ mod tests {
         record_answer(&ws, &q, "Yes").unwrap();
         log.record(&RunEvent::Finished { ok: true, message: "Ready.".into(), paused: false });
         assert!(load(&ws).iter().any(|i| matches!(i, FeedItem::Ask { answer: Some(a), .. } if a == "Yes")));
+    }
+
+    /// An item the run updates in place (streamed text, a run of tools, the checklist, an
+    /// answered question) keeps its id; a new item, and the new card that replaces a folded
+    /// checklist, get ids of their own, and replacing that card moves no other item's id.
+    #[test]
+    fn items_updated_in_place_keep_their_ids_and_new_items_get_new_ones() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "x", "A game", TargetRef::None).unwrap();
+        let inbox = Inbox::new(ws.inbox_dir());
+        let question = inbox.post(craft_anything_engine::inbox::RequestKind::Question, "Blue?", "", vec![], true, None).unwrap();
+        let request = inbox.pending().into_iter().find(|r| r.id == question).unwrap();
+        let todo = |status: &str| json!({"todos": [{"content": "Lay out the arena", "activeForm": "Laying out the arena", "status": status}]});
+        let plan = |status: &str| RunEvent::Agent(AgentEvent::ToolStarted { call_id: "t".into(), tool: "TodoWrite".into(), input: todo(status) });
+        let tool = |name: &str| RunEvent::Agent(AgentEvent::ToolStarted { call_id: name.into(), tool: name.into(), input: Value::Null });
+        let id_of = |feed: &Feed, kind: fn(&FeedItem) -> bool| feed.iter().position(kind).and_then(|i| feed.id(i)).unwrap();
+        let mut feed = Feed::from(vec![FeedItem::User(UserItem::Text("A game".into()))]);
+
+        apply(&mut feed, &plan("in_progress"));
+        let checklist = id_of(&feed, |i| matches!(i, FeedItem::Plan(_)));
+        apply(&mut feed, &RunEvent::Agent(AgentEvent::TextDelta { text: "Lay".into() }));
+        let words = id_of(&feed, |i| matches!(i, FeedItem::Agent { .. }));
+        apply(&mut feed, &RunEvent::Agent(AgentEvent::TextDelta { text: "ing out.".into() }));
+        apply(&mut feed, &tool("Write"));
+        let work = id_of(&feed, |i| matches!(i, FeedItem::Work { .. }));
+        apply(&mut feed, &tool("Bash"));
+        apply(
+            &mut feed,
+            &RunEvent::Agent(AgentEvent::ToolFinished { call_id: "Write".into(), tool: "Write".into(), ok: true, summary: String::new(), evidence_id: None }),
+        );
+        apply(&mut feed, &plan("completed"));
+        apply(&mut feed, &RunEvent::Ask(request.clone()));
+        let asked = id_of(&feed, |i| matches!(i, FeedItem::Ask { .. }));
+        answered(&mut feed, &request.id, "Yes");
+        let first = feed.clone();
+        assert!(matches!(&feed[feed.position(words).unwrap()], FeedItem::Agent { text, .. } if text == "Laying out."), "{feed:?}");
+        assert!(matches!(&feed[feed.position(work).unwrap()], FeedItem::Work { tools, .. } if tools.len() == 2), "{feed:?}");
+        assert!(matches!(visible_plan(&feed), Some(p) if p[0].status == PlanStatus::Done), "{feed:?}");
+        assert!(matches!(&feed[feed.position(asked).unwrap()], FeedItem::Ask { answer: Some(a), .. } if a == "Yes"), "{feed:?}");
+        assert_eq!(feed.len(), 5, "each update changed its item, not added one: {feed:?}");
+
+        // The person folds the checklist; the builder's next one is a new card at the end.
+        assert!(dismiss_plan(&mut feed));
+        apply(&mut feed, &plan("in_progress"));
+        let replaced = id_of(&feed, |i| matches!(i, FeedItem::Plan(_)));
+        assert_ne!(replaced, checklist, "a new card, not the folded one");
+        for id in [words, work, asked] {
+            assert!(
+                feed.position(id).is_some() && feed[feed.position(id).unwrap()] == first[first.position(id).unwrap()],
+                "{id:?} stays with its item: {feed:?}"
+            );
+        }
+        apply(&mut feed, &RunEvent::Step { step: Step::Check, text: "checking".into() });
+        let ids: Vec<FeedId> = feed.entries().map(|e| e.id).collect();
+        assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len(), "{feed:?}");
+        assert!(!first.entries().any(|e| e.id == ids[ids.len() - 1]), "a new item never takes an id used before: {feed:?}");
     }
 }

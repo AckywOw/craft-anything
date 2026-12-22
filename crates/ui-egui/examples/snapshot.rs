@@ -520,7 +520,8 @@ fn main() {
                         text: "Your snake game is ready: arrow keys to steer, eat the dots to grow, and the speed goes up as you score.".into(),
                         streaming: false,
                     },
-                ];
+                ]
+                .into();
                 a.workspace = Some(ws);
                 a.state.screen = Screen::Project;
                 a

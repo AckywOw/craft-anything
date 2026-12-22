@@ -21,8 +21,19 @@ is `crates/engine/src/versioned.rs`.
 | `<project>/pinned/<n>/pin.json` | `engine::pins` (`Pin`) | `PIN_VERSION` = 3 (`version`; missing = 1, any other value that is not a whole number is refused; 2 records the selected program for a copied direct launch; 3 marks a website's pin, `site`) | brought forward | read as far as its fields are known, never written over (renaming is refused) |
 | `<folder>/standin.json` | `engine::tools::standin_tools` (`analysis::standin::StandIn`; written only by `web_standin_build`) | `STANDIN_VERSION` = 2 (`version`, required; 2 adds each sample's place in the recording, `order`, and `write` for an answer to a write; a version-1 file has neither: its answers replay in turn, and a write gets each one once) | brought forward | refused, with "update Craft Anything", and never written over |
 | `<folder>/craft-pseudocode-export.json` | `engine::tools::program_facts_tools` (`ExportState`; written by `native_source_folder_write`) | `EXPORT_STATE_VERSION` = 2 (`version`, required; 2 records the source of each function) | version 1 records migrate as built-in code, preserving completed files | refused and never written over |
-| `<project>/feed.json` | `engine::feed` (written by the run and answer clients) | `FEED_VERSION` = 6 (`{version, items}`; a bare list = 0; 4 adds `PlanDismissed`; 5 stops open steps at a run's end; 6 adds optional `Ask.submission` delivery identity) | older answers retain their legacy meaning with no submission identity; saved as current | never written over; the conversation is rebuilt from the project for display |
+| `<project>/feed.json` | `engine::feed` (written by the run and answer clients) | `FEED_VERSION` = 7 (`{version, next_id, items: [{id, at_ms, item}]}`; up to 6 `{version, items: [item]}`; a bare list = 0; 4 adds `PlanDismissed`; 5 stops open steps at a run's end; 6 adds optional `Ask.submission` delivery identity; 7 gives each item an id and the time it was made) | older answers retain their legacy meaning with no submission identity; items from before 7 are numbered from 1 in order with no time (`at_ms: null`), and saved as current with those ids | never written over; the conversation is rebuilt from the project for display |
 | `<project>/inbox/<id>.delivery.json` | `engine::inbox::delivery` (written while holding the request's sidecar OS lock) | `format = "craft-anything-inbox-delivery"`, `version = 1`; request id, submission hash, answer hash and `staged`/`delivered` state | absent means no receipt, not proof of delivery | unsupported, malformed, linked, non-regular and oversized records are preserved and the submission is refused |
+
+Each item's `id` is unique within the project and stays with the item for its whole life: it
+is kept when the item changes in place (streamed words, a checklist, an answered question),
+when items before it are removed, and across saves. `next_id` is the id the next new item gets,
+so an id freed by a removed item is never given again. `at_ms` is when the item was first made,
+in milliseconds since 1970 (UTC), or `null` when that isn't known; it is never guessed. Ids and
+times are whole numbers up to 2^53 - 1. A missing, duplicated, non-numeric or larger id loads
+with a new id after the largest kept one, in file order, and a time that isn't such a number
+loads as unknown, so a damaged entry keeps its conversation. A writer that merges another
+writer's saved rows keeps their ids unless it already gave the same id to an item of its own.
+The `project_show` tool returns conversation items in the same `{id, at_ms, item}` shape.
 
 A saved `User` message with pictures is `{text, pictures: [paths]}`, where the pictures are the
 copies in the project's `attachments/`; one without pictures stays the plain string earlier

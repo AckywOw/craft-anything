@@ -323,8 +323,8 @@ impl AnswerSender {
     }
 
     /// Project a clone on a worker. Release the in-memory mutex before reading receipt files.
-    pub fn display_feed(&self) -> Vec<feed::FeedItem> {
-        let mut items = self.feed.lock().unwrap_or_else(PoisonError::into_inner).items().to_vec();
+    pub fn display_feed(&self) -> feed::Feed {
+        let mut items = self.feed.lock().unwrap_or_else(PoisonError::into_inner).items().clone();
         feed::project_deliveries(&self.root, &mut items);
         items
     }
@@ -567,23 +567,23 @@ impl RebuildRun {
 
     /// The project's conversation as the run has it now, for showing a project that is already
     /// building. Events not yet polled are in it, so they're dropped from the queue.
-    pub fn feed_now(&mut self) -> Vec<feed::FeedItem> {
+    pub fn feed_now(&mut self) -> feed::Feed {
         let feed = self.feed.lock().unwrap_or_else(PoisonError::into_inner);
         while self.rx.try_recv().is_ok() {}
-        feed.items().to_vec()
+        feed.items().clone()
     }
 
     /// A UI snapshot that never waits for a writer holding the in-memory feed during a save.
     /// Retry on a later frame when busy; no events are drained until the snapshot is obtained.
     /// The returned events already appear in the items: apply their nonvisual bookkeeping
     /// exactly once, without replaying them into the displayed conversation.
-    pub fn try_snapshot(&mut self) -> Option<(Vec<feed::FeedItem>, Vec<RunEvent>)> {
+    pub fn try_snapshot(&mut self) -> Option<(feed::Feed, Vec<RunEvent>)> {
         let feed = match self.feed.try_lock() {
             Ok(feed) => feed,
             Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return None,
         };
-        let items = feed.items().to_vec();
+        let items = feed.items().clone();
         let events = self.rx.try_iter().collect();
         Some((items, events))
     }

@@ -51,7 +51,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             id: "project_show",
             title: "Show a project",
-            summary: "One project: its request, target, stack, status, checks, questions still waiting for an answer, and its conversation (paged with offset/limit, newest last).",
+            summary: "One project: its request, target, stack, status, checks, questions still waiting for an answer, and its conversation (paged with offset/limit, newest last): each item as `{id, at_ms, item}`, where `id` stays the item's for its whole life and `at_ms` is when it was made (milliseconds since 1970, UTC; null when it isn't known, as for items saved before Craft Anything recorded it).",
             beginner: "Shows one project and what happened in it.",
             toolset: Toolset::Projects,
             effects: Effects::READ_ONLY,
@@ -858,7 +858,7 @@ fn project_show(_ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolErr
     let items = feed::for_display(&ws);
     let limit = p.limit.unwrap_or(MAX_ITEMS).clamp(1, MAX_ITEMS);
     let offset = p.offset.unwrap_or_else(|| items.len().saturating_sub(limit)).min(items.len());
-    let page: Vec<&feed::FeedItem> = items.iter().skip(offset).take(limit).collect();
+    let page: Vec<feed::FeedEntry<'_>> = items.entries().skip(offset).take(limit).collect();
     let mut out = summary(&ws);
     if let Some(o) = out.as_object_mut() {
         o.insert("checks".into(), json!(ws.manifest.checks));
@@ -1003,6 +1003,13 @@ mod tests {
             matches!(items.as_slice(), [feed::FeedItem::User(a), feed::FeedItem::Step { step: Step::Done, text }] if a.text() == "A website" && text == CALLED_DONE),
             "{items:?}"
         );
+        // The tools see each item's id and time as the app does: the request rebuilt from the
+        // manifest has no known time, the step just added has one.
+        let show = e.call("project_show", json!({"project": ws.root}), CallOptions::new(Caller::Cli)).unwrap().to_json();
+        let shown = show["result"]["conversation"]["items"].as_array().unwrap();
+        assert_eq!(shown.iter().map(|i| i["id"].as_u64()).collect::<Vec<_>>(), items.entries().map(|e| Some(e.id.get())).collect::<Vec<_>>(), "{show}");
+        assert!(shown[0]["at_ms"].is_null() && shown[0]["item"]["User"] == "A website", "{show}");
+        assert!(shown[1]["at_ms"].is_u64(), "{show}");
         let err = e.call("project_build_finish", json!({"project": d.path().join("nope")}), CallOptions::new(Caller::Cli)).unwrap_err();
         assert!(err.message.contains("isn't a project folder"), "{err:?}");
     }
@@ -1022,7 +1029,7 @@ mod tests {
 
         let show = call("project_show", json!({"project": ws.root})).unwrap();
         assert_eq!(show["questions"][0]["id"], q.as_str());
-        assert_eq!(show["conversation"]["items"][0]["User"], "A snake game");
+        assert_eq!(show["conversation"]["items"][0]["item"]["User"], "A snake game");
 
         let r = call("project_inbox_answer", json!({"project": ws.root, "id": q, "choice": "Blue"})).unwrap();
         assert_eq!(r["shown"], "Blue");
