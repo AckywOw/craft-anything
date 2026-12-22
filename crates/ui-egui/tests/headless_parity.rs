@@ -187,6 +187,10 @@ const ACTIONS: &[Action] = &[
     a("Needs you › Show more open questions", "unfold the open questions past the first five", UiOnly("view state kept in memory; the list is the project investigation's unresolved unknowns")),
     a("Project feed › Show more", "show a long message whole, or cut again",   UiOnly("view state kept in memory; project_show gives each message's whole text")),
     a("Project feed › Jump to latest", "scroll the feed back to its newest item", UiOnly("scrolling; project_show gives every item")),
+    a("Sidebar › its tab, and the palette's Fold or Show the sidebar", "fold the sidebar to icons or show it again (over the page in a narrow window)", UiOnly("window layout kept in this app's own preferences; nothing a headless caller sees changes")),
+    a("Side panel › its tab, and the palette's Fold or Show the side panel", "fold a project's side panel away or show it again (over the feed in a narrow window)", UiOnly("window layout kept in this app's own preferences; project_show gives what the panel shows")),
+    a("Sidebar and side panel › their edges", "make a pane wider or narrower, or give it its usual width", UiOnly("window layout kept in this app's own preferences")),
+    a("Sidebar › Light, Dark", "the light or the dark theme, from the sidebar",  UiOnly("the Theme setting Settings has (settings_set theme also works)")),
 ];
 
 /// `CraftApp` methods that aren't person-facing actions: callbacks, polling, drawing, helpers.

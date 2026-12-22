@@ -498,6 +498,19 @@ pub struct UiState {
     /// The person folded the sidebar to icons (it also folds by itself in a narrow window).
     #[serde(default)]
     pub sidebar_folded: bool,
+    /// How wide the person made the sidebar (`crate::panes`).
+    #[serde(default = "sidebar_width")]
+    pub sidebar_width: f32,
+    /// The person folded a project's side panel away.
+    #[serde(default)]
+    pub side_folded: bool,
+    /// How wide the person made a project's side panel.
+    #[serde(default = "side_width")]
+    pub side_width: f32,
+    /// What the panes are doing this frame: which one is open over the page, which have no room
+    /// beside it.
+    #[serde(skip)]
+    pub panes: crate::panes::Live,
     /// The sidebar's Pinned section is folded away.
     #[serde(default)]
     pub pins_collapsed: bool,
@@ -699,6 +712,14 @@ impl PluginForm {
     }
 }
 
+fn sidebar_width() -> f32 {
+    crate::panes::SIDEBAR.default
+}
+
+fn side_width() -> f32 {
+    crate::panes::SIDE.default
+}
+
 impl Default for UiState {
     fn default() -> Self {
         UiState {
@@ -737,6 +758,10 @@ impl Default for UiState {
             unsent: BTreeMap::new(),
             rename_input: String::new(),
             sidebar_folded: false,
+            sidebar_width: sidebar_width(),
+            side_folded: false,
+            side_width: side_width(),
+            panes: Default::default(),
             pins_collapsed: false,
             just_ask: false,
             plan_height: None,

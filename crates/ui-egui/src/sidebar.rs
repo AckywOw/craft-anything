@@ -1,120 +1,134 @@
 //! The left sidebar on the Simple screens: New project (make something, or just look inside
-//! something), pinned builds (`crate::pins`), your projects, and Settings. Chrome background, quiet section captions, rounded rows with a soft
-//! fill on the one that's open.
+//! something), pinned builds (`crate::pins`), your projects, and at the bottom the light or dark
+//! switch and Settings. Chrome background, quiet section captions, rounded rows with a soft fill
+//! on the one that's open. It folds to icons, and is resized, from its edge (`crate::panes`).
 
 use crate::i18n::tr;
 use crate::make::{ago, status_shown};
 use crate::state::Screen;
-use crate::theme::{self, Tokens};
+use crate::theme::{self, ControlSize, ThemeKind, Tokens};
 use crate::{CraftApp, icons, widgets};
 use egui::{RichText, Sense, Ui, Vec2};
 
-pub const WIDTH: f32 = 248.0;
 /// Folded to icons.
 pub const FOLDED: f32 = 56.0;
-/// Below this window width the sidebar folds by itself, leaving the room to the screen.
-const FOLD_BELOW: f32 = 900.0;
-
-/// Folded: by the person, or because the window is narrow.
-pub fn folded(app: &CraftApp, ctx: &egui::Context) -> bool {
-    app.state.sidebar_folded || ctx.content_rect().width() < FOLD_BELOW
-}
-
-pub fn width(app: &CraftApp, ctx: &egui::Context) -> f32 {
-    if folded(app, ctx) { FOLDED } else { WIDTH }
-}
 const ROW_H: f32 = 34.0;
 /// Room above the first row and below Settings.
 const EDGE: f32 = 14.0;
+/// The light or dark switch's height.
+const THEME_H: f32 = ControlSize::Medium.height();
 
-pub fn show(app: &mut CraftApp, ui: &mut Ui) {
+/// The sidebar's contents, folded to icons (`fold`) or with their names.
+pub fn show(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
     let t = Tokens::get(ui.ctx());
-    let fold = folded(app, ui.ctx());
     ui.data_mut(|d| d.insert_temp(egui::Id::unique("sidebar-folded"), fold));
     let w = ui.available_width();
-    // Settings sits at the bottom under a rule, as far from the window's edge as New project is
-    // from the title bar; everything else scrolls above it.
+    // The theme switch and Settings sit at the bottom under a rule, Settings as far from the
+    // window's edge as New project is from the title bar; everything else scrolls above them.
     let gap = ui.spacing().item_spacing.y;
-    let top_h = (ui.available_height() - (gap + 10.0 + ROW_H + EDGE)).max(120.0);
-    ui.allocate_ui_with_layout(Vec2::new(w, top_h), egui::Layout::top_down(egui::Align::Min), |ui| {
-        ui.set_min_height(top_h);
-        ui.add_space(EDGE);
-        // Fold to icons, or open again (a narrow window keeps it folded).
-        let narrow = ui.ctx().content_rect().width() < FOLD_BELOW;
-        if !narrow {
-            let (icon, tip) = if fold { ("chevron-right", "Show the sidebar") } else { ("chevron-left", "Fold the sidebar") };
-            // Over the row icons when folded, in the corner when open.
-            let layout = if fold { egui::Layout::top_down(egui::Align::Center) } else { egui::Layout::right_to_left(egui::Align::Min) };
-            ui.with_layout(layout, |ui| {
-                if icons::button(ui, icon, theme::ControlSize::Small, false, tip).clicked() {
-                    app.state.sidebar_folded = !fold;
-                }
-            });
-        }
-        let home = app.state.screen == Screen::Home;
-        if row(ui, "plus", "New project", None, home).clicked() {
-            app.state.screen = Screen::Home;
-        }
-        // Advanced mode's workbench sits beside the projects, so builds stay in sight.
-        if !app.beginner() && row(ui, "microscope", "Workbench", None, false).clicked() {
-            app.state.screen = Screen::Workbench;
-            app.ensure_rail_loaded();
-        }
-        section_gap(ui, fold, 18.0);
-        // Pinned builds, between the screens and the projects, to open in one click.
-        crate::pins::section(app, ui, fold);
-        // Folded, the heading's words don't fit: the rule and the icon stay, on the same line, so
-        // nothing moves when the sidebar folds.
-        let refresh = |ui: &mut Ui| icons::button(ui, "refresh-cw", theme::ControlSize::Small, false, "Look for projects again").clicked();
-        let again = if fold {
-            centred_row(ui, 22.0, refresh)
-        } else {
-            ui.horizontal(|ui| {
-                ui.add_space(theme::space::MD);
-                widgets::caption(ui, "Projects");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), refresh).inner
-            })
-            .inner
-        };
-        if again {
-            app.refresh_projects();
-        }
-        ui.add_space(theme::space::XS);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            if app.projects.is_empty() && !fold {
-                egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 8, top: 2, bottom: 2 }).show(ui, |ui| {
-                    ui.label(RichText::new(tr("Nothing made yet. What you make shows up here.")).color(t.text_faint).size(theme::SMALL));
-                });
-                return;
-            }
-            let open_root = (app.state.screen == Screen::Project).then(|| app.workspace.as_ref().map(|w| w.root.clone())).flatten();
-            let mut open = None;
-            for ws in app.projects.clone().iter() {
-                let m = &ws.manifest;
-                let (label, fg, _) = status_shown(app, ws, &t);
-                // What needs the person is said in words, not only a dot.
-                let urgent = matches!(label, "Needs you" | "Interrupted");
-                let r = row(ui, crate::make::project_icon(m), &m.name, Some((fg, label, urgent)), open_root.as_ref() == Some(&ws.root)).on_hover_text(format!(
-                    "{} · {}",
-                    m.request,
-                    ago(m.updated_ms)
-                ));
-                // Right-click: rename, duplicate or delete it.
-                r.context_menu(|ui| crate::manage::menu(app, ui, ws));
-                if r.clicked() {
-                    open = Some(ws.clone());
-                }
-            }
-            if let Some(ws) = open {
-                app.open_workspace(ws);
-            }
-        });
-    });
+    // In the smallest window at 200% the rows above are cut short before the switch and Settings
+    // are pushed out of the window.
+    let top_h = (ui.available_height() - (gap + 10.0 + THEME_H + gap + ROW_H + EDGE)).max(0.0);
+    let top = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(w, top_h));
+    let mut list = ui.new_child(egui::UiBuilder::new().max_rect(top).layout(egui::Layout::top_down(egui::Align::Min)));
+    list.set_clip_rect(top.intersect(ui.clip_rect()));
+    rows(app, &mut list, fold);
+    ui.advance_cursor_after_rect(top);
     ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top() + 1.0, egui::Stroke::new(1.0, t.separator));
     ui.add_space(theme::space::MD);
+    theme_switch(app, ui, fold);
     if row(ui, "settings", "Settings", None, app.state.settings_open).clicked() {
         app.state.settings_open = !app.state.settings_open;
     }
+}
+
+/// Everything above the rule: New project, the workbench, pinned builds and the projects.
+fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
+    let t = Tokens::get(ui.ctx());
+    ui.add_space(EDGE);
+    let home = app.state.screen == Screen::Home;
+    if row(ui, "plus", "New project", None, home).clicked() {
+        app.state.screen = Screen::Home;
+    }
+    // Advanced mode's workbench sits beside the projects, so builds stay in sight.
+    if !app.beginner() && row(ui, "microscope", "Workbench", None, false).clicked() {
+        app.state.screen = Screen::Workbench;
+        app.ensure_rail_loaded();
+    }
+    section_gap(ui, fold, 18.0);
+    // Pinned builds, between the screens and the projects, to open in one click.
+    crate::pins::section(app, ui, fold);
+    // Folded, the heading's words don't fit: the rule and the icon stay, on the same line, so
+    // nothing moves when the sidebar folds.
+    let refresh = |ui: &mut Ui| icons::button(ui, "refresh-cw", theme::ControlSize::Small, false, "Look for projects again").clicked();
+    let again = if fold {
+        centred_row(ui, 22.0, refresh)
+    } else {
+        ui.horizontal(|ui| {
+            ui.add_space(theme::space::MD);
+            widgets::caption(ui, "Projects");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), refresh).inner
+        })
+        .inner
+    };
+    if again {
+        app.refresh_projects();
+    }
+    ui.add_space(theme::space::XS);
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        if app.projects.is_empty() && !fold {
+            egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 8, top: 2, bottom: 2 }).show(ui, |ui| {
+                ui.label(RichText::new(tr("Nothing made yet. What you make shows up here.")).color(t.text_faint).size(theme::SMALL));
+            });
+            return;
+        }
+        let open_root = (app.state.screen == Screen::Project).then(|| app.workspace.as_ref().map(|w| w.root.clone())).flatten();
+        let mut open = None;
+        for ws in app.projects.clone().iter() {
+            let m = &ws.manifest;
+            let (label, fg, _) = status_shown(app, ws, &t);
+            // What needs the person is said in words, not only a dot.
+            let urgent = matches!(label, "Needs you" | "Interrupted");
+            let r = row(ui, crate::make::project_icon(m), &m.name, Some((fg, label, urgent)), open_root.as_ref() == Some(&ws.root)).on_hover_text(format!(
+                "{} · {}",
+                m.request,
+                ago(m.updated_ms)
+            ));
+            // Right-click: rename, duplicate or delete it.
+            r.context_menu(|ui| crate::manage::menu(app, ui, ws));
+            if r.clicked() {
+                open = Some(ws.clone());
+            }
+        }
+        if let Some(ws) = open {
+            app.open_workspace(ws);
+        }
+    });
+}
+
+/// Light or dark, apart from Settings: a switch with both, or folded, one button that flips it.
+/// It sets the same theme setting Settings does; Settings also offers following the system.
+fn theme_switch(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
+    let light = app.theme_kind() == ThemeKind::StudioLight;
+    let pick = if fold {
+        let icon = if light { "moon" } else { "sun" };
+        let flip =
+            |ui: &mut Ui| icons::button(ui, icon, ControlSize::Medium, false, if light { "Switch to the dark theme" } else { "Switch to the light theme" });
+        centred_row(ui, THEME_H, |ui| flip(ui).clicked()).then_some(!light)
+    } else {
+        let (light_label, dark_label) = (tr("Light"), tr("Dark"));
+        let options = [widgets::Segment { icon: Some("sun"), label: &light_label }, widgets::Segment { icon: Some("moon"), label: &dark_label }];
+        widgets::segmented_icons(ui, &options, usize::from(!light), ControlSize::Medium, ui.available_width()).map(|i| i == 0)
+    };
+    if let Some(light) = pick {
+        set_light(app, light);
+    }
+}
+
+/// The light theme or the dark one, chosen explicitly (not following the system any more).
+pub(crate) fn set_light(app: &mut CraftApp, light: bool) {
+    app.settings.theme = if light { ThemeKind::StudioLight } else { ThemeKind::Studio }.id().into();
+    app.settings_changed();
 }
 
 /// A folded section's heading: a row as tall as the open one, with something `width` wide centred.

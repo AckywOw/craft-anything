@@ -2,6 +2,7 @@
 //! params form generated from its schema.
 
 use crate::i18n::tr;
+use crate::panes::{self, Pane};
 use crate::state::Screen;
 use crate::theme::{self, Tokens};
 use crate::{CraftApp, Pick, Route, icons, schema_form, widgets};
@@ -24,6 +25,11 @@ pub(crate) enum AppCommand {
     DuplicateProject,
     ProjectLimits,
     DeleteProject,
+    /// The panes, as their tabs fold and show them (`crate::panes`).
+    FoldSidebar,
+    ShowSidebar,
+    FoldSidePanel,
+    ShowSidePanel,
 }
 
 const APP_COMMANDS: &[(AppCommand, &str, &str)] = &[
@@ -40,6 +46,10 @@ const APP_COMMANDS: &[(AppCommand, &str, &str)] = &[
     (AppCommand::DuplicateProject, "Duplicate this project", "copy"),
     (AppCommand::ProjectLimits, "This project's build limits…", "gauge"),
     (AppCommand::DeleteProject, "Delete this project…", "trash-2"),
+    (AppCommand::FoldSidebar, "Fold the sidebar", "chevron-left"),
+    (AppCommand::ShowSidebar, "Show the sidebar", "chevron-right"),
+    (AppCommand::FoldSidePanel, "Fold the side panel", "chevron-right"),
+    (AppCommand::ShowSidePanel, "Show the side panel", "chevron-left"),
 ];
 
 enum Entry {
@@ -243,9 +253,8 @@ pub(crate) fn run_app_command(app: &mut CraftApp, c: AppCommand) {
             app.set_deep(on);
         }
         AppCommand::ToggleTheme => {
-            let next = if app.theme_kind() == theme::ThemeKind::Studio { theme::ThemeKind::StudioLight } else { theme::ThemeKind::Studio };
-            app.settings.theme = next.id().into();
-            app.settings_changed();
+            let light = app.theme_kind() == theme::ThemeKind::Studio;
+            crate::sidebar::set_light(app, light);
         }
         AppCommand::Settings => app.state.settings_open = true,
         AppCommand::ExportReport => app.export_report(),
@@ -258,6 +267,10 @@ pub(crate) fn run_app_command(app: &mut CraftApp, c: AppCommand) {
         AppCommand::NeedsYou if app.state.screen == Screen::Project && app.workspace.is_some() => app.state.focus_needs_you = true,
         AppCommand::NeedsYou => app.toast(tr("Nothing needs you right now."), false),
         AppCommand::RenameProject | AppCommand::DuplicateProject | AppCommand::ProjectLimits | AppCommand::DeleteProject => project_command(app, c),
+        AppCommand::FoldSidebar | AppCommand::ShowSidebar => panes::set_open(app, Pane::Sidebar, c == AppCommand::ShowSidebar),
+        // The side panel is a project's: away from one there is nothing to show.
+        AppCommand::FoldSidePanel | AppCommand::ShowSidePanel if app.state.screen != Screen::Project => app.toast(tr("Open a project first."), true),
+        AppCommand::FoldSidePanel | AppCommand::ShowSidePanel => panes::set_open(app, Pane::Side, c == AppCommand::ShowSidePanel),
     }
 }
 

@@ -1439,12 +1439,15 @@ fn a_finished_build_can_be_pinned_and_opened_from_the_sidebar() {
     assert_eq!(h.get_by_label("Snake · pin 1").rect().top(), pin.top());
     let folded_refresh = h.get_by_label("Look for projects again").rect();
     assert_eq!(folded_refresh.top(), refresh.top(), "the refresh button stays, on the same line");
-    // Everything is centred on the row icons.
+    // Everything is centred on the row icons; the tab that shows the sidebar again sits on its edge.
     let row = h.get_by_label("New project").rect().center().x;
-    for name in ["Show the sidebar", "Pinned builds", "Look for projects again"] {
+    for name in ["Pinned builds", "Look for projects again"] {
         let x = h.get_by_label(name).rect().center().x;
         assert!((x - row).abs() <= 1.0, "{name} is at {x}, the rows at {row}");
     }
+    let tab = h.get_by_label("Show the sidebar").rect();
+    let edge = h.get_by_label("New project").rect().right();
+    assert!(tab.left() < edge + 12.0 && tab.right() > edge, "the tab {tab:?} is on the folded sidebar's edge, past its rows at {edge}");
     // The section folds here too, as it does open.
     h.get_by_label("Pinned builds").click();
     h.run_steps(2);
@@ -4612,7 +4615,7 @@ fn the_open_questions_past_the_first_five_unfold_in_place() {
     h.get_by_label("Show fewer").click();
     h.run_steps(10);
     assert!(h.query_by_label("Open question number 6?").is_none(), "folded again");
-    // Unfolded, they stay unfolded when the window narrows and the details move above the feed.
+    // Unfolded, they stay unfolded when the window narrows and the details fold to a tab.
     h.get_by_label("Show 2 more").click();
     h.run_steps(10);
     h.set_size(egui::vec2(760.0, 820.0));
@@ -4620,11 +4623,12 @@ fn the_open_questions_past_the_first_five_unfold_in_place() {
     h.run_steps(5);
     h.get_by_label("Open question number 6?");
     h.get_by_label("Show fewer");
-    // The details above the feed don't list them a second time.
-    h.get_by_label("Project details").focus();
+    // The details, opened over the feed, don't list them a second time.
+    h.get_by_label("Show the side panel").focus();
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(10);
+    h.get_by_label("Fold the side panel");
     assert_eq!(h.query_all_by_label("Open question number 6?").count(), 1, "listed once, in Needs you");
 }
 
@@ -5937,7 +5941,7 @@ fn the_more_menu_and_the_palette_run_the_same_project_commands() {
 }
 
 #[test]
-fn a_narrow_window_folds_the_sidebar_and_puts_the_project_details_above_the_feed() {
+fn a_narrow_window_folds_the_sidebar_and_the_project_details() {
     let mut h = harness_sized(egui::vec2(760.0, 820.0), || {
         let mut a = demo::app(demo::engine(Mode::Beginner, true));
         demo::fill_project(&mut a);
@@ -5947,7 +5951,7 @@ fn a_narrow_window_folds_the_sidebar_and_puts_the_project_details_above_the_feed
     // Folded to icons: the names are still there for screen readers and on hover.
     let new = h.get_by_label("New project").rect();
     assert!(new.width() <= 60.0, "the sidebar is folded: {new:?}");
-    h.get_by_label("Project details");
+    h.get_by_label("Show the side panel");
     assert!(h.query_by_label("Open folder").is_none(), "folded away until opened");
     let send = h.get_by_label("Send (Enter)").rect();
     assert!(send.max.x <= 760.0 && send.max.y <= 820.0, "the prompt box fits: {send:?}");
@@ -7038,4 +7042,326 @@ fn jump_to_latest_shows_away_from_the_end_and_takes_the_keyboard_to_the_prompt_b
     assert!(window.contains_rect(h.get_by_label("Answer number 39.").rect()), "the end is in view");
     assert!(h.query_by_label("Jump to latest").is_none(), "the button went");
     assert!(h.get_by_label("Ask for a change").is_focused(), "the keyboard is in the prompt box");
+}
+
+// ---- The panes: folded and resized from their edges (R2.14) -----------------------------------
+
+use craft_anything_ui_egui::panes::{self, Pane};
+
+/// Steps after a pane is folded, shown or opened: more than its slide takes.
+const SETTLE: usize = 10;
+
+/// A project's page with its side panel, in a window of `size`. Its frames are closer together
+/// than the other tests', so two clicks a frame apart are a double-click.
+fn pane_harness(size: egui::Vec2) -> Harness<'static, CraftApp> {
+    let mut h = Harness::builder().with_size(size).with_max_steps(32).with_step_dt(0.05).build_eframe(|cc| {
+        CraftApp::setup_context(&cc.egui_ctx);
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        demo::fill_project(&mut a);
+        demo::fill_projects(&mut a);
+        a
+    });
+    h.run_steps(6);
+    h
+}
+
+/// Presses at `from`, moves to `to` a few steps at a time, and lets go there.
+fn drag(h: &mut Harness<'static, CraftApp>, from: egui::Pos2, to: egui::Pos2) {
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.event(egui::Event::PointerMoved(from));
+    h.run_steps(1);
+    h.event(button(from, true));
+    h.run_steps(1);
+    for i in 1..=4 {
+        h.event(egui::Event::PointerMoved(from + (to - from) * (i as f32 / 4.0)));
+        h.run_steps(1);
+    }
+    h.event(button(to, false));
+    h.run_steps(2);
+}
+
+/// A splitter's place, and its value: the pane's width as screen readers hear it.
+fn splitter(h: &Harness<'static, CraftApp>, label: &str) -> (egui::Rect, f64) {
+    let node = h.get_by_role_and_label(egui::accesskit::Role::Splitter, label);
+    (node.rect(), node.accesskit_node().numeric_value().expect("the splitter says its width"))
+}
+
+#[test]
+fn dragging_a_pane_s_edge_resizes_it_within_its_limits_and_the_feed_keeps_its_room() {
+    let mut h = pane_harness(egui::vec2(1280.0, 820.0));
+    // Grabbed above the tab that sits on the middle of each edge.
+    let grab = |r: egui::Rect| egui::pos2(r.center().x, r.top() + 60.0);
+    let (side, before) = splitter(&h, "Side panel width");
+    let (bar, _) = splitter(&h, "Sidebar width");
+    // Dragged far into the feed: as wide as it goes, and the page between the panes keeps its least.
+    drag(&mut h, grab(side), egui::pos2(bar.center().x + 20.0, grab(side).y));
+    let (side, wide) = splitter(&h, "Side panel width");
+    assert!(wide > before, "dragging the edge into the feed widened the panel: {before} then {wide}");
+    assert!(wide <= f64::from(panes::SIDE.max));
+    assert!(side.center().x - bar.center().x >= panes::SIDE.page_min - 1.0, "the page between the panes is {}", side.center().x - bar.center().x);
+    assert_eq!(f64::from(h.state().state.side_width), wide, "the width it has is the one kept");
+    // Dragged far out to the window's edge: never narrower than its least.
+    drag(&mut h, grab(side), egui::pos2(1270.0, grab(side).y));
+    let (_, narrow) = splitter(&h, "Side panel width");
+    assert!(narrow < wide && narrow >= f64::from(panes::SIDE.min), "{narrow} is inside the limits");
+    // A double-click gives it its usual width back.
+    let strip = h.get_by_role_and_label(egui::accesskit::Role::Splitter, "Side panel width");
+    strip.click();
+    strip.click();
+    h.run_steps(2);
+    assert_eq!(splitter(&h, "Side panel width").1, f64::from(panes::SIDE.default), "back to its usual width");
+    // The sidebar's edge too, inside its own limits.
+    let (side, _) = splitter(&h, "Side panel width");
+    drag(&mut h, grab(bar), egui::pos2(side.center().x, grab(bar).y));
+    let (_, sidebar) = splitter(&h, "Sidebar width");
+    assert!(sidebar > f64::from(panes::SIDEBAR.default) && sidebar <= f64::from(panes::SIDEBAR.max), "the sidebar is {sidebar} wide");
+}
+
+#[test]
+fn folding_a_pane_leaves_its_tab_and_showing_it_again_gives_back_its_width() {
+    let mut h = pane_harness(egui::vec2(1280.0, 820.0));
+    let window = h.ctx.content_rect();
+    h.state_mut().state.side_width = 400.0;
+    h.run_steps(2);
+    let tab = h.get_by_label("Fold the side panel");
+    assert_eq!(tab.accesskit_node().data().is_expanded(), Some(true), "the tab says the panel is open");
+    tab.click();
+    h.run_steps(SETTLE);
+    assert!(h.query_by_label("Open folder").is_none(), "the panel's contents are folded away");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Splitter, "Side panel width").is_none(), "nothing to resize while folded");
+    let tab = h.get_by_label("Show the side panel");
+    assert_eq!(tab.accesskit_node().data().is_expanded(), Some(false), "the tab says the panel is folded");
+    assert!(window.contains_rect(tab.rect()) && tab.rect().right() >= window.right() - 1.0, "the tab is left at the window's edge: {:?}", tab.rect());
+    assert!(h.state().state.side_folded, "kept folded");
+    tab.click();
+    h.run_steps(SETTLE);
+    h.get_by_label("Open folder");
+    assert_eq!(splitter(&h, "Side panel width").1, 400.0, "the width it had before");
+
+    // The sidebar folds to its icons and back to its width, the same way.
+    h.state_mut().state.sidebar_width = 320.0;
+    h.run_steps(2);
+    h.get_by_label("Fold the sidebar").click();
+    h.run_steps(SETTLE);
+    assert!(h.get_by_label("New project").rect().width() <= 60.0, "folded to icons");
+    h.get_by_label("Show the sidebar").click();
+    h.run_steps(SETTLE);
+    assert_eq!(splitter(&h, "Sidebar width").1, 320.0, "the width it had before");
+    // Both tabs are at one height.
+    let (a, b) = (h.get_by_label("Fold the sidebar").rect(), h.get_by_label("Fold the side panel").rect());
+    assert!((a.center().y - b.center().y).abs() < 1.0, "the tabs are at {} and {}", a.center().y, b.center().y);
+}
+
+#[test]
+fn pane_widths_and_folds_come_back_after_a_restart() {
+    struct Saved(Option<String>);
+    impl eframe::Storage for Saved {
+        fn get_string(&self, key: &str) -> Option<String> {
+            (key == craft_anything_ui_egui::PREFS_KEY).then(|| self.0.clone()).flatten()
+        }
+        fn set_string(&mut self, key: &str, value: String) {
+            if key == craft_anything_ui_egui::PREFS_KEY {
+                self.0 = Some(value);
+            }
+        }
+        fn remove_string(&mut self, _: &str) {
+            self.0 = None;
+        }
+        fn flush(&mut self) {}
+    }
+    let mut first = demo::app(demo::engine(Mode::Beginner, true));
+    first.state.sidebar_width = 333.0;
+    first.state.side_width = 444.0;
+    first.state.side_folded = true;
+    first.state.sidebar_folded = true;
+    let mut storage = Saved(None);
+    eframe::App::save(&mut first, &mut storage);
+    let mut next = demo::app(demo::engine(Mode::Beginner, true));
+    assert_ne!(next.state.side_width, 444.0, "a new start begins at the usual widths");
+    next.load_prefs(Some(&storage));
+    let s = &next.state;
+    assert_eq!((s.sidebar_width, s.side_width, s.sidebar_folded, s.side_folded), (333.0, 444.0, true, true), "kept across the restart");
+    // A width saved out of its limits (by hand, or an older version) comes back inside them.
+    let mut prefs = next.prefs();
+    prefs.side_width = Some(5000.0);
+    storage.0 = Some(serde_json::to_string(&prefs).unwrap());
+    next.load_prefs(Some(&storage));
+    assert!(next.state.side_width <= panes::SIDE.max);
+}
+
+#[test]
+fn the_keyboard_folds_shows_and_resizes_the_panes() {
+    let mut h = pane_harness(egui::vec2(1280.0, 820.0));
+    h.get_by_label("Fold the side panel").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(SETTLE);
+    assert!(h.state().state.side_folded, "Enter folded it");
+    assert!(h.get_by_label("Show the side panel").is_focused(), "the keyboard stays on the tab");
+    h.key_press(egui::Key::Space);
+    h.run_steps(SETTLE);
+    assert!(!h.state().state.side_folded, "Space showed it again");
+    // Left moves the side panel's edge left (wider); Right moves it back.
+    let before = splitter(&h, "Side panel width").1;
+    h.get_by_role_and_label(egui::accesskit::Role::Splitter, "Side panel width").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(1);
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(2);
+    let wider = splitter(&h, "Side panel width").1;
+    assert!(wider > before, "Left widened it: {before} then {wider}");
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::Splitter, "Side panel width").is_focused(), "the arrows didn't move the keyboard away");
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    assert!(splitter(&h, "Side panel width").1 < wider, "Right narrowed it");
+    // The sidebar's grows to the right.
+    let before = splitter(&h, "Sidebar width").1;
+    h.get_by_role_and_label(egui::accesskit::Role::Splitter, "Sidebar width").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    assert!(splitter(&h, "Sidebar width").1 > before, "Right widened the sidebar");
+}
+
+#[test]
+fn a_narrow_window_opens_the_side_panel_over_the_feed_and_escape_closes_it() {
+    let mut h = pane_harness(egui::vec2(760.0, 820.0));
+    // Not poured into the feed: folded, with its tab at the window's edge.
+    assert!(h.query_by_label("Open folder").is_none() && h.query_by_label("Project details").is_none(), "the details aren't in the feed");
+    let send = h.get_by_label("Send (Enter)").rect();
+    h.get_by_label("Show the side panel").click();
+    h.run_steps(SETTLE);
+    let folder = h.get_by_label("Open folder").rect();
+    assert!(folder.left() < send.right(), "it is over the feed: {folder:?}, Send {send:?}");
+    assert_eq!(h.get_by_label("Send (Enter)").rect(), send, "the feed under it didn't move or shrink");
+    assert!(h.get_by_label("Fold the side panel").is_focused(), "the keyboard went into it, to its tab");
+    assert!(!h.state().state.side_folded, "opening it over the feed isn't a choice kept for wide windows");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(SETTLE);
+    assert!(h.query_by_label("Open folder").is_none(), "Escape closed it");
+    assert_eq!(h.state().state.screen, Screen::Project, "and only it: the page stays");
+    assert!(h.get_by_label("Show the side panel").is_focused(), "the keyboard is back on its tab");
+    // A click on the feed beside it closes it too, and goes no further.
+    h.get_by_label("Show the side panel").click();
+    h.run_steps(SETTLE);
+    h.get_by_label("Open folder");
+    let at = egui::pos2(120.0, 300.0);
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+    }
+    h.run_steps(SETTLE);
+    assert!(h.query_by_label("Open folder").is_none(), "a click on the page closed it");
+    // The sidebar opens over the page from its icons the same way.
+    h.get_by_label("Show the sidebar").click();
+    h.run_steps(SETTLE);
+    assert!(h.get_by_label("New project").rect().width() > 100.0, "the sidebar is open at its width, over the page");
+    assert_eq!(h.get_by_label("Send (Enter)").rect(), send, "the page under it didn't move");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(SETTLE);
+    assert!(h.get_by_label("New project").rect().width() <= 60.0, "back to its icons");
+}
+
+#[test]
+fn the_palette_folds_and_shows_the_panes_as_their_tabs_do() {
+    let palette = |h: &mut Harness<'static, CraftApp>, command: &str| {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+        h.run_steps(2);
+        h.state_mut().state.palette.query = command.into();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(SETTLE);
+    };
+    let mut h = pane_harness(egui::vec2(1280.0, 820.0));
+    palette(&mut h, "Fold the side panel");
+    assert!(h.state().state.side_folded && h.query_by_label("Open folder").is_none(), "folded, as its tab folds it");
+    h.get_by_label("Show the side panel");
+    palette(&mut h, "Show the side panel");
+    assert!(!h.state().state.side_folded);
+    h.get_by_label("Open folder");
+    palette(&mut h, "Fold the sidebar");
+    assert!(h.state().state.sidebar_folded && h.get_by_label("New project").rect().width() <= 60.0);
+    palette(&mut h, "Show the sidebar");
+    assert!(!h.state().state.sidebar_folded && h.get_by_label("New project").rect().width() > 100.0);
+    // In a narrow window, Show opens it over the feed, with the keyboard in it.
+    h.set_size(egui::vec2(760.0, 820.0));
+    h.run_steps(SETTLE);
+    palette(&mut h, "Show the side panel");
+    h.get_by_label("Open folder");
+    assert!(h.get_by_label("Fold the side panel").is_focused());
+    palette(&mut h, "Fold the side panel");
+    assert!(h.query_by_label("Open folder").is_none());
+    // Away from a project there is no side panel to show, and it says so.
+    h.state_mut().state.screen = Screen::Home;
+    h.run_steps(2);
+    palette(&mut h, "Show the side panel");
+    assert!(h.state().state.toasts.iter().any(|(t, error)| *error && t.contains("Open a project first")), "{:?}", h.state().state.toasts);
+}
+
+#[test]
+fn the_sidebar_s_theme_switch_picks_light_or_dark_and_says_which() {
+    use egui::accesskit::Role;
+    let mut h = pane_harness(egui::vec2(1280.0, 820.0));
+    // egui gives a chosen segment to screen readers as pressed.
+    let selected = |h: &Harness<'static, CraftApp>, label: &str| {
+        h.get_by_role_and_label(Role::Button, label).accesskit_node().toggled().map(|t| t == egui::accesskit::Toggled::True)
+    };
+    // Following the system, which says nothing here: dark, and the switch says so.
+    assert_eq!((selected(&h, "Light"), selected(&h, "Dark")), (Some(false), Some(true)));
+    // Picking the theme shown already makes it a choice instead of following the system.
+    h.get_by_role_and_label(Role::Button, "Dark").click();
+    h.run_steps(2);
+    assert_eq!(h.state().settings.theme, craft_anything_ui_egui::theme::ThemeKind::Studio.id(), "Dark is chosen explicitly");
+    h.get_by_role_and_label(Role::Button, "Light").click();
+    h.run_steps(SETTLE);
+    assert_eq!(h.state().theme_kind(), craft_anything_ui_egui::theme::ThemeKind::StudioLight);
+    assert_eq!((selected(&h, "Light"), selected(&h, "Dark")), (Some(true), Some(false)), "Light is the one selected now");
+    // Settings is its own row, not beside the switch.
+    let (light, settings) = (h.get_by_role_and_label(Role::Button, "Light").rect(), h.get_by_label("Settings").rect());
+    assert!(!light.intersects(settings));
+    // Folded to icons, it is one button that flips the theme.
+    h.state_mut().state.sidebar_folded = true;
+    h.run_steps(SETTLE);
+    h.get_by_label("Switch to the dark theme").click();
+    h.run_steps(SETTLE);
+    assert_eq!(h.state().theme_kind(), craft_anything_ui_egui::theme::ThemeKind::Studio);
+    h.get_by_label("Switch to the light theme");
+}
+
+#[test]
+fn the_panes_and_their_tabs_fit_the_smallest_window_and_200_percent() {
+    for (size, zoom) in [((760.0, 520.0), 1.0), ((760.0, 520.0), 2.0), ((1280.0, 820.0), 2.0), ((1280.0, 820.0), 1.0)] {
+        let mut h = pane_harness(egui::vec2(size.0, size.1));
+        h.ctx.set_zoom_factor(zoom);
+        h.run_steps(SETTLE);
+        let window = h.ctx.content_rect();
+        let case = format!("{size:?} at {zoom}x");
+        let rect = |h: &Harness<'static, CraftApp>, label: &str| h.get_by_label(label).rect();
+        let tab = |h: &Harness<'static, CraftApp>, pane| rect(h, &pane_tab_label(h.state(), pane));
+        let (bar, side) = (tab(&h, Pane::Sidebar), tab(&h, Pane::Side));
+        for (name, r) in [("the sidebar's tab", bar), ("the side panel's tab", side), ("Settings", rect(&h, "Settings")), ("Send", rect(&h, "Send (Enter)"))] {
+            assert!(window.contains_rect(r), "{name} at {r:?} is outside {window:?}, {case}");
+        }
+        assert!(!bar.intersects(side), "the tabs overlap, {case}");
+        for label in ["Send (Enter)", "Ask for a change", "Settings"] {
+            let r = rect(&h, label);
+            assert!(!r.intersects(bar) && !r.intersects(side), "a tab covers {label} {r:?}, {case}");
+        }
+        // Opened over the page where there's no room beside it, the side panel fits the window.
+        if h.state().state.panes.narrow(Pane::Side) {
+            panes::set_open(h.state_mut(), Pane::Side, true);
+            h.run_steps(SETTLE);
+            let folder = rect(&h, "Open folder");
+            assert!(folder.left() >= window.left() && folder.right() <= window.right(), "Open folder at {folder:?} is cut off, {case}");
+            let tab = rect(&h, "Fold the side panel");
+            assert!(window.contains_rect(tab) && !tab.intersects(folder), "its tab {tab:?}, {case}");
+        }
+    }
+}
+
+/// What a pane's tab says now.
+fn pane_tab_label(app: &CraftApp, pane: Pane) -> String {
+    pane.handle_label(panes::is_open(app, pane))
 }

@@ -758,10 +758,49 @@ pub fn segmented(ui: &mut Ui, options: &[&str], selected: usize, size: ControlSi
 /// [`segmented`] at a given height and label size, with every size in it, padding too, multiplied
 /// by `scale` (the macOS title bar's, which keeps its size when the app zooms).
 pub fn segmented_scaled(ui: &mut Ui, options: &[&str], selected: usize, height: f32, text: f32, scale: f32) -> Option<usize> {
+    let labels: Vec<String> = options.iter().map(|o| tr(o)).collect();
+    let segments: Vec<Segment> = labels.iter().map(|label| Segment { icon: None, label }).collect();
+    segments_drawn(ui, &segments, selected, Look { height, text, scale, width: None, again: false })
+}
+
+/// One segment of [`segmented_icons`]: its words, translated, and the icon before them.
+pub struct Segment<'a> {
+    pub icon: Option<&'a str>,
+    pub label: &'a str,
+}
+
+/// [`segmented`] with an icon before each segment's words, its segments sharing `width` evenly.
+/// Picking the segment already chosen returns it too: a choice that is also made by something
+/// else (the theme, which can follow the system) is then made explicitly.
+pub fn segmented_icons(ui: &mut Ui, segments: &[Segment], selected: usize, size: ControlSize, width: f32) -> Option<usize> {
+    segments_drawn(ui, segments, selected, Look { height: size.height(), text: size.text(), scale: 1.0, width: Some(width), again: true })
+}
+
+/// How [`segments_drawn`] draws a switch: its height, label size and scale, the width its segments
+/// share (or each as wide as its label), and whether the chosen one can be picked again.
+struct Look {
+    height: f32,
+    text: f32,
+    scale: f32,
+    width: Option<f32>,
+    again: bool,
+}
+
+/// The room between a segment's icon and its words.
+const SEGMENT_ICON_GAP: f32 = 6.0;
+
+fn segments_drawn(ui: &mut Ui, options: &[Segment], selected: usize, look: Look) -> Option<usize> {
     let t = Tokens::get(ui.ctx());
+    let Look { height, text, scale, .. } = look;
     let (height, pad) = (height * scale, SEGMENT_INSET * scale);
-    let galleys: Vec<_> = options.iter().map(|o| label_galley(ui, &tr(o), text * scale, t.text)).collect();
-    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + segment_pad(text) * scale).collect();
+    let icon = (text * scale).round();
+    let galleys: Vec<_> = options.iter().map(|o| label_galley(ui, o.label, text * scale, t.text)).collect();
+    let content =
+        |i: usize, g: &std::sync::Arc<egui::Galley>| g.size().x + options.get(i).and_then(|o| o.icon).map_or(0.0, |_| icon + SEGMENT_ICON_GAP * scale);
+    let widths: Vec<f32> = match look.width {
+        Some(w) => vec![((w - 2.0 * pad) / options.len().max(1) as f32).max(0.0); options.len()],
+        None => galleys.iter().enumerate().map(|(i, g)| content(i, g) + segment_pad(text) * scale).collect(),
+    };
     let total: f32 = widths.iter().sum::<f32>() + 2.0 * pad;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(total, height), Sense::hover());
     // A sunken track; the chosen segment is a lighter card on it.
@@ -771,10 +810,10 @@ pub fn segmented_scaled(ui: &mut Ui, options: &[&str], selected: usize, height: 
     let mut segments = Vec::with_capacity(options.len());
     for (i, w) in widths.iter().enumerate() {
         let seg = egui::Rect::from_min_size(egui::pos2(x, rect.top() + pad), Vec2::new(*w, height - 2.0 * pad));
-        let name = options.get(i).copied().unwrap_or_default();
+        let name = options.get(i).map_or("", |o| o.label);
         let resp = ui.interact(seg, ui.scope_id().with(("seg", name)), Sense::click());
         let on = i == selected;
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tr(name)));
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
         segments.push((seg, resp));
         x += w;
     }
@@ -782,7 +821,8 @@ pub fn segmented_scaled(ui: &mut Ui, options: &[&str], selected: usize, height: 
     // while letting rows with identical options slide independently.
     let before: f32 = widths.iter().take(selected).sum();
     let time = motion::duration(ui.ctx(), Motion::Segment);
-    let slide = |part: &str, to: f32| ui.ctx().animate_value_with_time(ui.scope_id().with(("seg-slide", part, options)), to, time);
+    let labels: Vec<&str> = options.iter().map(|o| o.label).collect();
+    let slide = |part: &str, to: f32| ui.ctx().animate_value_with_time(ui.scope_id().with(("seg-slide", part, &labels)), to, time);
     let (card_x, card_w) = (slide("x", before), slide("w", widths.get(selected).copied().unwrap_or_default()));
     let card = egui::Rect::from_min_size(egui::pos2(rect.left() + pad + card_x, rect.top() + pad), Vec2::new(card_w, height - 2.0 * pad));
     ui.painter().rect(card, t.radius_sm, t.field, Stroke::new(scale, t.card_border), egui::StrokeKind::Inside);
@@ -790,10 +830,15 @@ pub fn segmented_scaled(ui: &mut Ui, options: &[&str], selected: usize, height: 
     for (i, ((seg, resp), g)) in segments.into_iter().zip(galleys).enumerate() {
         let on = i == selected;
         let ink = if on { t.text } else { theme::mix(t.text_dim, t.text, hover_t(ui, &resp)) };
-        ui.painter().galley_with_override_text_color(seg.center() - g.size() / 2.0, g, ink);
+        // The icon and the words, centred together.
+        let left = seg.center().x - content(i, &g) / 2.0;
+        if let Some(name) = options.get(i).and_then(|o| o.icon) {
+            icons::paint(ui, egui::Rect::from_min_size(egui::pos2(left, seg.center().y - icon / 2.0), Vec2::splat(icon)), name, icon, ink);
+        }
+        ui.painter().galley_with_override_text_color(egui::pos2(seg.center().x + content(i, &g) / 2.0 - g.size().x, seg.center().y - g.size().y / 2.0), g, ink);
         focus_ring(ui, &resp, seg);
         let resp = if on { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) };
-        if resp.clicked() && !on {
+        if resp.clicked() && (!on || look.again) {
             picked = Some(i);
         }
     }

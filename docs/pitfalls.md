@@ -87,6 +87,12 @@ names (`git merge-base --is-ancestor <fix> <release tag>`), and check the messag
 
 ## Tests
 
+**A double-click a kittest harness could never make.** Two clicks on a pane's edge, a step
+apart, should have reset its width; with kittest's 0.25 s step they were 0.5 s apart (each click
+takes a frame to press and one to let go), past egui's 0.3 s double-click limit, so the reset
+never ran and the code looked broken. A test of a double-click needs a harness whose step is
+short (`with_step_dt(0.05)`), and its waits counted in enough steps for any slide to finish.
+
 **Invalid-byte filename fixtures gated only on Unix.** `cfg(unix)` includes Apple targets,
 where APFS rejects the fixture names before their assertions run. Keep filesystem tests that
 require invalid UTF-8 names off Apple targets, while retaining iterator-only coverage on Unix.
@@ -1482,6 +1488,14 @@ mangled by the shell several times. Write multi-line edit scripts to a file and 
 **A Python edit that turned every line into CRLF.** `Path.write_text` on Windows writes CRLF
 line endings, so a scripted size change rewrote 19 LF files with CRLF (git only warned). Write
 with `write_bytes(s.encode())` and check `git ls-files --eol -m` after scripted edits.
+
+**A PowerShell rewrite that broke a file's text, and one that aimed at another checkout.**
+Windows PowerShell 5.1's `Get-Content -Raw` read a UTF-8 file as the ANSI code page and
+`Set-Content -Encoding utf8` wrote it back with a BOM, so a one-word rename turned "−" into
+"âˆ’" and put a BOM at the top of a Rust file. `[IO.File]::ReadAllText` with a relative path
+resolves against the process's folder, not `Set-Location`'s, so the same rename read the file of
+another worktree. Make edits with the editor tool, or a script file run with `python -I -X utf8`,
+and give every file call an absolute path.
 
 **A process search that found itself.** Looking for a helper by a word in its command line, with
 that word in the search's own command, listed the search: "a helper is left behind" after every
