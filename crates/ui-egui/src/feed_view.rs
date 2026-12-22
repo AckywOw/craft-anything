@@ -11,7 +11,9 @@ use crate::motion::{self, Motion};
 use crate::state::{Feed, FeedItem};
 use crate::theme::{self, ControlSize, Tokens};
 use crate::{chat, icons, widgets};
+use craft_anything_ai::rebuild::feed::FeedId;
 use egui::{Color32, Rect, RichText, Sense, Ui, Vec2};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::time::Duration;
 
@@ -334,6 +336,76 @@ fn more_button(ui: &mut Ui, id: egui::Id, open: bool) -> egui::Response {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(open));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// When each of a project's feed items started to show, for the fade it comes in with. The fade
+/// changes how an item is painted, never its size, so it doesn't move what's laid out after it.
+///
+/// When the feed opens, the items then in view fade in one after another ([`Motion::Stagger`]
+/// apart, all started within [`motion::FEED_OPEN_MAX`]), and the ones out of view are there
+/// already; after that, an item fades in once, when it is first drawn.
+#[derive(Clone, Default)]
+pub struct Arrivals {
+    /// The frame the feed was last drawn on; a gap means it has been opened again.
+    frame: Option<u64>,
+    /// This frame opens the feed.
+    opening: bool,
+    opened: f64,
+    /// Items in view given a turn in the opening so far.
+    turns: usize,
+    /// By item id, and for the line a run of work folds into, by its first item's id (`true`).
+    start: HashMap<(FeedId, bool), f64>,
+}
+
+impl Arrivals {
+    /// Start a frame of the feed. On a frame that opens it, every item it holds is known.
+    pub fn begin(&mut self, ctx: &egui::Context, items: &Feed) {
+        let frame = ctx.cumulative_frame_nr();
+        self.opening = self.frame.is_none_or(|last| frame > last + 1);
+        self.frame = Some(frame);
+        if self.opening {
+            self.opened = ctx.input(|i| i.time);
+            self.turns = 0;
+            self.start = items.entries().flat_map(|e| [((e.id.clone(), false), f64::NEG_INFINITY), ((e.id, true), f64::NEG_INFINITY)]).collect();
+        }
+    }
+
+    /// How far in (0 to 1) the part keyed `key` is, drawn now with its top `in_view` or not.
+    pub fn shown(&mut self, ctx: &egui::Context, key: &(FeedId, bool), in_view: bool) -> f32 {
+        let length = motion::duration(ctx, Motion::FeedItem);
+        if length <= 0.0 {
+            return 1.0;
+        }
+        let now = ctx.input(|i| i.time);
+        let start = match self.start.get(key) {
+            // In view as the feed opens: its turn.
+            Some(s) if self.opening && in_view && *s == f64::NEG_INFINITY => {
+                let wait = (self.turns as f32 * motion::duration(ctx, Motion::Stagger)).min((motion::FEED_OPEN_MAX - length).max(0.0));
+                self.turns += 1;
+                self.opened + f64::from(wait)
+            }
+            Some(s) => *s,
+            // New since the feed opened.
+            None => now,
+        };
+        self.start.insert(key.clone(), start);
+        let t = ((now - start) / f64::from(length)).clamp(0.0, 1.0) as f32;
+        if t < 1.0 {
+            ctx.request_repaint();
+        }
+        egui::emath::easing::cubic_out(t)
+    }
+}
+
+/// How far from the end the feed has to be scrolled, as a share of its height, before "Jump to
+/// latest" shows.
+pub const JUMP_AWAY: f32 = 0.5;
+
+/// "Jump to latest", floating at the bottom of the feed's view `view`. True when it was used.
+pub fn jump_button(ui: &mut Ui, view: Rect, id: egui::Id) -> egui::Response {
+    let mut over =
+        ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(view.shrink(theme::space::SM)).layout(egui::Layout::bottom_up(egui::Align::Center)));
+    over.add(widgets::Button::new(widgets::ButtonKind::Secondary, "Jump to latest").icon(Some("chevron-down")).size(ControlSize::Small))
 }
 
 #[cfg(test)]

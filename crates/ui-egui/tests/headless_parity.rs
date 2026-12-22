@@ -178,6 +178,7 @@ const ACTIONS: &[Action] = &[
     a("Panels and screens",  "Home, Ask, Workbench, Settings, panels",         UiOnly("navigation")),
     a("Project feed › a run of work's line", "open or fold the work between two messages", UiOnly("view state kept in memory; project_show gives every item, folded or not")),
     a("Project feed › Show more", "show a long message whole, or cut again",   UiOnly("view state kept in memory; project_show gives each message's whole text")),
+    a("Project feed › Jump to latest", "scroll the feed back to its newest item", UiOnly("scrolling; project_show gives every item")),
 ];
 
 /// `CraftApp` methods that aren't person-facing actions: callbacks, polling, drawing, helpers.
