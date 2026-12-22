@@ -3004,6 +3004,10 @@ Gaps found while using the app for real projects.
 - [x] Esc closes the Check for Updates window, after Settings or a dialog drawn over it; only the
       mouse could close it (#2957). An update that is installing keeps it open
       — claimed: justinjohn0306, branch bugfix/r2.9-esc-update-window
+- [x] The project page's open questions past the first five were a plain "and {n} more" that
+      couldn't be opened, so Simple mode never showed them (#3104). "Show {n} more" unfolds them in
+      place and "Show fewer" folds them back, by keyboard or click
+      — claimed: tanish2k09, branch bugfix/r2.9-open-questions-show-all
 
 ### R2.10 Pinned builds
 Owner: maintainers · Status: in progress
