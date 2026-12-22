@@ -205,10 +205,13 @@ const WEB_NEW_TAB_PAGES: [(&str, &str); 2] = [("ntp.msn.com", "/edge/ntp"), ("ww
 /// loads from the web, unless that page is what `opened` (the address the site was opened at)
 /// already was. Nothing is compared with the opened address otherwise, so a site that redirected
 /// elsewhere (to `www.`, a country domain or a sign-in host) is still captured.
+///
+/// The opened address counts only when written plainly (see `plain`): the exemption fails closed,
+/// so an oddly written one is not exempt and the page the tab shows is judged as it is.
 fn browsers_own_page(here: &str, opened: &str) -> bool {
-    // The address's host and the rest after it, lower-cased; `None` for a scheme other than
-    // http(s). The host loses any sign-in part, the scheme's default port and a final dot, so the
-    // same page written another way is the same page.
+    // The address's host and the rest after it, lower-cased, and whether that host was written
+    // plainly; `None` for a scheme other than http(s). The host loses the scheme's default port
+    // written exactly and a final dot.
     let web = |u: &str| {
         let u = u.trim().to_ascii_lowercase();
         let (rest, port) = match u.strip_prefix("https://") {
@@ -216,14 +219,20 @@ fn browsers_own_page(here: &str, opened: &str) -> bool {
             None => (u.strip_prefix("http://")?, ":80"),
         };
         let (authority, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
-        let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        // A sign-in part is set aside to read the page the browser shows; it makes the address
+        // not plain.
+        let (signed, host) = authority.rsplit_once('@').map_or((false, authority), |(_, h)| (true, h));
         let host = host.strip_suffix(port).unwrap_or(host);
-        Some((host.strip_suffix('.').unwrap_or(host).to_string(), path.to_string()))
+        let host = host.strip_suffix('.').unwrap_or(host);
+        // Only letters, digits, dots and hyphens: no backslash, percent sign, other port
+        // spelling, space or control character.
+        let plain = !signed && !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+        Some((host.to_string(), path.to_string(), plain))
     };
-    let new_tab = |(host, path): &(String, String)| WEB_NEW_TAB_PAGES.iter().any(|(h, p)| host == h && path.starts_with(p));
+    let new_tab = |(host, path, _): &(String, String, bool)| WEB_NEW_TAB_PAGES.iter().any(|(h, p)| host == h && path.starts_with(p));
     match web(here) {
         None => true,
-        Some(rest) => new_tab(&rest) && !web(opened).is_some_and(|o| new_tab(&o)),
+        Some(shown) => new_tab(&shown) && !web(opened).is_some_and(|o| o.2 && new_tab(&o)),
     }
 }
 
@@ -1128,7 +1137,7 @@ fn web_site_capture(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, Tool
             ErrorCode::NotFound,
             format!("The browser showed a page of its own ({}) instead of the website, so it wasn't captured.", shown_url(&here)),
         )
-        .with_remediation("Try again: open the site again with web_site_open, then capture it."));
+        .with_remediation("Try again: open the site again with web_site_open at its plain address (such as https://example.com/), then capture it."));
     }
     let out = match create_absent_dir(&p.output_directory) {
         Ok(out) => out,

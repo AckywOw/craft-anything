@@ -298,13 +298,42 @@ fn which_pages_are_the_browsers_own() {
     assert!(!browsers_own_page("https://ntp.msn.com/edge/ntp?x=1", "https://ntp.msn.com/edge/ntp"));
 }
 
-/// A web new-tab page opened on purpose is the same page however its address was written: with
-/// the default port, in capitals, with a final dot or slash; on another port it is not that page.
+/// A web new-tab page opened on purpose at a plain address is that page: with the default port
+/// written as such, in capitals, with a final dot or slash; on another port it is not.
 #[test]
-fn a_new_tab_page_opened_on_purpose_is_known_however_it_was_written() {
+fn a_new_tab_page_opened_on_purpose_at_a_plain_address_is_known() {
     let here = "https://ntp.msn.com/edge/ntp?locale=en-gb";
     for asked in ["https://ntp.msn.com:443/edge/ntp", "HTTPS://NTP.MSN.COM/edge/ntp", "https://ntp.msn.com./edge/ntp/"] {
         assert!(!browsers_own_page(here, asked), "{asked}");
     }
     assert!(browsers_own_page(here, "https://ntp.msn.com:8443/edge/ntp"));
+}
+
+/// The exemption fails closed: an address that isn't written plainly is not taken for the
+/// new-tab page, whatever it may lead to, so the page the tab shows is refused. A backslash or a
+/// sign-in part can hide another host the browser goes to; another spelling of the port or an
+/// escaped host is refused on purpose rather than read by a URL parser.
+#[test]
+fn an_oddly_written_new_tab_address_is_not_exempt() {
+    let here = "https://ntp.msn.com/edge/ntp";
+    for asked in [
+        "https://example.test\\@ntp.msn.com/edge/ntp",
+        "https://someone@ntp.msn.com/edge/ntp",
+        "https://ntp.msn.com:00443/edge/ntp",
+        "https://ntp%2emsn.com/edge/ntp",
+    ] {
+        assert!(browsers_own_page(here, asked), "{asked}");
+    }
+}
+
+/// The person who opened the new-tab page at an odd address is told how to get it captured.
+#[test]
+fn a_refused_odd_new_tab_address_says_to_use_the_plain_one() {
+    let (e, tabs) = private_browser();
+    tabs.lock().unwrap().redirect = Some(("https://ntp.msn.com:00443/edge/ntp".into(), "https://ntp.msn.com/edge/ntp".into()));
+    open(&e, "https://ntp.msn.com:00443/edge/ntp");
+    let dir = tempfile::tempdir().unwrap();
+    let err = capture(&e, &dir.path().join("capture")).unwrap_err();
+    assert!(err.message.contains("a page of its own"), "{err:?}");
+    assert!(err.remediation.is_some_and(|r| r.contains("plain address")), "the refusal says what to do");
 }
