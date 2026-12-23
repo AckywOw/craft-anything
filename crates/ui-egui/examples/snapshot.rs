@@ -771,6 +771,51 @@ fn main() {
             },
         );
     }
+    // Sample requests (R2.14): the first screen of someone who has made nothing, the samples
+    // scrolled into view, Make right after one was pressed, and the smallest window, also at 200%.
+    for (name, width, height, zoom, press) in [
+        ("zz-samples-first-screen", w, h, 1.0, None),
+        ("zz-samples-in-view", w, h, 1.0, Some(false)),
+        ("zz-samples-picked", w, h, 1.0, Some(true)),
+        ("zz-samples-smallest", 760.0, 520.0, 1.0, Some(false)),
+        ("zz-samples-smallest-200", 380.0, 260.0, 2.0, Some(false)),
+    ] {
+        if !want(name) {
+            continue;
+        }
+        render_then(
+            &out,
+            name,
+            width,
+            height,
+            scale * zoom,
+            || {
+                let mut a = demo::app(demo::engine(Mode::Beginner, true));
+                a.projects_listed = true;
+                a
+            },
+            move |harness| {
+                use egui_kittest::kittest::Queryable as _;
+                let Some(press) = press else { return };
+                let first = craft_anything_ui_egui::samples::SAMPLES[0].title;
+                let tile = move |n: &egui_kittest::kittest::AccessKitNode<'_>| {
+                    n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.starts_with(first))
+                };
+                harness.get_by(tile).scroll_to_me();
+                for _ in 0..8 {
+                    harness.step();
+                }
+                if press {
+                    harness.get_by(tile).focus();
+                    harness.step();
+                    harness.key_press(egui::Key::Enter);
+                    for _ in 0..12 {
+                        harness.step();
+                    }
+                }
+            },
+        );
+    }
     // Consistency (R2.14): every kind of notice together, and each kind of control's chosen,
     // hovered and focused looks side by side.
     if want("zz-notices") {

@@ -1466,6 +1466,13 @@ drop-down that `tests/i18n.rs` opens. Keep a segmented switch's labels to a word
 drop-down, which keeps its width), add new Settings rows below the ones tests find by place, and
 run `responsive_settings` and `i18n` after any change to the General page.
 
+**Tiles sized from a page wider than the window.** Make's sample tiles took their columns from
+`ui.available_width()`. At 200% in the smallest window the ways in above them make Make's column
+wider than the window, so two columns fitted on paper and the right one sat past the window's edge,
+where a vertical scroll can't bring it. A row added below wide controls takes its width from what
+is in view (`ui.clip_rect()`), not from the column, and its test checks the whole rect is inside the
+window at the smallest size and 200%, not only its top and bottom.
+
 ## Agent tooling
 
 **A tool that loosens what the person allows took any caller's word.** `project_approvals_set`

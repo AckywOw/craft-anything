@@ -366,7 +366,7 @@ pub fn suggestion(ui: &mut Ui, text: &str) -> Response {
 pub fn choice_tile(ui: &mut Ui, size: Vec2, icon: &str, label: &str, blurb: &str, on: bool) -> Response {
     let tile = Tile { icon, label, blurb, on };
     let (title_h, text_h) = tile_text_size(ui, &tile, size.x - TILE_TEXT_INSET);
-    paint_tile(ui, Vec2::new(size.x, size.y.max(text_h + 24.0)), &tile, title_h, text_h)
+    paint_tile(ui, Vec2::new(size.x, size.y.max(text_h + 24.0)), &tile, title_h, text_h, false)
 }
 
 /// One choice in a row of [`choice_tiles`].
@@ -388,6 +388,18 @@ const TILE_GAP: f32 = 10.0;
 /// tall as the tallest, so their titles and the lines under them start at the same height.
 /// `min_h` is the shortest a tile may be. Returns the index of the tile clicked.
 pub fn choice_tiles(ui: &mut Ui, tiles: &[Tile], max_cols: usize, min_h: f32) -> Option<usize> {
+    tile_grid(ui, tiles, max_cols, min_h, false, false)
+}
+
+/// Sibling tiles that each do something when pressed rather than being chosen between: the grid
+/// and the look of [`choice_tiles`], none ever chosen, each a button named by its title and then
+/// the line under it. `focus_first` gives the first one the keyboard (and scrolls it into view).
+/// Returns the index of the tile pressed.
+pub fn action_tiles(ui: &mut Ui, tiles: &[Tile], max_cols: usize, min_h: f32, focus_first: bool) -> Option<usize> {
+    tile_grid(ui, tiles, max_cols, min_h, true, focus_first)
+}
+
+fn tile_grid(ui: &mut Ui, tiles: &[Tile], max_cols: usize, min_h: f32, action: bool, focus_first: bool) -> Option<usize> {
     let cols = tile_columns(ui, tiles, max_cols, ui.available_width());
     let tile_w = tile_width(ui.available_width(), cols);
     let wrap = tile_w - TILE_TEXT_INSET;
@@ -407,7 +419,12 @@ pub fn choice_tiles(ui: &mut Ui, tiles: &[Tile], max_cols: usize, min_h: f32) ->
         for (row, chunk) in tiles.chunks(cols.max(1)).enumerate() {
             ui.horizontal(|ui| {
                 for (i, tile) in chunk.iter().enumerate() {
-                    if paint_tile(ui, size, tile, title_h, text_h).clicked() {
+                    let r = paint_tile(ui, size, tile, title_h, text_h, action);
+                    if focus_first && row == 0 && i == 0 {
+                        r.request_focus();
+                        r.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    if r.clicked() {
                         clicked = Some(row * cols + i);
                     }
                 }
@@ -439,8 +456,9 @@ fn tile_text_size(ui: &Ui, tile: &Tile, wrap: f32) -> (f32, f32) {
 }
 
 /// One tile at `size`, its text block `text_h` tall and centred, the blurb starting `title_h`
-/// under the title's top (the tallest title in its row, so blurbs line up across the row).
-fn paint_tile(ui: &mut Ui, size: Vec2, tile: &Tile, title_h: f32, text_h: f32) -> Response {
+/// under the title's top (the tallest title in its row, so blurbs line up across the row). An
+/// `action` tile is a button named by its title and its line; any other is a radio choice.
+fn paint_tile(ui: &mut Ui, size: Vec2, tile: &Tile, title_h: f32, text_h: f32, action: bool) -> Response {
     let t = Tokens::get(ui.ctx());
     let wrap = size.x - TILE_TEXT_INSET;
     let g = ui.painter().layout(tr(tile.label), theme::medium(theme::BODY), t.text, wrap);
@@ -466,7 +484,14 @@ fn paint_tile(ui: &mut Ui, size: Vec2, tile: &Tile, title_h: f32, text_h: f32) -
     }
     focus_ring(ui, &resp, rect);
     let (on, label) = (tile.on, tr(tile.label));
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, resp.enabled(), on, label.clone()));
+    if action {
+        // The title first, as it reads, then what pressing it gives.
+        let line = tr(tile.blurb);
+        let name = if line.is_empty() { label } else { format!("{label}. {line}") };
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, resp.enabled(), name.clone()));
+    } else {
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, resp.enabled(), on, label.clone()));
+    }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

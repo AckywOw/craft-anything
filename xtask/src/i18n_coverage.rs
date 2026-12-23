@@ -72,6 +72,8 @@ impl<'ast> Visit<'ast> for Lookups {
                 ("widgets", "empty_state") => &[2, 3],
                 ("icons", "button") => &[4],
                 ("Button", "new") => &[1],
+                // A sample request (`samples.rs`): its title, its line and its request.
+                ("Sample", "new") => &[0, 1, 3],
                 _ => &[],
             };
             for &i in positions {
@@ -222,13 +224,20 @@ mod tests {
                 widgets::segmented(ui, &["One", "Two"], 0, 30.0);
                 widgets::named(resp, &trf("Open {name}", &[("name", "sample.exe")]));
             }
+            static SAMPLES: &[Sample] = &[Sample::new("A list", "Its line.", Meaning::ToDo, "Make a list.")];
             #[cfg(test)] mod tests { fn other() { tr("Test only"); } }
             "#,
         )
         .unwrap();
         let mut lookups = Lookups::default();
         lookups.visit_file(&file);
-        assert_eq!(lookups.0.0, ["Advanced", "Close", "One", "Open {name}", "Sign in", "Simple", "Start", "Two"].into_iter().map(str::to_string).collect());
+        assert_eq!(
+            lookups.0.0,
+            ["A list", "Advanced", "Close", "Its line.", "Make a list.", "One", "Open {name}", "Sign in", "Simple", "Start", "Two"]
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        );
     }
 
     /// A command table row's label and its menu label are shown; its id and icon are not.
