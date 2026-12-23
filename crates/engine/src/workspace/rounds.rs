@@ -1,6 +1,8 @@
 //! What each round of a build did (R2.14), kept in the project as [`ROUNDS_FILE`]: when it ran,
 //! what the builder's turns used, which of the app's files and lines changed, the check it ended
-//! with, and the builder's own list of what it changed, checked against those files.
+//! with, and the builder's own list of what it changed, checked against those files. The builder
+//! may also propose a few next requests the person might make; with the requirements the last
+//! check found unmet they are the project's suggested next requests ([`suggested`]).
 //!
 //! A round is the builder's turn (or turns, when the person's notes or a reminder send it back
 //! before the check) and the check that follows. A round that fails or is paused part-way is kept
@@ -80,10 +82,31 @@ const MAX_WHY_CHARS: usize = 300;
 /// The lines that open and close the builder's change list in its reply.
 pub const LIST_OPEN: &str = "[changes]";
 pub const LIST_CLOSE: &str = "[/changes]";
+/// The lines that open and close the next requests the builder proposes, after its change list.
+pub const NEXT_OPEN: &str = "[next]";
+pub const NEXT_CLOSE: &str = "[/next]";
+/// Both delimited sections a reply may end with: they are the round's record, not words to show.
+const SECTIONS: [(&str, &str); 2] = [(LIST_OPEN, LIST_CLOSE), (NEXT_OPEN, NEXT_CLOSE)];
+
+/// The most next requests kept from the builder, and the most characters of each.
+pub const MAX_NEXT: usize = 3;
+pub const MAX_NEXT_CHARS: usize = 100;
+/// The most characters of one proposed request read before its markup is taken out.
+const MAX_PLAIN_READ: usize = 4 * MAX_NEXT_CHARS;
+/// The most suggested next requests, from both sources together.
+pub const MAX_SUGGESTED: usize = 3;
+/// The most characters of an unmet requirement's words in a suggestion, and of what the check
+/// found instead.
+const MAX_REQUIREMENT_CHARS: usize = 160;
+const MAX_FINDING_CHARS: usize = 100;
+/// How a suggestion made from an unmet requirement starts: a requirement says what should be
+/// true, so the request asks for it to be made true ("Fix: …" would read as if it were the fault).
+pub const GOAL_PREFIX: &str = "Make this true: ";
 
 /// What every builder turn is asked to end its reply with. Every backend gives its reply as text,
-/// so the list is a delimited section of it, read by [`parse_change_list`].
-pub const CHANGE_LIST_ASK: &str = "\n\nWhen you finish this turn, end your reply with a short list of what you changed, for the person, who doesn't code. Write it exactly like this, as the last thing in your reply:\n\n[changes]\n- One sentence in plain words about one change: what the person will notice. | files: src/menu.js, src/styles\n[/changes]\n\nAt most 8 items, one sentence each. Say what changed for the person, not how: no file names or code in the sentence, and not in the style of a commit message. After `| files:` name the files or folders in the app the change is in, so Craft Anything can check the list against the files that changed. If you changed nothing, write the two lines with nothing between them.";
+/// so the list and the proposed next requests are delimited sections of it, read by
+/// [`parse_change_list`] and [`parse_next`].
+pub const CHANGE_LIST_ASK: &str = "\n\nWhen you finish this turn, end your reply with a short list of what you changed, for the person, who doesn't code. Write it exactly like this, at the end of your reply:\n\n[changes]\n- One sentence in plain words about one change: what the person will notice. | files: src/menu.js, src/styles\n[/changes]\n\nAt most 8 items, one sentence each. Say what changed for the person, not how: no file names or code in the sentence, and not in the style of a commit message. After `| files:` name the files or folders in the app the change is in, so Craft Anything can check the list against the files that changed. If you changed nothing, write the two lines with nothing between them.\n\nThen, if there is something the person may well want to ask for next, add up to 3 such requests after the list, each on one line, written as the person would ask for it: plain words, no code or file names, under 80 characters. Write them exactly like this:\n\n[next]\n- One short request the person might make next.\n[/next]\n\nIf nothing comes to mind, leave the [next] lines out.";
 
 /// One round of a build, as `rounds.json` and the project's tools give it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -108,6 +131,11 @@ pub struct RoundRecord {
     pub check: Option<RoundCheck>,
     /// The builder's list of what it changed; `None` when it gave none that could be read.
     pub changes: Option<ChangeList>,
+    /// The next requests the builder proposed at the end of its last turn that gave any, cleaned:
+    /// one line each, at most [`MAX_NEXT`]. Untrusted words, shown as written and never acted on.
+    /// Missing from files saved before it was kept, which read as none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub next: Vec<String>,
 }
 
 /// How a round ended.
@@ -360,13 +388,15 @@ pub struct OpenRound {
     usage: RoundUsage,
     /// The builder's lists from this round's turns, merged; `None` until a turn gives one.
     list: Option<ParsedList>,
+    /// The next requests from the last turn that proposed any.
+    next: Vec<String>,
 }
 
 impl OpenRound {
     /// A round in which the builder works: the app is looked at now, to compare with at the end.
     pub fn start(ws: &Workspace, stop: &CancelToken) -> OpenRound {
         let before = Snapshot::take(ws, stop).map_err(|e| e.message);
-        OpenRound { started_ms: crate::inbox::now_ms(), before, builder_worked: true, usage: RoundUsage::default(), list: None }
+        OpenRound { started_ms: crate::inbox::now_ms(), before, builder_worked: true, usage: RoundUsage::default(), list: None, next: Vec::new() }
     }
 
     /// A round that only checks a build an earlier run made: its files changed before it began.
@@ -377,6 +407,7 @@ impl OpenRound {
             builder_worked: false,
             usage: RoundUsage::default(),
             list: None,
+            next: Vec::new(),
         }
     }
 
@@ -385,8 +416,13 @@ impl OpenRound {
     }
 
     /// A builder turn's reply: its change list, when it has one that can be read, joins the
-    /// round's. A reply without one adds nothing.
+    /// round's, and its proposed next requests, when it has a block of them that can be read,
+    /// replace an earlier turn's (the builder's last word stands). A reply without either adds
+    /// nothing.
     pub fn add_reply(&mut self, reply: &str) {
+        if let Some(next) = parse_next(reply) {
+            self.next = next;
+        }
         let Some(parsed) = parse_change_list(reply) else { return };
         let list = self.list.get_or_insert_with(ParsedList::default);
         list.cut |= parsed.cut;
@@ -428,6 +464,7 @@ impl OpenRound {
             files_not_counted,
             check,
             changes,
+            next: self.next,
         }
     }
 }
@@ -675,6 +712,12 @@ pub struct ParsedList {
 /// Where the last change list in `reply` is: the byte range from its opening line to the end of
 /// its closing line, and the text between them. Only the end of a long reply is searched.
 fn section(reply: &str) -> Option<(usize, usize, &str)> {
+    section_of(reply, LIST_OPEN, LIST_CLOSE)
+}
+
+/// Where the last section opened by the line `open` and closed by the line `close` is in `reply`,
+/// as [`section`] finds the change list.
+fn section_of<'a>(reply: &'a str, open_line: &str, close_line: &str) -> Option<(usize, usize, &'a str)> {
     let mut from = reply.len().saturating_sub(MAX_REPLY_READ);
     while !reply.is_char_boundary(from) {
         from += 1;
@@ -686,8 +729,8 @@ fn section(reply: &str) -> Option<(usize, usize, &str)> {
         lines.push((from + at, line));
         at += line.len();
     }
-    let open = lines.iter().rposition(|(_, l)| l.trim().eq_ignore_ascii_case(LIST_OPEN))?;
-    let close = lines.iter().skip(open + 1).position(|(_, l)| l.trim().eq_ignore_ascii_case(LIST_CLOSE))? + open + 1;
+    let open = lines.iter().rposition(|(_, l)| l.trim().eq_ignore_ascii_case(open_line))?;
+    let close = lines.iter().skip(open + 1).position(|(_, l)| l.trim().eq_ignore_ascii_case(close_line))? + open + 1;
     let (start, open_line) = *lines.get(open)?;
     let (close_at, close_line) = *lines.get(close)?;
     let inner = reply.get(start + open_line.len()..close_at)?;
@@ -726,42 +769,211 @@ pub fn parse_change_list(reply: &str) -> Option<ParsedList> {
     Some(list)
 }
 
-/// The reply without its change list, for showing the builder's words on their own.
-pub fn without_change_list(reply: &str) -> String {
-    match section(reply) {
-        Some((start, end, _)) => format!("{}{}", reply.get(..start).unwrap_or_default(), reply.get(end..).unwrap_or_default()).trim().to_string(),
-        None => reply.to_string(),
+/// The reply without its change list and its proposed next requests, for showing the builder's
+/// words on their own.
+pub fn without_lists(reply: &str) -> String {
+    let mut out = std::borrow::Cow::Borrowed(reply);
+    for (open, close) in SECTIONS {
+        if let Some((start, end, _)) = section_of(&out, open, close) {
+            let rest = format!("{}{}", out.get(..start).unwrap_or_default(), out.get(end..).unwrap_or_default()).trim().to_string();
+            out = std::borrow::Cow::Owned(rest);
+        }
     }
+    out.into_owned()
 }
 
-/// The builder's words as a person reads them: every change list taken out, closed or not, and
-/// while a reply is still arriving, a last line that may be the start of one (`[chan`). A list
-/// still being written is hidden from its opening line on, so it never flashes up and goes. The
-/// list's lines are the round's record (`add_reply`); a line that only mentions `[changes]` among
-/// other words stays.
+/// Read the next requests the builder proposes from the end of its reply. `None` when there is
+/// no block of them, when it isn't closed, or when it has text but no item; an empty block is no
+/// requests. The reply is untrusted: each item is one line, stripped of markup and control
+/// characters, cut to [`MAX_NEXT_CHARS`]; empty items and items that repeat another (in any case)
+/// go, and at most [`MAX_NEXT`] are kept.
+pub fn parse_next(reply: &str) -> Option<Vec<String>> {
+    let (_, _, inner) = section_of(reply, NEXT_OPEN, NEXT_CLOSE)?;
+    let mut out: Vec<String> = Vec::new();
+    let mut other_text = false;
+    for line in inner.lines() {
+        let line = line.trim();
+        let Some(item) = bullet(line) else {
+            other_text |= !line.is_empty() && !line.starts_with("```");
+            continue;
+        };
+        let text = clean(&plain(item), MAX_NEXT_CHARS);
+        if text.is_empty() || out.iter().any(|o| same_words(o, &text)) {
+            continue;
+        }
+        out.push(text);
+        if out.len() >= MAX_NEXT {
+            break;
+        }
+    }
+    if out.is_empty() && other_text {
+        return None;
+    }
+    Some(out)
+}
+
+/// A list item's words after its bullet ("- ", "* ", "• ") or number ("1. ", "2) ").
+fn bullet(line: &str) -> Option<&str> {
+    if let Some(item) = ["- ", "* ", "• "].iter().find_map(|b| line.strip_prefix(b)) {
+        return Some(item);
+    }
+    let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let rest = line.get(digits..).filter(|_| (1..=2).contains(&digits))?;
+    rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") "))
+}
+
+/// Untrusted words with their markup taken out, keeping what it says: a link or picture becomes
+/// its words (`[these](url)`, `![these](url)`), a tag (`<b>`) goes, and so do the marks of
+/// emphasis, code and quotes (`*`, `` ` ``, `~`, a leading `#` or `>`).
+/// Only the start of an item is read ([`MAX_PLAIN_READ`] characters): what's kept is cut far
+/// shorter, and a search for a link's end never runs over a long line.
+fn plain(raw: &str) -> String {
+    let raw = raw.char_indices().nth(MAX_PLAIN_READ).and_then(|(at, _)| raw.get(..at)).unwrap_or(raw);
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw.trim_start_matches(['#', '>', ' ']);
+    while let Some(c) = rest.chars().next() {
+        let after = rest.get(c.len_utf8()..).unwrap_or_default();
+        match c {
+            '!' if after.starts_with('[') => rest = after,
+            '[' => {
+                // A link's words, its address dropped; a bracket that isn't a link stays as words.
+                if let Some((words, tail)) = after.split_once(']') {
+                    let tail = match tail.strip_prefix('(').and_then(|t| t.split_once(')')) {
+                        Some((_, t)) => t,
+                        None => tail,
+                    };
+                    out.push_str(words);
+                    rest = tail;
+                } else {
+                    rest = after;
+                }
+            }
+            '<' => match after.split_once('>') {
+                Some((tag, tail)) if tag.chars().next().is_some_and(|f| f.is_ascii_alphabetic() || f == '/' || f == '!') => rest = tail,
+                _ => {
+                    out.push(c);
+                    rest = after;
+                }
+            },
+            '*' | '`' | '~' => rest = after,
+            _ => {
+                out.push(c);
+                rest = after;
+            }
+        }
+    }
+    out
+}
+
+/// Whether two suggestions say the same, ignoring case, spacing and the "Make this true: " a
+/// requirement's request starts with.
+fn same_words(a: &str, b: &str) -> bool {
+    let fix = GOAL_PREFIX.trim().to_lowercase();
+    let key = |s: &str| {
+        let lower = s.to_lowercase();
+        let t = lower.trim();
+        let t = t.strip_prefix(fix.as_str()).unwrap_or(t);
+        t.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches(['.', '!']).to_string()
+    };
+    key(a) == key(b)
+}
+
+/// The builder's words as a person reads them: every change list and every block of proposed
+/// next requests taken out, closed or not, and while a reply is still arriving, a last line that
+/// may be the start of one (`[chan`, `[ne`). A block still being written is hidden from its
+/// opening line on, so it never flashes up and goes. Their lines are the round's record
+/// (`add_reply`); a line that only mentions `[changes]` among other words stays.
 pub fn shown_reply(reply: &str) -> std::borrow::Cow<'_, str> {
-    let is_open = |l: &str| l.trim().eq_ignore_ascii_case(LIST_OPEN);
+    // The closing line of the section a line opens.
+    let opens = |l: &str| SECTIONS.iter().find(|(open, _)| l.trim().eq_ignore_ascii_case(open)).map(|(_, close)| *close);
     let lines: Vec<&str> = reply.split_inclusive('\n').collect();
-    // A last line with no end yet that could still become the opening line.
+    // A last line with no end yet that could still become an opening line.
     let partial = |l: &str| {
         let t = l.trim();
-        !l.ends_with('\n') && t.starts_with('[') && t.len() < LIST_OPEN.len() && LIST_OPEN.get(..t.len()).is_some_and(|p| p.eq_ignore_ascii_case(t))
+        !l.ends_with('\n')
+            && t.starts_with('[')
+            && SECTIONS.iter().any(|(open, _)| t.len() < open.len() && open.get(..t.len()).is_some_and(|p| p.eq_ignore_ascii_case(t)))
     };
-    if !lines.iter().any(|l| is_open(l)) && !lines.last().is_some_and(|l| partial(l)) {
+    if !lines.iter().any(|l| opens(l).is_some()) && !lines.last().is_some_and(|l| partial(l)) {
         return std::borrow::Cow::Borrowed(reply);
     }
     let mut out = String::with_capacity(reply.len());
-    let mut inside = false;
+    let mut inside: Option<&str> = None;
     for (i, line) in lines.iter().enumerate() {
-        if inside {
-            inside = !line.trim().eq_ignore_ascii_case(LIST_CLOSE);
-        } else if is_open(line) {
-            inside = true;
+        if let Some(close) = inside {
+            if line.trim().eq_ignore_ascii_case(close) {
+                inside = None;
+            }
+        } else if let Some(close) = opens(line) {
+            inside = Some(close);
         } else if !(i + 1 == lines.len() && partial(line)) {
             out.push_str(line);
         }
     }
     std::borrow::Cow::Owned(out.trim_end().to_string())
+}
+
+/// Where a suggested next request comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SuggestionSource {
+    /// A requirement the last check found unmet.
+    UnmetRequirement,
+    /// The builder proposed it at the end of its turn: its own words, untrusted.
+    Builder,
+}
+
+/// A next request the person might make after a build: never sent by itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Suggestion {
+    /// The request as it would be sent: "Make this true: " and the requirement, with what the
+    /// check found instead in brackets ("(now: it's 412 px wide)"); or the builder's words.
+    pub text: String,
+    pub source: SuggestionSource,
+    /// An unmet requirement, what should be true, so an app can word the request in the
+    /// person's language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requirement: Option<String>,
+    /// What the check found instead, when it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding: Option<String>,
+}
+
+/// The request for an unmet requirement: the requirement is the goal, what was found is said
+/// after it in brackets, so neither reads as the other.
+fn goal_words(requirement: &str, finding: Option<&str>) -> String {
+    match finding {
+        Some(found) => format!("{GOAL_PREFIX}{requirement} (now: {found})"),
+        None => format!("{GOAL_PREFIX}{requirement}"),
+    }
+}
+
+/// The next requests to suggest after the round `latest`, at most [`MAX_SUGGESTED`], none twice:
+/// first one for each requirement the last check found unmet (`checks` is the project's record of
+/// them, `craft.json`'s `checks`), then the next requests the builder proposed in that round. With
+/// neither there are none; nothing is made up.
+pub fn suggested(latest: Option<&RoundRecord>, checks: &[super::CheckResult]) -> Vec<Suggestion> {
+    let mut out: Vec<Suggestion> = Vec::new();
+    let last = checks.iter().filter(|c| !c.skipped).map(|c| c.round).max();
+    let unmet = checks.iter().filter(|c| !c.skipped && Some(c.round) == last).flat_map(|c| &c.claims).filter(|c| !c.passed);
+    for claim in unmet {
+        let words = clean(&claim.title, MAX_REQUIREMENT_CHARS);
+        let found = clean(&claim.detail, MAX_FINDING_CHARS);
+        let finding = (!found.is_empty()).then_some(found);
+        let text = goal_words(&words, finding.as_deref());
+        if !words.is_empty() && !out.iter().any(|s| same_words(&s.text, &text)) {
+            out.push(Suggestion { text, source: SuggestionSource::UnmetRequirement, requirement: Some(words), finding });
+        }
+    }
+    for next in latest.map(|r| r.next.as_slice()).unwrap_or_default() {
+        // Read from a file, so cleaned again: the file may not be one this build wrote.
+        let text = clean(&plain(next), MAX_NEXT_CHARS);
+        if !text.is_empty() && !out.iter().any(|s| same_words(&s.text, &text)) {
+            out.push(Suggestion { text, source: SuggestionSource::Builder, requirement: None, finding: None });
+        }
+    }
+    out.truncate(MAX_SUGGESTED);
+    out
 }
 
 /// An item's words and the files it names after `| files:`.
@@ -827,11 +1039,13 @@ fn clean(raw: &str, max: usize) -> String {
             space = true;
             continue;
         }
-        if count >= max {
+        // The space before a word counts too, so nothing kept is longer than `max` and its "…".
+        let gap = usize::from(space && !out.is_empty());
+        if count + gap >= max {
             out.push('…');
             break;
         }
-        if space && !out.is_empty() {
+        if gap > 0 {
             out.push(' ');
             count += 1;
         }

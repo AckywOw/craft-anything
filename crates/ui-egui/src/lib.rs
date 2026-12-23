@@ -55,6 +55,7 @@ pub mod slash;
 pub mod state;
 pub mod theme;
 pub mod titlebar;
+pub mod try_next;
 pub mod usage;
 pub mod widgets;
 pub mod workbench;
@@ -122,6 +123,7 @@ pub const USED_ICONS: &[&str] = &[
     "key-round",
     "layers",
     "life-buoy",
+    "lightbulb",
     "link",
     "list-checks",
     "list-tree",

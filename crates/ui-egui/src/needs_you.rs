@@ -3,8 +3,9 @@
 //! is held on, with what exactly is asked, one plain sentence on what it does, a risk level and the
 //! same three choices as its card in the feed; each question in the feed, with the way to its card;
 //! then the builder's open questions, each with "Answer" and "You decide". A plan above them folds
-//! to one line. With nothing waiting it takes no space, and the plan is drawn above the prompt box
-//! as before.
+//! to one line. With nothing waiting, once a build has finished, it holds the suggested next
+//! requests instead (`crate::try_next`). With none of these it takes no space, and the plan is
+//! drawn above the prompt box as before.
 //!
 //! Its height is capped at [`SHARE`] of the centre pane; past that its own content scrolls, so the
 //! prompt box is never pushed out of the window. Nothing in it takes the keyboard by itself: what
@@ -267,13 +268,20 @@ enum Focus {
     Entry(FeedId),
     /// The open questions' line.
     Unknowns,
+    /// The first suggested next request.
+    TryNext,
 }
 
 /// Asks the region to put the keyboard on its first entry on its next frame ("Go to what needs
-/// you"): the most urgent request, else the open questions' line. Answers whether there was
-/// anything to go to.
-pub fn ask_focus(ctx: &egui::Context, root: &std::path::Path, feed: &Feed, open_questions: &[String]) -> bool {
-    let to = pending(feed).into_iter().next().map(|p| Focus::Entry(p.id)).or_else(|| (!open_questions.is_empty()).then_some(Focus::Unknowns));
+/// you"): the most urgent request, else the open questions' line, else the first suggested next
+/// request (`try_next`: some are shown). Answers whether there was anything to go to.
+pub fn ask_focus(ctx: &egui::Context, root: &std::path::Path, feed: &Feed, open_questions: &[String], try_next: bool) -> bool {
+    let to = pending(feed)
+        .into_iter()
+        .next()
+        .map(|p| Focus::Entry(p.id))
+        .or_else(|| (!open_questions.is_empty()).then_some(Focus::Unknowns))
+        .or_else(|| try_next.then_some(Focus::TryNext));
     let any = to.is_some();
     if any {
         ctx.data_mut(|d| d.insert_temp(key(root, "focus"), to));
@@ -339,8 +347,11 @@ pub struct Plan<'a> {
 pub struct Out {
     /// A request's answer, sent as its card sends it.
     pub answer: Option<(String, Answer, String)>,
-    /// Words to add to the prompt box, which then takes the keyboard ("Answer", "You decide").
+    /// Words to add to the prompt box, which then takes the keyboard ("Answer", "You decide", a
+    /// suggested next request).
     pub draft: Option<String>,
+    /// The suggested next requests were put away.
+    pub put_away: bool,
     /// The plan's fold control was pressed (between builds).
     pub fold_plan: bool,
     /// The height the region took, frame and all.
@@ -354,6 +365,8 @@ pub struct Region<'a> {
     pub pending: &'a [Pending],
     /// What the builder couldn't find out about the original, for the person to settle.
     pub open_questions: &'a [String],
+    /// The suggested next requests, shown only when nothing is pending (`crate::try_next::shown`).
+    pub suggestions: &'a [craft_anything_engine::workspace::rounds::Suggestion],
     /// Shown as one line while a request waits; without one the plan stays pinned as before.
     pub plan: Option<Plan<'a>>,
     /// The most it may take, frame and all.
@@ -370,7 +383,7 @@ pub struct Region<'a> {
 /// framed box whose content slides up once when it arrives ([`Motion::Tray`]); with only open
 /// questions it is one quiet line, which opens in place.
 pub fn region(ui: &mut Ui, r: Region) -> Out {
-    let Region { root, pending, open_questions, plan, max_height, sending, effects, drafts } = r;
+    let Region { root, pending, open_questions, suggestions, plan, max_height, sending, effects, drafts } = r;
     let ctx = ui.ctx().clone();
     let t = Tokens::get(&ctx);
     let mut out = Out::default();
@@ -387,9 +400,9 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
     let scroll =
         |max: f32| egui::ScrollArea::vertical().id_salt(key(root, "scroll")).min_scrolled_height(0.0).max_height(max.max(0.0)).auto_shrink([false, true]);
     if pending.is_empty() {
-        // Only open questions: nothing is urgent, so no slide, no plan and no accent; but the same
-        // box as when something waits, so the line reads as part of this region and not of the
-        // plan under it.
+        // Only open questions or suggested next requests: nothing is urgent, so no slide, no plan
+        // and no accent; but the same box as when something waits, so the line reads as part of
+        // this region and not of the plan under it.
         let mut inner = ui.new_child(group(0.0));
         inner.set_clip_rect(ui.clip_rect().intersect(Rect::from_min_size(top, Vec2::new(width, max_height))));
         let quiet = egui::Frame::new()
@@ -403,7 +416,19 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
             ui.set_width(ui.available_width());
             scroll(room).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                out.draft = unknowns(ui, root, open_questions, focus == Some(Focus::Unknowns), &mut Vec::new(), &t);
+                if !open_questions.is_empty() {
+                    out.draft = unknowns(ui, root, open_questions, focus == Some(Focus::Unknowns), &mut Vec::new(), &t);
+                }
+                if !suggestions.is_empty() {
+                    if !open_questions.is_empty() {
+                        ui.add_space(theme::space::XS);
+                        widgets::divider(ui);
+                        ui.add_space(theme::space::XS);
+                    }
+                    let picked = crate::try_next::line(ui, suggestions, focus == Some(Focus::TryNext), &t);
+                    out.draft = picked.request.or(out.draft.take());
+                    out.put_away = picked.put_away;
+                }
                 bring_focus_into_view(ui);
             });
         });
@@ -1101,6 +1126,10 @@ mod page_tests {
             }
         }
         a.facts.open_questions.clear();
+        // The demo's last check left a requirement unmet: its suggested fix would hold the region.
+        if let Some(root) = a.workspace.as_ref().map(|w| w.root.clone()) {
+            crate::try_next::put_away(a, &root);
+        }
     }
 
     /// Approvals still waiting in the feed, by request id.

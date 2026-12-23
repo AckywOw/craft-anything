@@ -94,8 +94,9 @@ pub fn apply(feed: &mut Feed, e: &RunEvent) {
     }
 }
 
-/// The builder's words stop arriving: they are kept without the change list at their end (R2.14),
-/// which the round's record keeps instead. Words that were only that list leave nothing behind.
+/// The builder's words stop arriving: they are kept without the change list and proposed next
+/// requests at their end (R2.14), which the round's record keeps instead. Words that were only
+/// those leave nothing behind.
 fn end_stream(feed: &mut Feed) {
     let Some(FeedItem::Agent { streaming, text }) = feed.last_mut() else { return };
     if !std::mem::take(streaming) {

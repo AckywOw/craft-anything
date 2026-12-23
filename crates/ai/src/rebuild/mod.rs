@@ -1420,8 +1420,9 @@ impl Worker {
                 if let Some(open) = self.round.as_mut() {
                     open.add_reply(&reply);
                 }
-                // The builder's words without its change list, which the round keeps.
-                let shown = rounds::without_change_list(&reply);
+                // The builder's words without its change list and proposed next requests, which
+                // the round keeps.
+                let shown = rounds::without_lists(&reply);
                 if !shown.trim().is_empty() {
                     ws.manifest.last_reply = shown.trim().to_string();
                 }

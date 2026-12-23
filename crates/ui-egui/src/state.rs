@@ -552,6 +552,11 @@ pub struct UiState {
     pub unsent: BTreeMap<PathBuf, (String, Vec<PathBuf>)>,
     /// Typed answers to open questions, by request id.
     pub answers: BTreeMap<String, String>,
+    /// By project folder, the round whose suggested next requests the person put away, sent
+    /// something after or started typing over (`crate::try_next`): they come back with a newer
+    /// round.
+    #[serde(default)]
+    pub try_next_put_away: BTreeMap<PathBuf, u32>,
     /// Settings → Plugins: the plugin being added.
     #[serde(default)]
     pub plugin_form: PluginForm,
@@ -787,6 +792,7 @@ impl Default for UiState {
             keys: Default::default(),
             pin_draft: Default::default(),
             answers: BTreeMap::new(),
+            try_next_put_away: BTreeMap::new(),
             plugin_form: PluginForm::default(),
             remote_commands: BTreeMap::new(),
             game: GameFiles::default(),

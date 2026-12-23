@@ -45,6 +45,32 @@ fn the_rounds_tool_returns_the_saved_rounds() {
 }
 
 #[test]
+fn the_rounds_tool_suggests_next_requests_for_the_latest_round() {
+    use crate::workspace::{CheckResult, Claim};
+    let (_d, mut ws) = project_with_a_round();
+    let none = call(ROUNDS_TOOL, json!({"project": ws.root})).unwrap();
+    assert_eq!(none["suggested"], json!([]), "nothing unmet and nothing proposed: none, nothing made up");
+
+    ws.manifest.checks = vec![CheckResult {
+        claims: vec![Claim::new("/about doesn't scroll sideways at 390 px", false, "it's 412 px wide")],
+        ..CheckResult::new(CheckResult::WEB_VISUAL, 1, true, "compared")
+    }];
+    ws.save().unwrap();
+    let mut round = OpenRound::start(&ws, &CancelToken::default());
+    round.add_reply("Done.\n[changes]\n[/changes]\n[next]\n- Add a footer\n[/next]\n");
+    rounds::record(&ws.root, round.finish(&ws, RoundEnd::Checked, None, &CancelToken::default())).unwrap();
+
+    let v = call(ROUNDS_TOOL, json!({"project": ws.root, "offset": 0, "limit": 1})).unwrap();
+    let suggested = v["suggested"].as_array().unwrap();
+    let sources: Vec<&str> = suggested.iter().filter_map(|s| s["source"].as_str()).collect();
+    assert_eq!(sources, ["unmet_requirement", "builder"], "the requirement first, whatever the page: {v}");
+    assert!(suggested[0]["text"].as_str().is_some_and(|t| t.starts_with("Make this true: ") && t.contains("/about")), "{v}");
+    assert!(suggested[0]["finding"].as_str().is_some_and(|f| f.contains("412 px")), "what was found, apart: {v}");
+    assert_eq!(suggested[1]["text"], "Add a footer");
+    assert_eq!(v["rounds"][0]["next"], json!(null), "an older round proposed nothing: {v}");
+}
+
+#[test]
 fn the_report_says_what_the_rounds_say() {
     let (_d, ws) = project_with_a_round();
     let v = call(REPORT_TOOL, json!({"project": ws.root})).unwrap();
