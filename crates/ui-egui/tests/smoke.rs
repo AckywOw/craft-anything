@@ -7805,3 +7805,340 @@ fn the_builders_change_list_never_shows_in_the_feed_while_it_streams_or_once_sav
     let saved = craft_anything_engine::feed::load(&Workspace::open(&a.root).unwrap());
     assert_eq!(words(saved.as_slice()), ["I made the header blue."], "the saved conversation keeps the words, not the list");
 }
+
+// ---- R2.14: the keyboard ---------------------------------------------------------------------
+
+mod keyboard {
+    use super::*;
+    use craft_anything_ui_egui::commands::{self, COMMANDS};
+    use craft_anything_ui_egui::palette::AppCommand;
+    use egui::accesskit::{Live, Role};
+    use egui::{Event, Key, Modifiers};
+
+    fn key(key: Key, pressed: bool, modifiers: Modifiers) -> Event {
+        Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }
+    }
+
+    /// Holds the palette's modifier, presses its key and then `second` (each followed by the text
+    /// it would type), each event a frame; with `release`, lets the modifier go at the end.
+    fn chord(h: &mut Harness<'static, CraftApp>, second: Option<Key>, release: bool) {
+        let m = Modifiers::COMMAND;
+        h.event(Event::ModifiersChanged(m));
+        h.event(key(Key::K, true, m));
+        h.event(Event::Text("k".into()));
+        h.event(key(Key::K, false, m));
+        if let Some(second) = second {
+            h.event(key(second, true, m));
+            h.event(Event::Text(second.name().to_lowercase()));
+            h.event(key(second, false, m));
+        }
+        if release {
+            h.event(Event::ModifiersChanged(Modifiers::NONE));
+        }
+        h.step();
+        h.run_steps(SETTLE);
+    }
+
+    /// What the app said last through a polite live region.
+    fn said(h: &Harness<'static, CraftApp>) -> Vec<String> {
+        h.query_all_by(|n| n.live() == Live::Polite).filter_map(|n| n.accesskit_node().label().or_else(|| n.accesskit_node().value())).collect()
+    }
+
+    fn focused(h: &Harness<'static, CraftApp>) -> Option<String> {
+        h.query_all_by(|n| n.is_focused()).find_map(|n| n.accesskit_node().label())
+    }
+
+    fn keys_of(h: &Harness<'static, CraftApp>, c: AppCommand) -> String {
+        commands::keys(&h.ctx, c).unwrap_or_default()
+    }
+
+    /// The palette's row gives the keys the dispatcher runs: pressing them does what the row does.
+    #[test]
+    fn the_palette_shows_the_keys_that_run_each_command() {
+        let mut h = pane_harness(egui::vec2(1280.0, 820.0));
+        h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+        h.run_steps(2);
+        h.state_mut().state.palette.query = "Fold the side panel".into();
+        h.run_steps(2);
+        // The palette's row (selected), not the pane's own tab.
+        let shown = h
+            .query_all_by_role_and_label(Role::Button, "Fold the side panel")
+            .find(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+            .and_then(|n| n.accesskit_node().data().keyboard_shortcut().map(str::to_string));
+        let (k, p) = (
+            h.ctx.format_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::K)),
+            h.ctx.format_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::P)),
+        );
+        assert_eq!(shown, Some(format!("{k}, {p}")), "the row gives the keys");
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+        assert!(!h.state().state.side_folded);
+        chord(&mut h, Some(Key::P), true);
+        assert!(h.state().state.side_folded, "and those keys fold it");
+        assert!(!h.state().state.palette.open, "the palette the first key opened closed again");
+    }
+
+    /// With the modifier held, the second key runs its command, types nothing into the prompt box
+    /// that has the keyboard, and gives the keyboard back to it.
+    #[test]
+    fn a_two_step_shortcut_runs_with_the_modifier_held_and_types_nothing() {
+        let mut h = pane_harness(egui::vec2(1280.0, 820.0));
+        h.get_by_label("Ask for a change").focus();
+        h.run_steps(2);
+        h.get_by_label("Ask for a change").type_text("hi");
+        h.run_steps(2);
+        chord(&mut h, Some(Key::B), false);
+        assert!(h.state().state.sidebar_folded, "Ctrl+K, Ctrl+B folds the sidebar");
+        assert_eq!(h.state().state.project_input, "hi", "neither key typed");
+        assert!(h.get_by_label("Ask for a change").is_focused(), "the keyboard is back in the prompt box, not {:?}", focused(&h));
+        // Still holding the modifier, again: it shows the sidebar.
+        h.event(key(Key::K, true, Modifiers::COMMAND));
+        h.event(key(Key::B, true, Modifiers::COMMAND));
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        h.step();
+        h.run_steps(SETTLE);
+        assert!(!h.state().state.sidebar_folded);
+        assert_eq!(h.state().state.project_input, "hi");
+    }
+
+    /// While the second key is waited for, a hint says so (and screen readers hear it); Esc, an
+    /// unknown key or the wait running out cancels it, typing nothing.
+    #[test]
+    fn a_waiting_shortcut_says_so_and_cancels_on_esc_an_unknown_key_or_the_wait() {
+        let mut h = pane_harness(egui::vec2(1280.0, 820.0));
+        let waiting = |h: &Harness<'static, CraftApp>| h.query_by_label("Waiting for a second key…").is_some();
+        let palette = |h: &Harness<'static, CraftApp>| h.ctx.memory(|m| m.area_rect(egui::Id::unique("palette"))).expect("the palette is shown");
+        // The palette's own rows: its buttons that say whether they're the one selected.
+        let rows = |h: &Harness<'static, CraftApp>| {
+            let inside = palette(h);
+            h.query_all_by_role(Role::Button)
+                .filter(|n| n.accesskit_node().toggled().is_some() && inside.contains_rect(n.rect()))
+                .map(|n| n.rect())
+                .collect::<Vec<_>>()
+        };
+        chord(&mut h, None, false);
+        assert!(h.state().state.palette.open && waiting(&h), "the palette is open and the hint is shown");
+        assert!(said(&h).iter().any(|s| s.contains("Waiting for a second key")), "{:?}", said(&h));
+        let hint = h.get_by_label("Waiting for a second key…").rect();
+        assert!(palette(&h).contains_rect(hint), "the hint is in the palette: {hint:?} in {:?}", palette(&h));
+        assert!(rows(&h).iter().all(|r| !r.intersects(hint)), "no row of the palette under the hint");
+        assert!(!hint.intersects(h.get_by_label("Ask for a change").rect()), "the hint is clear of the prompt box");
+        // Esc: cancelled; the palette stays with its list back, its query empty.
+        h.event(key(Key::Escape, true, Modifiers::COMMAND));
+        h.step();
+        h.run_steps(2);
+        assert!(!waiting(&h) && h.state().state.palette.open && h.state().state.palette.query.is_empty());
+        assert!(!rows(&h).is_empty(), "the palette's list is back");
+        assert!(said(&h).iter().any(|s| s == "Shortcut cancelled."));
+        // The palette's key again, held: the palette closes as before, and the wait shows in a box
+        // of its own, clear of the prompt box.
+        chord(&mut h, None, false);
+        assert!(!h.state().state.palette.open && waiting(&h));
+        let hint = h.get_by_label("Waiting for a second key…").rect();
+        assert!(!hint.intersects(h.get_by_label("Ask for a change").rect()), "the box is clear of the prompt box");
+        h.event(key(Key::Escape, true, Modifiers::COMMAND));
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        h.step();
+        h.run_steps(2);
+        assert!(!h.state().state.palette.open && !waiting(&h));
+        // An unknown second key cancels too, and types nothing anywhere.
+        chord(&mut h, Some(Key::Q), true);
+        assert!(!waiting(&h) && h.state().state.palette.query.is_empty() && h.state().state.project_input.is_empty());
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+        // Held with nothing after it, it gives up once the wait is over (frames of the harness's clock).
+        chord(&mut h, None, false);
+        assert!(waiting(&h));
+        let frames = (craft_anything_ui_egui::keys::CHORD_WAIT / 0.05).ceil() as usize + 2;
+        h.run_steps(frames);
+        assert!(!waiting(&h), "the wait ran out");
+        assert!(h.state().state.palette.open, "the palette it opened stays");
+    }
+
+    /// Pressed and let go, the palette's key opens the palette as it always has, and typing goes
+    /// into its search.
+    #[test]
+    fn letting_go_of_the_modifier_leaves_the_palette_open_to_type_in() {
+        let mut h = pane_harness(egui::vec2(1280.0, 820.0));
+        chord(&mut h, None, true);
+        assert!(h.state().state.palette.open && h.query_by_label("Waiting for a second key…").is_none());
+        h.event(key(Key::B, true, Modifiers::NONE));
+        h.event(Event::Text("b".into()));
+        h.step();
+        h.run_steps(2);
+        assert_eq!(h.state().state.palette.query, "b", "the key types into the palette");
+        assert!(!h.state().state.sidebar_folded);
+    }
+
+    /// F6 moves the keyboard through the page's parts in order and round, Shift+F6 back, skipping
+    /// a folded pane; each part is said as it's reached.
+    #[test]
+    fn f6_moves_the_keyboard_between_the_panes_in_order_skipping_folded_ones() {
+        let mut h = pane_harness(egui::vec2(1280.0, 820.0));
+        let f6 = |h: &mut Harness<'static, CraftApp>, back: bool| {
+            if back {
+                h.key_press_modifiers(Modifiers::SHIFT, Key::F6);
+            } else {
+                h.key_press(Key::F6);
+            }
+            h.run_steps(4);
+            let said = said(h);
+            let part =
+                ["Sidebar", "Conversation", "Needs you", "Prompt box", "Side panel"].into_iter().find(|p| said.iter().any(|s| s == p)).unwrap_or_default();
+            (part.to_string(), focused(h))
+        };
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            let (part, focus) = f6(&mut h, false);
+            assert!(focus.is_some(), "the keyboard is on something in {part}");
+            seen.push(part);
+        }
+        assert_eq!(seen, ["Sidebar", "Conversation", "Needs you", "Prompt box", "Side panel", "Sidebar"]);
+        assert_eq!(f6(&mut h, true).0, "Side panel", "Shift+F6 goes back round");
+        assert_eq!(f6(&mut h, true).0, "Prompt box");
+        assert!(h.get_by_label("Ask for a change").is_focused(), "the real keyboard focus moved");
+        h.state_mut().state.side_folded = true;
+        h.run_steps(SETTLE);
+        assert_eq!(f6(&mut h, false).0, "Sidebar", "the folded side panel is passed by");
+    }
+
+    /// Typing with nothing focused on a project's page goes into the prompt box, once; not over the
+    /// palette, a dialog or the find bar.
+    #[test]
+    fn typing_with_nothing_focused_goes_to_the_prompt_box() {
+        let mut h = pane_harness(egui::vec2(1280.0, 820.0));
+        let unfocus = |h: &mut Harness<'static, CraftApp>| {
+            h.ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+            h.run_steps(2);
+        };
+        unfocus(&mut h);
+        h.event(Event::Text("h".into()));
+        h.step();
+        h.run_steps(2);
+        assert_eq!(h.state().state.project_input, "h", "the first letter lands, once");
+        assert!(h.get_by_label("Ask for a change").is_focused());
+        h.event(Event::Text("i".into()));
+        h.step();
+        assert_eq!(h.state().state.project_input, "hi");
+        // With Ctrl held it's not typing.
+        unfocus(&mut h);
+        h.event_modifiers(Event::Text("x".into()), Modifiers::COMMAND);
+        h.step();
+        h.run_steps(2);
+        assert_eq!(h.state().state.project_input, "hi");
+        // Over a dialog, the find bar or the palette, the prompt box doesn't take it.
+        h.state_mut().state.modal = Some(craft_anything_ui_egui::state::Modal::Shortcuts);
+        h.run_steps(2);
+        unfocus(&mut h);
+        h.event(Event::Text("x".into()));
+        h.step();
+        h.run_steps(2);
+        assert_eq!(h.state().state.project_input, "hi", "not over a dialog");
+        h.state_mut().state.modal = None;
+        h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+        h.run_steps(2);
+        unfocus(&mut h);
+        h.event(Event::Text("x".into()));
+        h.step();
+        h.run_steps(2);
+        assert_eq!(h.state().state.project_input, "hi", "not with the find bar open");
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+        h.run_steps(2);
+        unfocus(&mut h);
+        h.event(Event::Text("x".into()));
+        h.step();
+        h.run_steps(2);
+        assert_eq!(h.state().state.project_input, "hi", "not with the palette open");
+    }
+
+    /// The find bar finds words in a folded run of steps, opens it to show them, moves between the
+    /// matches and says where it is; Esc gives the keyboard back.
+    #[test]
+    fn find_in_the_conversation_finds_folded_work_and_moves_between_matches() {
+        let mut h = pane_harness(egui::vec2(1280.0, 820.0));
+        let step = "Photographing the page and reading its layout…";
+        assert!(h.query_by_label(step).is_none(), "the steps start folded");
+        h.get_by_label("Ask for a change").focus();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+        h.run_steps(2);
+        let field = |h: &Harness<'static, CraftApp>| h.get_by_role_and_label(Role::TextInput, "Find in the conversation").is_focused();
+        assert!(field(&h), "the field has the keyboard");
+        h.get_by_role_and_label(Role::TextInput, "Find in the conversation").type_text("LAYOUT");
+        h.run_steps(SETTLE * 2);
+        let n = craft_anything_ui_egui::find::hits(&h.state().state.feed, "layout", false).len();
+        assert!(n >= 2, "the demo's words have more than one match: {n}");
+        let count = |h: &Harness<'static, CraftApp>, at: usize| {
+            let words = format!("{at} of {n}");
+            h.get_by_label(&words).accesskit_node().live() == Live::Polite
+        };
+        assert!(count(&h, 1), "the count is said");
+        let feed = h.get_by_label("Conversation").rect();
+        let row = h.get_by_label(step).rect();
+        assert!(feed.contains_rect(row), "the folded step is open and in view: {row:?} in {feed:?}");
+        h.key_press(Key::Enter);
+        h.run_steps(SETTLE);
+        assert!(count(&h, 2) && field(&h), "Enter goes to the next match; the field keeps the keyboard");
+        h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
+        h.run_steps(SETTLE);
+        assert!(count(&h, 1), "Shift+Enter to the one before");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::TextInput, "Find in the conversation").is_none(), "Esc closes it");
+        assert!(h.get_by_label("Ask for a change").is_focused(), "and the keyboard goes back where it was");
+        assert_eq!(h.state().state.screen, Screen::Project);
+    }
+
+    /// Ctrl+Enter sends from the prompt box as Enter does.
+    #[test]
+    fn ctrl_enter_sends_as_enter_does() {
+        let mut h = pane_harness(egui::vec2(1280.0, 820.0));
+        let before = h.state().state.feed.len();
+        h.get_by_label("Ask for a change").focus();
+        h.run_steps(2);
+        h.get_by_label("Ask for a change").type_text("Make it blue");
+        h.run_steps(2);
+        assert_eq!(h.state().state.project_input, "Make it blue");
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+        h.run_steps(3);
+        assert!(h.state().state.project_input.is_empty(), "sent: {:?}", h.state().state.project_input);
+        assert!(h.state().state.feed.len() > before || h.state().busy(), "the message went");
+    }
+
+    /// The shortcuts list has every command, with its keys.
+    #[test]
+    fn the_keyboard_shortcuts_list_shows_every_command_and_its_keys() {
+        let mut h = pane_harness(egui::vec2(1280.0, 820.0));
+        chord(&mut h, Some(Key::S), true);
+        assert_eq!(h.state().state.modal, Some(craft_anything_ui_egui::state::Modal::Shortcuts));
+        for c in COMMANDS {
+            assert!(h.query_all_by_label(c.label).next().is_some(), "{} is listed", c.label);
+            if !c.keys.is_empty() {
+                let keys = c.keys[0].format(&h.ctx);
+                assert!(h.query_all_by_label(&keys).next().is_some(), "{}'s keys {keys} are listed", c.label);
+            }
+        }
+    }
+
+    /// A pane's tab and the side panel's tabs give their keys in their tooltips.
+    #[test]
+    fn tooltips_give_the_keys() {
+        let mut h = pane_harness(egui::vec2(1280.0, 820.0));
+        let tip = format!("Fold the side panel ({})", keys_of(&h, AppCommand::FoldSidePanel));
+        let tab = h.get_by_label("Fold the side panel").rect();
+        h.hover_at(tab.center());
+        h.run_steps(SETTLE * 3);
+        assert!(h.query_all_by_label(&tip).next().is_some(), "{tip}");
+        let tip = format!("Checks ({})", keys_of(&h, AppCommand::SideChecks));
+        let tab = h.get_by_role_and_label(Role::Tab, "Checks").rect();
+        h.hover_at(tab.center());
+        h.run_steps(SETTLE * 3);
+        assert!(h.query_all_by_label(&tip).next().is_some(), "{tip}");
+    }
+}

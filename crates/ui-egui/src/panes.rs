@@ -100,13 +100,16 @@ impl Pane {
         }
     }
 
-    /// What the tab says, translated: what pressing it does.
+    /// What the tab says, translated: what pressing it does, as its command is named.
     pub fn handle_label(self, open: bool) -> String {
-        match (self, open) {
-            (Pane::Sidebar, true) => tr("Fold the sidebar"),
-            (Pane::Sidebar, false) => tr("Show the sidebar"),
-            (Pane::Side, true) => tr("Fold the side panel"),
-            (Pane::Side, false) => tr("Show the side panel"),
+        crate::commands::label(crate::keys::tab_command(self, open))
+    }
+
+    /// Where the keyboard's F6 finds the pane.
+    fn region(self) -> crate::keys::Region {
+        match self {
+            Pane::Sidebar => crate::keys::Region::Sidebar,
+            Pane::Side => crate::keys::Region::Side,
         }
     }
 
@@ -281,6 +284,10 @@ pub fn sidebar(app: &mut CraftApp, ui: &mut Ui, add: impl Fn(&mut CraftApp, &mut
     if !fold && open_t >= 1.0 {
         strip(ui, app, Pane::Sidebar, Edge { x: rect.right(), ys: rect.y_range(), fixed: rect.left(), room: body.width(), shown: full });
     }
+    // Folded to icons, F6 passes it by.
+    if !fold && over_t == 0.0 {
+        crate::keys::region(app, crate::keys::Region::Sidebar, rect);
+    }
     if over_t > 0.0 {
         over(&ctx, app, Pane::Sidebar, Over { room: body, top: body.top(), t: over_t }, |app, ui| add(app, ui, false));
     } else {
@@ -324,6 +331,9 @@ pub fn side(app: &mut CraftApp, ui: &mut Ui, page: Rect, add: impl Fn(&mut Craft
             .response
             .rect;
         edge = rect.left();
+        if over_t == 0.0 {
+            crate::keys::region(app, crate::keys::Region::Side, rect);
+        }
         if open_t >= 1.0 {
             strip(ui, app, Pane::Side, Edge { x: rect.left(), ys: rect.y_range(), fixed: rect.right(), room: room.width(), shown: full });
         }
@@ -359,6 +369,9 @@ fn over(ctx: &egui::Context, app: &mut CraftApp, pane: Pane, at: Over, add: impl
         Pane::Side => room.right() - shown * w,
     };
     let rect = Rect::from_min_max(pos2(left, top), pos2(left + w, room.bottom()));
+    if open {
+        crate::keys::region(app, pane.region(), rect);
+    }
     let (fill, margin) = match pane {
         Pane::Sidebar => (t.chrome, theme::pad::GUTTER),
         Pane::Side => (t.canvas, theme::pad::ROOMY),
@@ -465,7 +478,13 @@ fn handle(ui: &mut Ui, app: &mut CraftApp, pane: Pane, edge_x: f32, y: f32) {
     let label = pane.handle_label(open);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     ui.ctx().accesskit_node_builder(id, |n| n.set_expanded(open));
-    let resp = resp.on_hover_text(&label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    // The tooltip adds the command's keys.
+    let command = crate::keys::tab_command(pane, open);
+    let tip = crate::commands::with_keys(ui.ctx(), command, &label);
+    if let Some(keys) = crate::commands::keys(ui.ctx(), command) {
+        ui.ctx().accesskit_node_builder(resp.id, |n| n.set_keyboard_shortcut(keys));
+    }
+    let resp = resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
     if resp.clicked() {
         set_open(app, pane, !open);
     }

@@ -35,6 +35,26 @@ impl<'ast> Visit<'ast> for Lookups {
         }
     }
 
+    /// A row of the command table (`cmd!` in `commands.rs`): its label (third) and its More menu
+    /// label (fourth, `Some("…")`) are shown through `tr`.
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        use syn::parse::Parser as _;
+        if mac.path.is_ident("cmd")
+            && let Ok(args) = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated.parse2(mac.tokens.clone())
+        {
+            for arg in args.iter().skip(2).take(2) {
+                let lit = match arg {
+                    syn::Expr::Call(call) => call.args.first(),
+                    other => Some(other),
+                };
+                if let Some(syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. })) = lit {
+                    self.0.visit_lit_str(s);
+                }
+            }
+        }
+        visit::visit_macro(self, mac);
+    }
+
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
         if let syn::Expr::Path(path) = &*call.func {
             let name = path.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
@@ -206,6 +226,23 @@ mod tests {
         let mut lookups = Lookups::default();
         lookups.visit_file(&file);
         assert_eq!(lookups.0.0, ["Advanced", "Close", "One", "Open {name}", "Sign in", "Simple", "Start", "Two"].into_iter().map(str::to_string).collect());
+    }
+
+    /// A command table row's label and its menu label are shown; its id and icon are not.
+    #[test]
+    fn collects_the_command_tables_labels() {
+        let file = syn::parse_file(
+            r#"
+            static COMMANDS: &[Command] = &[
+                cmd!("rename_project", RenameProject, "Rename this project…", Some("Rename…"), "pencil", &[], Project, Project),
+                cmd!("home", Home, "Go home", None, "house", &[], App, General),
+            ];
+            "#,
+        )
+        .unwrap();
+        let mut lookups = Lookups::default();
+        lookups.visit_file(&file);
+        assert_eq!(lookups.0.0, ["Go home", "Rename this project…", "Rename…"].into_iter().map(str::to_string).collect());
     }
 
     fn set(keys: &[&str]) -> BTreeSet<String> {

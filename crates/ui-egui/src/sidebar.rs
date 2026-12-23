@@ -47,7 +47,10 @@ fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
     let t = Tokens::get(ui.ctx());
     ui.add_space(EDGE);
     let home = app.state.screen == Screen::Home;
-    if row(ui, "plus", "New project", None, home).clicked() {
+    let new_project = row(ui, "plus", "New project", None, home);
+    // Where F6 puts the keyboard in the sidebar: here, unless the open project's row is drawn.
+    app.state.keys.sidebar_first = Some(new_project.id);
+    if new_project.clicked() {
         app.state.screen = Screen::Home;
     }
     // Advanced mode's workbench sits beside the projects, so builds stay in sight.
@@ -94,6 +97,9 @@ fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
                 m.request,
                 ago(m.updated_ms)
             ));
+            if open_root.as_ref() == Some(&ws.root) {
+                app.state.keys.sidebar_first = Some(r.id);
+            }
             // Right-click: rename, duplicate or delete it.
             r.context_menu(|ui| crate::manage::menu(app, ui, ws));
             if r.clicked() {

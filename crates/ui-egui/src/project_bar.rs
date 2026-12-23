@@ -116,19 +116,16 @@ fn more(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, words: bool, size: Cont
     let busy = app.runs.is_busy(&ws.root);
     let mut picked: Option<(AppCommand, bool)> = None;
     egui::Popup::menu(&button).id(id).align(egui::RectAlign::BOTTOM_END).show(|ui| {
-        // Above the separator, top to bottom; delete follows, last and apart.
+        // Above the separator, top to bottom; delete follows, last and apart. Labels and icons are
+        // the commands' own (`crate::commands`), in the menu's shorter words.
         let entries = [
-            (AppCommand::RenameProject, tr("Rename…"), "pencil", None),
-            (AppCommand::DuplicateProject, tr("Duplicate"), "copy", Some(tr("A copy to try something else from here."))),
-            (AppCommand::ProjectLimits, tr("Build limits…"), "gauge", None),
-            (
-                AppCommand::ExportBuildReport,
-                tr("Export a build report"),
-                "download",
-                Some(tr("Every round's time, cost and what changed, as a Markdown file in the project's folder.")),
-            ),
+            (AppCommand::RenameProject, None),
+            (AppCommand::DuplicateProject, Some(tr("A copy to try something else from here."))),
+            (AppCommand::ProjectLimits, None),
+            (AppCommand::ExportBuildReport, Some(tr("Every round's time, cost and what changed, as a Markdown file in the project's folder."))),
         ];
-        for (i, (command, label, icon, tip)) in entries.into_iter().enumerate() {
+        for (i, (command, tip)) in entries.into_iter().enumerate() {
+            let (label, icon) = menu_entry(command);
             let r = widgets::menu_action(ui, icon, &label, false);
             let r = match tip {
                 Some(tip) => r.on_hover_text(tip),
@@ -144,8 +141,8 @@ fn more(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, words: bool, size: Cont
         }
         ui.separator();
         // Not while it builds, as `delete_project` refuses it then; the reason is on the entry.
-        let delete =
-            ui.add_enabled_ui(!busy, |ui| widgets::menu_action(ui, "trash-2", &tr("Delete…"), true)).inner.on_disabled_hover_text(tr("Pause the build first."));
+        let (label, icon) = menu_entry(AppCommand::DeleteProject);
+        let delete = ui.add_enabled_ui(!busy, |ui| widgets::menu_action(ui, icon, &label, true)).inner.on_disabled_hover_text(tr("Pause the build first."));
         if delete.clicked() {
             picked = Some((AppCommand::DeleteProject, !delete.clicked_by(egui::PointerButton::Primary)));
             ui.close();
@@ -158,7 +155,7 @@ fn more(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, words: bool, size: Cont
     });
     let escaped = was_open && !open && ui.input(|i| i.key_pressed(egui::Key::Escape));
     if let Some((command, by_keys)) = picked {
-        palette::run_app_command(app, command);
+        palette::run_app_command(app, ui.ctx(), command);
         // Back on the button, unless the entry opened a dialog, which takes the keyboard.
         if by_keys && app.state.modal.is_none() {
             button.request_focus();
@@ -166,6 +163,12 @@ fn more(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, words: bool, size: Cont
     } else if escaped {
         button.request_focus();
     }
+}
+
+/// A More entry's words (translated) and icon, from its command's row.
+fn menu_entry(c: AppCommand) -> (String, &'static str) {
+    let row = crate::commands::get(c);
+    (tr(row.menu.unwrap_or(row.label)), row.icon)
 }
 
 /// A status pill's width, with its words or with its icon alone.

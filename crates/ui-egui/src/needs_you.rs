@@ -1274,7 +1274,8 @@ mod page_tests {
                 .collect::<Vec<_>>();
             assert!(said.iter().any(|s| s == "Needs you: May I run a command: `npm publish`?"), "announced: {said:?}");
             // From the region's first stop, Tab goes through the choices in the order shown.
-            crate::palette::run_app_command(h.state_mut(), crate::palette::AppCommand::NeedsYou);
+            let ctx = h.ctx.clone();
+            crate::palette::run_app_command(h.state_mut(), &ctx, crate::palette::AppCommand::NeedsYou);
             h.run_steps(4);
             assert_eq!(focused_label(&h).as_deref(), Some("Run a command? npm publish"), "the command goes to the question, not a choice");
             for next in ["Allow once", "Always for this project", "Don't allow"] {

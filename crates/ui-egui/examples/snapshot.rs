@@ -630,6 +630,44 @@ fn main() {
             });
         }
     }
+    // The keyboard (R2.14): the palette with each command's keys; the palette's key held, waiting
+    // for a second; the find bar over the conversation; the list of shortcuts.
+    let settle = |harness: &mut egui_kittest::Harness<'static, CraftApp>| {
+        for _ in 0..12 {
+            harness.step();
+        }
+    };
+    if want("zz-palette-shortcuts") {
+        render_then(&out, "zz-palette-shortcuts", w, h, scale, panes(false, false, None), |harness| {
+            harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+            settle(harness);
+        });
+    }
+    if want("zz-chord-pending") {
+        render_then(&out, "zz-chord-pending", w, h, scale, panes(false, false, None), |harness| {
+            harness.event(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
+            harness.event(egui::Event::Key { key: egui::Key::K, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
+            settle(harness);
+        });
+    }
+    if want("zz-find-in-feed") {
+        render_then(&out, "zz-find-in-feed", w, h, scale, panes(false, false, None), |harness| {
+            harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+            settle(harness);
+            harness.event(egui::Event::Text("layout".into()));
+            for _ in 0..30 {
+                harness.step();
+            }
+        });
+    }
+    if want("zz-shortcuts-list") {
+        let make = panes(false, false, None);
+        render(&out, "zz-shortcuts-list", w, h, scale, move || {
+            let mut a = make();
+            a.state.modal = Some(craft_anything_ui_egui::state::Modal::Shortcuts);
+            a
+        });
+    }
     // The smallest window with a long name: the name is cut short before the buttons lose words.
     if want("zz-narrow-title-bar") {
         render(&out, "zz-narrow-title-bar", 760.0, 520.0, scale, move || {

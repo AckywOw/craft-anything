@@ -79,6 +79,19 @@ fn tab_id(i: usize) -> Id {
     Id::unique(("side-tab", i))
 }
 
+/// The id of `tab`'s tab: where the keyboard lands in the side panel (`crate::keys`).
+pub(crate) fn tab_focus_id(tab: SideTab) -> Id {
+    tab_id(TABS.iter().position(|(x, _)| *x == tab).unwrap_or_default())
+}
+
+/// The command that shows `tab`, whose keys its tooltip gives.
+fn tab_command(tab: SideTab) -> crate::palette::AppCommand {
+    match tab {
+        SideTab::Overview => crate::palette::AppCommand::SideOverview,
+        SideTab::Checks => crate::palette::AppCommand::SideChecks,
+    }
+}
+
 /// Two tabs on a sunken track, the chosen one a lighter card on it, as the app's switches look.
 /// A tab list: the arrow keys (and Home, End) move between the tabs and pick the one they reach.
 fn tab_row(ui: &mut Ui, tab: &mut SideTab) {
@@ -111,6 +124,10 @@ fn tab_row(ui: &mut Ui, tab: &mut SideTab) {
             let text_at = pos2(left + icon + theme::space::XS, seg.center().y - g.size().y / 2.0);
             ui.painter().with_clip_rect(seg.intersect(ui.clip_rect())).galley_with_override_text_color(text_at, g, ink);
             widgets::focus_ring(ui, &resp, seg);
+            if let Some(keys) = crate::commands::keys(ui.ctx(), tab_command(*which)) {
+                ui.ctx().accesskit_node_builder(resp.id, |n| n.set_keyboard_shortcut(keys));
+            }
+            let resp = resp.on_hover_text(crate::commands::with_keys(ui.ctx(), tab_command(*which), &name));
             if resp.clicked() {
                 picked = Some(i);
             }
