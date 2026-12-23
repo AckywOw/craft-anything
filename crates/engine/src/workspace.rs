@@ -400,6 +400,12 @@ impl Claim {
     pub fn new(title: impl Into<String>, passed: bool, detail: impl Into<String>) -> Claim {
         Claim { title: title.into(), passed, detail: if passed { String::new() } else { detail.into() } }
     }
+
+    /// How it is said to a person: its title, and why it failed after a colon. The project's
+    /// Checks tab and the suggested next requests (`rounds::suggested`) word it alike.
+    pub fn words(&self) -> String {
+        if self.detail.is_empty() { self.title.clone() } else { format!("{}: {}", self.title, self.detail) }
+    }
 }
 
 /// How alike one page of a website and its rebuild are.

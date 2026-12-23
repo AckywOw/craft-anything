@@ -18,6 +18,7 @@ fn record(round: u32, started_ms: u64, files: Option<u32>, check_round: Option<u
         files_not_counted: files.is_none().then(|| "The app has too many files.".to_string()),
         check: check_round.map(|r| RoundCheck { round: r, reused: false, results: Vec::new() }),
         changes: None,
+        next: Vec::new(),
     }
 }
 

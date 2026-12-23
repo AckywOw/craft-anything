@@ -44,9 +44,9 @@ fn more_entries(h: &Harness<'static, CraftApp>) -> Vec<(String, egui::Rect)> {
     entries
 }
 
-/// The demo project with its open approval answered and its open question settled: nothing waits
-/// for the person, so the plan is pinned above the prompt box whole (with something waiting, it is
-/// one line in "Needs you").
+/// The demo project with its open approval answered, its open question settled and its suggested
+/// next requests put away: nothing waits for the person and "Needs you" is empty, so the plan is
+/// pinned above the prompt box whole (with something waiting, it is one line in "Needs you").
 fn nothing_waiting(a: &mut CraftApp) {
     for item in a.state.feed.iter_mut() {
         if let craft_anything_ui_egui::state::FeedItem::Ask { answer: answer @ None, .. } = item {
@@ -54,6 +54,9 @@ fn nothing_waiting(a: &mut CraftApp) {
         }
     }
     a.facts.open_questions.clear();
+    if let Some(root) = a.workspace.as_ref().map(|w| w.root.clone()) {
+        craft_anything_ui_egui::try_next::put_away(a, &root);
+    }
 }
 
 fn painted_draft(h: &Harness<'static, CraftApp>, draft: &str) -> (egui::Rect, egui::Rect) {
@@ -7536,6 +7539,7 @@ mod side_tabs {
                 files_not_counted: None,
                 check: check.map(|round| RoundCheck { round, reused: false, results: Vec::new() }),
                 changes,
+                next: Vec::new(),
             };
             let item = |text: &str, matched| ChangeItem { text: text.into(), files: vec!["src".into()], matched };
             let checked =
@@ -7873,6 +7877,14 @@ fn the_builders_change_list_never_shows_in_the_feed_while_it_streams_or_once_sav
     assert!(!leaked(&h), "the list, before it closes");
     say(&mut h, "[/changes]\n");
     assert!(!leaked(&h), "the whole list");
+    // Then the next requests it proposes: hidden the same way, half written or whole.
+    let next_leaked = |h: &Harness<'static, CraftApp>| ["[ne", "Add a footer"].iter().any(|words| h.query_all_by_label_contains(words).next().is_some());
+    say(&mut h, "\n[ne");
+    assert!(!leaked(&h) && !next_leaked(&h), "half of the next requests' opening line");
+    say(&mut h, "xt]\n- Add a footer\n");
+    assert!(!next_leaked(&h), "the next requests, before they close");
+    say(&mut h, "[/next]\n");
+    assert!(!next_leaked(&h), "the whole block of next requests");
     assert!(runs.finish(&a.root));
     assert!(wait(&mut h, |app| !app.busy()));
     h.run_steps(3);
@@ -8218,5 +8230,196 @@ mod keyboard {
         h.hover_at(tab.center());
         h.run_steps(SETTLE * 3);
         assert!(h.query_all_by_label(&tip).next().is_some(), "{tip}");
+    }
+}
+
+// ---- R2.14: suggested next requests -----------------------------------------------------------
+
+mod try_next {
+    use super::*;
+    use craft_anything_engine::CancelToken;
+    use craft_anything_engine::workspace::Workspace;
+    use craft_anything_engine::workspace::rounds::{self, OpenRound, RoundEnd};
+    use egui::accesskit::Role;
+
+    /// The fix for the requirement the side panel's project leaves unmet, worded as the app words it.
+    const FIX: &str = "Fix: /about doesn't scroll sideways at 390 px: it's 412 px wide";
+    const DARK: &str = "Add a dark theme";
+    const FORM: &str = "Add a contact form";
+
+    /// The side panel's project, its last check with one requirement unmet, and one more round in
+    /// which the builder proposed `next`.
+    fn project(next: &[&str]) -> (tempfile::TempDir, Workspace) {
+        let (d, ws) = super::side_tabs::project(true, false, false);
+        new_round(&ws, next);
+        (d, ws)
+    }
+
+    fn new_round(ws: &Workspace, next: &[&str]) {
+        let mut r = OpenRound::check_only().finish(ws, RoundEnd::Checked, None, &CancelToken::default());
+        r.next = next.iter().map(|s| s.to_string()).collect();
+        rounds::record(&ws.root, r).unwrap();
+    }
+
+    fn harness_for(ws: &Workspace, size: egui::Vec2) -> Harness<'static, CraftApp> {
+        let mut h = super::side_tabs::side_harness(ws.clone(), size);
+        h.run_steps(SETTLE);
+        h
+    }
+
+    fn chip(h: &Harness<'static, CraftApp>, name: &str) -> Option<egui::Rect> {
+        h.query_by_role_and_label(Role::Button, name).map(|n| n.rect())
+    }
+
+    fn region(h: &Harness<'static, CraftApp>) -> egui::Rect {
+        h.get_by_role_and_label(Role::Group, "Needs you").rect()
+    }
+
+    /// After a finished build they sit in "Needs you", a fix for the unmet requirement first, each
+    /// a target of at least 24 points; pressing one writes it into the prompt box and gives the box
+    /// the keyboard, and sends nothing.
+    #[test]
+    fn a_suggestion_fills_the_prompt_box_and_takes_the_keyboard_there_without_sending() {
+        let (_d, ws) = project(&[DARK, FORM]);
+        let mut h = harness_for(&ws, egui::vec2(1280.0, 820.0));
+        h.get_by_label("Try next");
+        let region = region(&h);
+        let (fix, dark) = (chip(&h, FIX).unwrap(), chip(&h, DARK).unwrap());
+        for r in [fix, dark] {
+            assert!(region.contains_rect(r), "{r:?} is in Needs you {region:?}");
+            assert!(r.width() >= 24.0 && r.height() >= 24.0, "{r:?} is a target of 24 points");
+        }
+        assert!(fix.left() < dark.left() || fix.top() < dark.top(), "the unmet requirement before the builder's proposal");
+        let items = h.state().state.feed.len();
+        h.get_by_role_and_label(Role::Button, DARK).click();
+        h.run_steps(SETTLE);
+        assert_eq!(h.state().state.project_input, DARK, "written into the prompt box");
+        assert!(h.get_by_label("Ask for a change").is_focused(), "the keyboard is there, to change it and send");
+        assert_eq!(h.state().state.feed.len(), items, "nothing was sent");
+        assert!(!h.state().busy(), "no build started");
+        assert!(chip(&h, FIX).is_none(), "with words in the box, they stand aside");
+    }
+
+    /// Typing in the box puts them away until a newer round, even once the box is empty again;
+    /// so does sending.
+    #[test]
+    fn typing_or_sending_puts_them_away_until_a_newer_round() {
+        let (_d, ws) = project(&[DARK]);
+        let mut h = harness_for(&ws, egui::vec2(1280.0, 820.0));
+        assert!(chip(&h, DARK).is_some());
+        h.get_by_label("Ask for a change").type_text("M");
+        h.run_steps(SETTLE);
+        h.state_mut().state.project_input.clear();
+        h.run_steps(SETTLE);
+        assert!(chip(&h, DARK).is_none(), "typed over: put away for this round");
+        // A newer round brings them back.
+        new_round(&ws, &[FORM]);
+        h.state_mut().rounds.remove(&ws.root);
+        h.run_steps(SETTLE);
+        assert!(chip(&h, FORM).is_some(), "the newer round's");
+        // A question about the build is sent without building; sending it puts them away too.
+        h.state_mut().state.just_ask = true;
+        h.state_mut().state.project_input = "Where are the files?".into();
+        h.run_steps(2);
+        h.get_by_label("Ask for a change").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(SETTLE);
+        h.state_mut().state.just_ask = false;
+        h.state_mut().state.project_input.clear();
+        h.run_steps(SETTLE);
+        assert!(chip(&h, FORM).is_none(), "sent something: put away");
+    }
+
+    /// The close button puts them away, for this project, until a newer round.
+    #[test]
+    fn the_close_button_puts_them_away_until_a_newer_round() {
+        let (_d, ws) = project(&[DARK]);
+        let mut h = harness_for(&ws, egui::vec2(1280.0, 820.0));
+        h.get_by_role_and_label(Role::Button, "Hide these suggestions").click();
+        h.run_steps(SETTLE);
+        assert!(chip(&h, DARK).is_none() && chip(&h, FIX).is_none());
+        assert!(h.state().state.try_next_put_away.contains_key(&ws.root), "kept with the app's own state, per project");
+        new_round(&ws, &[FORM]);
+        h.state_mut().rounds.remove(&ws.root);
+        h.run_steps(SETTLE);
+        assert!(chip(&h, FORM).is_some());
+    }
+
+    /// A question or approval waiting on the person comes first: the suggestions stay hidden while
+    /// one waits, and while a build runs.
+    #[test]
+    fn they_wait_while_something_needs_the_person_or_a_build_runs() {
+        use craft_anything_ai::rebuild::{RunOptions, RunSet, StandIns};
+        let (_d, ws) = project(&[DARK]);
+        let mut h = harness_for(&ws, egui::vec2(1280.0, 820.0));
+        assert!(chip(&h, DARK).is_some());
+        let question = craft_anything_engine::inbox::Request {
+            id: "q1".into(),
+            kind: craft_anything_engine::inbox::RequestKind::Question,
+            title: "Which colour should the header be?".into(),
+            detail: String::new(),
+            choices: vec!["Blue".into(), "Green".into()],
+            allow_text: false,
+            action: None,
+            created_ms: 0,
+        };
+        h.state_mut().state.feed.push(craft_anything_ui_egui::state::FeedItem::Ask { request: question, answer: None, submission: None });
+        h.run_steps(SETTLE);
+        assert!(h.query_all_by_label("Blue").count() >= 1, "the question waits in Needs you");
+        assert!(chip(&h, DARK).is_none() && h.query_by_label("Try next").is_none(), "hidden while it waits");
+        h.state_mut().state.feed.pop();
+        h.run_steps(SETTLE);
+        assert!(chip(&h, DARK).is_some(), "back once nothing waits");
+        let runs = StandIns::new();
+        h.state_mut().runs = RunSet::new(1).with_starter(runs.starter());
+        let hub = h.state().hub.clone();
+        h.state_mut().runs.start(&hub, ws.clone(), RunOptions::default()).unwrap();
+        h.run_steps(SETTLE);
+        assert!(chip(&h, DARK).is_none(), "hidden while a build runs");
+    }
+
+    /// "Go to what needs you" (F6 lands there too) puts the keyboard on the first suggestion; Tab
+    /// goes on to the next in the order they are shown.
+    #[test]
+    fn the_keyboard_reaches_them_in_the_order_they_are_shown() {
+        let (_d, ws) = project(&[DARK]);
+        let mut h = harness_for(&ws, egui::vec2(1280.0, 820.0));
+        h.state_mut().state.focus_needs_you = true;
+        h.run_steps(SETTLE);
+        let focused = |h: &Harness<'static, CraftApp>| h.query_all_by(|n| n.is_focused()).find_map(|n| n.accesskit_node().label());
+        assert_eq!(focused(&h).as_deref(), Some(FIX), "the first one");
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        assert_eq!(focused(&h).as_deref(), Some(DARK), "then the next");
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        assert_eq!(focused(&h).as_deref(), Some("Hide these suggestions"), "then the close button");
+    }
+
+    /// In the smallest window and at 200%, a long suggestion is cut inside "Needs you", which keeps
+    /// to its share of the pane, and Send stays in the window under it.
+    #[test]
+    fn a_long_suggestion_fits_the_smallest_window_and_200_percent() {
+        let long = "Make every page of the site load faster on slow phone connections and keep its pictures sharp";
+        for (size, zoom) in [((760.0, 520.0), 1.0), ((760.0, 520.0), 2.0), ((1280.0, 820.0), 2.0)] {
+            let (_d, ws) = project(&[long, DARK]);
+            let mut h = harness_for(&ws, egui::vec2(size.0, size.1));
+            h.ctx.set_zoom_factor(zoom);
+            h.run_steps(SETTLE);
+            let case = format!("{size:?} at {zoom}x");
+            let window = h.ctx.content_rect();
+            let region = region(&h);
+            assert!(region.height() <= needs_you_share() * window.height() + 0.5, "Needs you {region:?} is past its share, {case}");
+            let send = h.get_by_label("Send (Enter)").rect();
+            assert!(window.contains_rect(send), "Send {send:?} is outside {window:?}, {case}");
+            assert!(send.top() >= region.bottom() - 0.5, "Send {send:?} is under Needs you {region:?}, {case}");
+            let chip = chip(&h, long).unwrap_or_else(|| panic!("the long one is named in full, {case}"));
+            assert!(chip.left() >= region.left() - 0.5 && chip.right() <= region.right() + 0.5, "{chip:?} is wider than Needs you {region:?}, {case}");
+        }
+    }
+
+    fn needs_you_share() -> f32 {
+        craft_anything_ui_egui::needs_you::SHARE
     }
 }

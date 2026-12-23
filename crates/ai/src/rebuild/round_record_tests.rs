@@ -203,3 +203,16 @@ fn a_kept_check_and_a_round_that_changed_nothing_are_said_as_they_are() {
     let list = second.changes.as_ref().unwrap();
     assert_eq!(list.verdict, ListVerdict::Unverified, "a claim with no file changed isn't shown as checked");
 }
+
+#[test]
+fn the_builders_proposed_next_requests_are_kept_with_the_round_and_not_in_its_words() {
+    let (_d, mut ws) = project();
+    let reply = format!("{NOTES_PAGE}\n[next]\n- Add a search box\n- Let notes have colours\n[/next]\n");
+    let (result, prompts) = run_once(&mut ws, vec![("index.html", "<h1>Notes</h1>\n")], &reply, |_| Verdict::Alike(97.0));
+    result.unwrap();
+    assert!(prompts.first().is_some_and(|p| p.contains(rounds::NEXT_OPEN)), "the builder is asked for them: {prompts:?}");
+    let r = saved(&ws).pop().unwrap();
+    assert_eq!(r.next, ["Add a search box", "Let notes have colours"]);
+    assert!(r.changes.is_some(), "the change list is still read beside them");
+    assert_eq!(ws.manifest.last_reply, "Made the page.", "the reply shown keeps the builder's words, not its proposals");
+}

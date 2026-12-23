@@ -788,8 +788,9 @@ pub fn load_for_write(ws: &Workspace) -> LoadedFeed {
             return LoadedFeed { items, not_loaded: Some(error), damaged: None };
         }
     };
-    // Nothing is streaming any more after a restart, and the builder's change lists (R2.14) are
-    // the rounds' records, not words to show; a reply saved part-way may still hold one.
+    // Nothing is streaming any more after a restart, and the builder's change lists and proposed
+    // next requests (R2.14) are the rounds' records, not words to show; a reply saved part-way may
+    // still hold one.
     for item in feed.iter_mut() {
         if let FeedItem::Agent { streaming, text } = item {
             *streaming = false;

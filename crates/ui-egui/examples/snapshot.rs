@@ -868,6 +868,7 @@ fn rounds_project(root: &std::path::Path, pictures: bool) -> Option<craft_anythi
         files_not_counted: None,
         check: check.map(|round| RoundCheck { round, reused: false, results: Vec::new() }),
         changes,
+        next: Vec::new(),
     };
     let first = ChangeList {
         items: vec![
@@ -1036,6 +1037,29 @@ fn side_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn Fn(
                 }
             },
         );
+    }
+    // Suggested next requests after a finished build: the fix for the requirement the last check
+    // left unmet, then what the builder proposed in one more round.
+    let proposing = |root: std::path::PathBuf, next: Vec<&'static str>| {
+        use craft_anything_engine::workspace::rounds::{self, OpenRound, RoundEnd};
+        let ws = rounds_project(&root, true)?;
+        let mut r = OpenRound::check_only().finish(&ws, RoundEnd::Checked, None, &craft_anything_engine::CancelToken::default());
+        r.next = next.into_iter().map(String::from).collect();
+        rounds::record(&ws.root, r).ok()?;
+        Some(ws)
+    };
+    const LONG: &str = "Make every page of the site load faster on slow phone connections and keep its pictures sharp";
+    for (name, width, height, next) in [
+        ("zz-try-next", w, h, vec!["Add a dark theme", "Add a contact form"]),
+        ("zz-try-next-narrowest", 760.0, 520.0, vec!["Add a dark theme", "Add a contact form"]),
+        ("zz-try-next-long", w, h, vec![LONG, "Add a dark theme"]),
+        ("zz-try-next-long-narrowest", 760.0, 520.0, vec![LONG, "Add a dark theme"]),
+    ] {
+        if want(name)
+            && let Some(ws) = proposing(out.join(format!("demo-{name}")), next)
+        {
+            render_then(out, name, width, height, scale, app(ws, SideTab::Overview), settle);
+        }
     }
     if want("zz-overview-new-project") {
         let root = out.join("demo-new-project");

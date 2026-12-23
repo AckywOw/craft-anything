@@ -429,3 +429,7 @@ Note
 Warning
 Problem
 Pauses the build. Its work so far is kept, and Continue carries it on.
+Try next
+Fix: {requirement}
+Puts this request in the prompt box, to change and send.
+Hide these suggestions

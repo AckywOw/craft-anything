@@ -187,6 +187,8 @@ const ACTIONS: &[Action] = &[
     a("Needs you › Plan line", "open or fold the plan while something waits", UiOnly("view state kept in memory; project_show gives the whole plan")),
     a("Needs you › Open questions line", "open or fold the builder's open questions above the prompt box", UiOnly("view state kept in memory; the list is the project investigation's unresolved unknowns")),
     a("Needs you › Answer, You decide", "write an open question into the prompt box, to answer it or leave it to the builder", UiOnly("drafting in this window; send_message sends the message, like rebuild --continue-in")),
+    a("Needs you › Try next",  "after a build, put a suggested next request into the prompt box, to change and send", Tool(&["project_rounds_list"])),
+    a("Needs you › Try next › Hide these suggestions", "put the suggested next requests away until a newer round", UiOnly("view state of this window; project_rounds_list keeps returning them")),
     a("Project feed › a waiting request's row", "put the keyboard on that request's entry in Needs you", UiOnly("keyboard focus in this window; project_show gives every request")),
     a("Needs you › Show more open questions", "unfold the open questions past the first five", UiOnly("view state kept in memory; the list is the project investigation's unresolved unknowns")),
     a("Project feed › Show more", "show a long message whole, or cut again",   UiOnly("view state kept in memory; project_show gives each message's whole text")),

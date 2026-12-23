@@ -1708,9 +1708,9 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         let pending = crate::needs_you::pending(&app.state.feed);
         // The builder's open questions, this project's only.
         let unknowns: Vec<String> = if app.facts.root == ws.root { app.facts.open_questions.clone() } else { Vec::new() };
-        let needs_you = !pending.is_empty() || !unknowns.is_empty();
-        // What "Answer" or "You decide" wrote on the frame before goes after what's in the prompt
-        // box, and the keyboard goes there; nothing is sent until the person sends it.
+        // What "Answer", "You decide" or a suggested next request wrote on the frame before goes
+        // after what's in the prompt box, and the keyboard goes there; nothing is sent until the
+        // person sends it.
         if let Some(words) = ui.data_mut(|d| d.remove_temp::<Option<String>>(egui::Id::unique(("needs-you-draft", &ws.root)))).flatten() {
             let input = &mut app.state.project_input;
             if !input.trim().is_empty() {
@@ -1719,8 +1719,13 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             input.push_str(&words);
             ui.data_mut(|d| d.insert_temp(egui::Id::unique(FOCUS_PROMPT), true));
         }
+        // After a build, with nothing waiting and the prompt box empty: what to ask for next.
+        let suggestions = crate::try_next::shown(app, &ws, !pending.is_empty());
+        let needs_you = !pending.is_empty() || !unknowns.is_empty() || !suggestions.is_empty();
         // "Go to what needs you": the keyboard goes to the region's first entry, never to a choice.
-        if std::mem::take(&mut app.state.focus_needs_you) && !crate::needs_you::ask_focus(ui.ctx(), &ws.root, &app.state.feed, &unknowns) {
+        if std::mem::take(&mut app.state.focus_needs_you)
+            && !crate::needs_you::ask_focus(ui.ctx(), &ws.root, &app.state.feed, &unknowns, !suggestions.is_empty())
+        {
             app.toast(tr("Nothing needs you right now."), false);
         }
         let region_id = egui::Id::unique(("needs-you-height", &ws.root));
@@ -1850,6 +1855,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                             root: &ws.root,
                             pending: &pending,
                             open_questions: &unknowns,
+                            suggestions: &suggestions,
                             plan: steps.as_deref().map(|steps| crate::needs_you::Plan { steps, running }),
                             max_height: region_cap,
                             sending: &sending,
@@ -1873,6 +1879,9 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             }
             if out.fold_plan {
                 app.fold_plan();
+            }
+            if out.put_away {
+                crate::try_next::put_away(app, &ws.root);
             }
             // "Answer" and "You decide" write into the prompt box on the next frame: the prompt
             // box is drawn after this, and would take the Enter that pressed the button as its own.
@@ -3047,6 +3056,7 @@ fn composer(app: &mut CraftApp, ui: &mut Ui, width: f32, t: &Tokens, last_waitin
         // Looked up here so the check of shown strings (`cargo xtask i18n-coverage`) sees it;
         // the paperclip button looks it up again, which leaves a translated tooltip as it is.
         let attach_tip = tr("Attach pictures or videos (or drop them here; paste pictures)");
+        let typed_before = app.state.project_input.clone();
         let out = prompt_box::show(
             ui,
             &mut app.state.project_input,
@@ -3068,6 +3078,14 @@ fn composer(app: &mut CraftApp, ui: &mut Ui, width: f32, t: &Tokens, last_waitin
                 font_size: theme::BODY,
             },
         );
+        // Typing in the box, or sending anything, puts the suggested next requests away until a
+        // newer round (`crate::try_next`).
+        let sent_something = out.send && (!typed_before.trim().is_empty() || !app.state.project_attachments.is_empty());
+        if (sent_something || app.state.project_input != typed_before)
+            && let Some(root) = app.workspace.as_ref().map(|w| w.root.clone())
+        {
+            crate::try_next::put_away(app, &root);
+        }
         // How far down the composer the prompt box ends: the part that is never squeezed.
         let bottom = ui.min_rect().bottom() - start;
         ui.data_mut(|d| d.insert_temp(egui::Id::unique(PROMPT_BOX_BOTTOM), bottom));

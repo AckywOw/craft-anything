@@ -94,10 +94,12 @@ pub enum Meaning {
     Without,
     /// Make a window smaller again after it filled the screen.
     Restore,
+    /// Something the person might ask for next, offered to pick.
+    Suggestion,
 }
 
 impl Meaning {
-    pub const ALL: [Meaning; 31] = [
+    pub const ALL: [Meaning; 32] = [
         Meaning::Close,
         Meaning::Delete,
         Meaning::Fold,
@@ -129,6 +131,7 @@ impl Meaning {
         Meaning::Video,
         Meaning::Without,
         Meaning::Restore,
+        Meaning::Suggestion,
     ];
 
     /// The one icon for this meaning.
@@ -165,6 +168,7 @@ impl Meaning {
             Meaning::Video => "film",
             Meaning::Without => "circle-off",
             Meaning::Restore => "minimize-2",
+            Meaning::Suggestion => "lightbulb",
         }
     }
 }

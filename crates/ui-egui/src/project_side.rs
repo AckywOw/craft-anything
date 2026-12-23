@@ -44,10 +44,7 @@ const TILE_VALUE: f32 = theme::LEAD;
 
 /// The side panel: its tabs, and what the chosen one shows.
 pub fn show(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
-    if !app.rounds.contains_key(&ws.root) {
-        let read = rounds::read(&ws.root).map_err(|e| e.for_people());
-        app.rounds.insert(ws.root.clone(), read);
-    }
+    load_rounds(app, ws);
     // egui sets aside only `allocated_width` for a floating scroll bar and no gap beside it: keep
     // the rest of the bar's width and its inner margin clear, so no card or number runs under it.
     let bar = ui.spacing().scroll;
@@ -61,6 +58,15 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
         SideTab::Checks => checks(app, ui, ws),
     }
     ui.add_space(theme::space::LG);
+}
+
+/// Reads the project's rounds when they aren't known yet (first shown, reopened, or a round
+/// ended); never on every frame.
+pub(crate) fn load_rounds(app: &mut CraftApp, ws: &Workspace) {
+    if !app.rounds.contains_key(&ws.root) {
+        let read = rounds::read(&ws.root).map_err(|e| e.for_people());
+        app.rounds.insert(ws.root.clone(), read);
+    }
 }
 
 // ---- tabs -------------------------------------------------------------------------------------
@@ -946,7 +952,7 @@ fn requirements(ui: &mut Ui, entry: &Entry, t: &Tokens) {
         note(ui, Meaning::Failed.icon(), t.danger, &words);
     }
     for c in claims.iter().filter(|c| !c.passed) {
-        let words = if c.detail.is_empty() { c.title.clone() } else { format!("{}: {}", c.title, c.detail) };
+        let words = c.words();
         // The cross says "not met" to the eye; the name says it to a screen reader.
         let shown = note(ui, Meaning::Failed.icon(), t.danger, &words);
         let name = format!("{words} ({})", tr("Not met"));

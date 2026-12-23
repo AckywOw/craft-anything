@@ -234,7 +234,7 @@ fn only_the_last_list_at_the_end_of_a_long_reply_is_read() {
     // A list further back than the part of a reply that is read isn't one.
     let buried = format!("[changes]\n- Old.\n[/changes]\n{}", "é".repeat(MAX_REPLY_READ));
     assert_eq!(parse_change_list(&buried), None);
-    let shown = without_change_list(&reply_with(&["Made it blue."]));
+    let shown = without_lists(&reply_with(&["Made it blue."]));
     assert_eq!(shown, "I made the change.", "the reply shown without its list");
 }
 
@@ -332,4 +332,197 @@ fn the_change_list_is_hidden_from_the_words_shown_whole_or_half_written() {
     // A last line that can't be the start of the list is shown as it comes.
     assert_eq!(shown_reply("See [docs"), "See [docs");
     assert_eq!(shown_reply("Done.\n[x"), "Done.\n[x");
+}
+
+// ---- the builder's proposed next requests, and the suggested ones -------------------------------
+
+fn reply_with_next(items: &[&str]) -> String {
+    let mut r = reply_with(&["Made the header blue. | files: src/header.css"]);
+    r.push_str("\n[next]\n");
+    for i in items {
+        r.push_str(&format!("- {i}\n"));
+    }
+    r.push_str("[/next]\n");
+    r
+}
+
+#[test]
+fn the_next_requests_are_read_bounded_and_cleaned() {
+    let read = parse_next(&reply_with_next(&["Add a dark theme", "Make the menu work on phones"])).unwrap();
+    assert_eq!(read, ["Add a dark theme", "Make the menu work on phones"]);
+    // Numbered items read too.
+    assert_eq!(parse_next("[next]\n1. Add a footer\n2) Add a search box\n[/next]").unwrap(), ["Add a footer", "Add a search box"]);
+
+    let long = "word ".repeat(100);
+    let hostile = [
+        "Add\u{7} a \u{202E}dark\u{200B} theme\t\tnow",
+        "**Make** the `menu` work on <b>phones</b> ![x](http://example.invalid/t.png)",
+        "[Read the docs](http://example.invalid)",
+        long.as_str(),
+        "ADD A DARK THEME NOW",
+        "   ",
+        "One more",
+        "And another",
+    ];
+    let read = parse_next(&reply_with_next(&hostile)).unwrap();
+    assert_eq!(read.len(), MAX_NEXT, "bounded: {read:?}");
+    assert_eq!(read[0], "Add a dark theme now", "control and direction characters go, spaces fold");
+    assert!(!read[1].contains(['*', '`', '<', '>', '!', '(']) && read[1].contains("phones"), "markup goes, its words stay: {:?}", read[1]);
+    assert!(!read[2].contains("http"), "a link keeps its words, never its address: {:?}", read[2]);
+    for item in &read {
+        assert!(!item.chars().any(char::is_control) && !item.contains('\n'), "{item:?}");
+        assert!(item.chars().count() <= MAX_NEXT_CHARS + 1, "cut short: {item:?}");
+    }
+    // The long one is the fourth, so it isn't kept; on its own it is cut.
+    let cut = parse_next(&reply_with_next(&[&long])).unwrap();
+    assert!(cut[0].chars().count() <= MAX_NEXT_CHARS + 1 && cut[0].ends_with('…'), "{cut:?}");
+    // A repeat in another case is dropped, not counted against the limit.
+    let repeats = parse_next(&reply_with_next(&["Add a dark theme", "add a DARK theme.", "Add a footer"])).unwrap();
+    assert_eq!(repeats, ["Add a dark theme", "Add a footer"]);
+}
+
+#[test]
+fn missing_unclosed_or_wordless_next_requests_are_absent() {
+    assert_eq!(parse_next(&reply_with(&["Made it blue."])), None, "none asked for");
+    assert_eq!(parse_next("Done.\n[next]\n- Add a footer\n"), None, "not closed");
+    assert_eq!(parse_next("Done.\n[next]\nYou could add a footer.\n[/next]\n"), None, "text but no items");
+    assert_eq!(parse_next("[next]\n[/next]"), Some(Vec::new()), "an empty block is no requests");
+}
+
+#[test]
+fn the_change_list_and_the_next_requests_are_read_in_either_order() {
+    let after = reply_with_next(&["Add a footer"]);
+    let before = "Done.\n[next]\n- Add a footer\n[/next]\n[changes]\n- Made the header blue. | files: src/header.css\n[/changes]\n";
+    for reply in [after.as_str(), before] {
+        assert_eq!(parse_next(reply).unwrap(), ["Add a footer"], "{reply:?}");
+        let list = parse_change_list(reply).unwrap();
+        assert_eq!(list.items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["Made the header blue."], "{reply:?}");
+        assert_eq!(without_lists(reply), if reply == before { "Done." } else { "I made the change." }, "{reply:?}");
+        assert_eq!(shown_reply(reply), without_lists(reply), "{reply:?}");
+    }
+}
+
+#[test]
+fn the_next_requests_are_hidden_from_the_words_shown_whole_or_half_written() {
+    let finished = reply_with_next(&["Add a footer"]);
+    assert_eq!(shown_reply(&finished), "I made the change.");
+    // As it streams, after the list closed: the block's opening line a few letters at a time.
+    let listed = reply_with(&["Made the header blue."]);
+    for tail in ["[", "[n", "[ne", "[nex", "[next", "[next]", "[next]\n- Add a fo", "[next]\n- Add a footer\n[/ne"] {
+        let cut = format!("{listed}\n{tail}");
+        assert_eq!(shown_reply(&cut), "I made the change.", "{cut:?}");
+    }
+    // Words after a closed block stay; a mention among other words isn't one.
+    assert_eq!(shown_reply("A\n[next]\n- x\n[/next]\nB"), "A\nB");
+    let mention = "I'll end with a [next] block.";
+    assert_eq!(shown_reply(mention), mention);
+    assert_eq!(shown_reply("See [news"), "See [news");
+}
+
+#[test]
+fn a_round_keeps_the_builders_last_next_requests() {
+    let (_d, ws) = project();
+    let mut round = OpenRound::start(&ws, &CancelToken::default());
+    round.add_reply(&reply_with_next(&["Add a footer"]));
+    round.add_reply(&reply_with(&["Fixed the footer's colour."]));
+    let kept = round.finish(&ws, RoundEnd::Checked, None, &CancelToken::default());
+    assert_eq!(kept.next, ["Add a footer"], "a later turn without a block keeps the earlier one");
+    let mut round = OpenRound::start(&ws, &CancelToken::default());
+    round.add_reply(&reply_with_next(&["Add a footer"]));
+    round.add_reply(&reply_with_next(&["Add a search box"]));
+    let last = record(&ws.root, round.finish(&ws, RoundEnd::Checked, None, &CancelToken::default())).unwrap();
+    assert_eq!(last.next, ["Add a search box"], "the builder's last word stands");
+    assert_eq!(read(&ws.root).unwrap().last().map(|r| r.next.clone()), Some(vec!["Add a search box".to_string()]), "saved with the round");
+}
+
+#[test]
+fn a_rounds_file_saved_before_next_requests_were_kept_still_opens() {
+    let (_d, ws) = project();
+    let v1 = r#"{"version":1,"next_round":2,"rounds":[{"round":1,"started_ms":1,"ended_ms":2,"ended":{"how":"checked"},"builder_worked":true,
+        "usage":{"turns":1},"files":null,"check":null,"changes":null}]}"#;
+    std::fs::write(ws.root.join(ROUNDS_FILE), v1).unwrap();
+    let saved = read(&ws.root).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].next.is_empty(), "no proposals: none");
+    // And a round without any is saved without the field, as older readers expect.
+    let r = record(&ws.root, OpenRound::check_only().finish(&ws, RoundEnd::Stopped, None, &CancelToken::default())).unwrap();
+    assert!(r.next.is_empty());
+    assert!(!std::fs::read_to_string(ws.root.join(ROUNDS_FILE)).unwrap().contains("\"next\""), "no empty field written");
+}
+
+fn check_with(round: u32, claims: Vec<crate::workspace::Claim>) -> CheckResult {
+    CheckResult { claims, ..CheckResult::new(CheckResult::WEB_VISUAL, round, true, "compared") }
+}
+
+fn round_proposing(next: &[&str]) -> RoundRecord {
+    let (_d, ws) = project();
+    let mut r = OpenRound::check_only().finish(&ws, RoundEnd::Checked, None, &CancelToken::default());
+    r.next = next.iter().map(|s| s.to_string()).collect();
+    r
+}
+
+#[test]
+fn unmet_requirements_come_first_then_the_builders_proposals_without_repeats() {
+    use crate::workspace::Claim;
+    let checks = vec![
+        check_with(1, vec![Claim::new("The start page loads every file it asks for", false, "/logo.png (404)")]),
+        check_with(
+            2,
+            vec![
+                Claim::new("The start page loads every file it asks for", true, ""),
+                Claim::new("/about doesn't scroll sideways at 390 px", false, "it's 412 px wide"),
+            ],
+        ),
+    ];
+    let latest = round_proposing(&["Add a footer", "fix: /ABOUT doesn't scroll sideways at 390 px: it's 412 px wide", "Add a search box", "Add a map"]);
+    let s = suggested(Some(&latest), &checks);
+    assert!(s.len() <= MAX_SUGGESTED, "{s:?}");
+    let first = &s[0];
+    assert_eq!(first.source, SuggestionSource::UnmetRequirement, "{s:?}");
+    assert!(first.text.starts_with(FIX_PREFIX) && first.text.contains("/about") && first.text.contains("412 px"), "worded from the requirement: {first:?}");
+    assert!(!s.iter().any(|x| x.text.contains("logo")), "only the last check's requirements: an earlier one was met since: {s:?}");
+    let builder: Vec<&str> = s.iter().filter(|x| x.source == SuggestionSource::Builder).map(|x| x.text.as_str()).collect();
+    assert_eq!(builder.first(), Some(&"Add a footer"), "the builder's after the requirements, in its order: {s:?}");
+    assert!(!builder.iter().any(|b| b.to_lowercase().contains("/about")), "a proposal repeating an unmet requirement is dropped: {s:?}");
+    assert!(s.iter().all(|x| x.source == SuggestionSource::Builder || x.requirement.is_some()));
+
+    // Many unmet requirements fill the list before any proposal.
+    let many = vec![check_with(3, (0..5).map(|i| Claim::new(format!("Page {i} loads"), false, "")).collect())];
+    let s = suggested(Some(&latest), &many);
+    assert_eq!(s.len(), MAX_SUGGESTED);
+    assert!(s.iter().all(|x| x.source == SuggestionSource::UnmetRequirement), "{s:?}");
+}
+
+#[test]
+fn with_nothing_unmet_and_no_proposals_nothing_is_suggested() {
+    use crate::workspace::Claim;
+    let met = vec![check_with(1, vec![Claim::new("The start page loads every file it asks for", true, "")])];
+    assert!(suggested(Some(&round_proposing(&[])), &met).is_empty());
+    assert!(suggested(None, &[]).is_empty());
+    // Proposals alone are suggested; words a file holds are cleaned again.
+    let s = suggested(Some(&round_proposing(&["Add a\u{1b}[31m footer", "  "])), &met);
+    assert_eq!(s.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(), ["Add a 31m footer"]);
+}
+
+#[test]
+fn hostile_replies_never_break_the_readers() {
+    let pieces = ["[next]", "[/next]", "[changes]", "[/changes]", "- ", "1. ", "![", "](", ")", "<", ">", "<a", "é", "\u{202E}", "\n", "[", "]", "`", "*"];
+    let mut seed: u32 = 7;
+    for _ in 0..400 {
+        let mut reply = String::new();
+        for _ in 0..40 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            reply.push_str(pieces[(seed >> 16) as usize % pieces.len()]);
+        }
+        let shown = shown_reply(&reply);
+        assert!(shown.len() <= reply.len());
+        let _ = without_lists(&reply);
+        let _ = parse_change_list(&reply);
+        if let Some(next) = parse_next(&reply) {
+            assert!(next.len() <= MAX_NEXT && next.iter().all(|n| !n.is_empty() && !n.contains('\n')), "{reply:?}: {next:?}");
+        }
+    }
+    // One long line inside the part of a reply that is read.
+    let huge = format!("[next]\n- {}\n[/next]", "[<(".repeat(MAX_REPLY_READ / 4));
+    assert!(parse_next(&huge).is_some_and(|n| n.iter().all(|i| i.chars().count() <= MAX_NEXT_CHARS + 1)));
 }

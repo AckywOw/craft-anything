@@ -1,0 +1,144 @@
+//! "Try next" (R2.14): once a build has finished, up to three next requests the person can pick,
+//! so an empty prompt box isn't the only way on. The engine decides them (`rounds::suggested`,
+//! which `project_rounds_list` returns too): a fix for each requirement the last check found
+//! unmet, then the builder's own proposals, shown as the builder wrote them.
+//!
+//! They are one line in "Needs you" (`crate::needs_you`): "Try next", a chip for each, and a
+//! button that puts them away. They show only while no build runs, nothing waits on the person
+//! and the prompt box is empty. A chip writes its request into the prompt box and gives it the
+//! keyboard; nothing is sent. Sending anything, typing in the box or the close button puts them
+//! away until a newer round, kept per project in [`crate::state::UiState::try_next_put_away`].
+
+use crate::CraftApp;
+use crate::i18n::{tr, trf};
+use crate::icons::{self, Meaning};
+use crate::theme::{self, ControlSize, Tokens};
+use crate::widgets;
+use craft_anything_engine::workspace::Workspace;
+use craft_anything_engine::workspace::rounds::{self, Suggestion, SuggestionSource};
+use egui::{Response, Sense, Ui, Vec2};
+use std::path::Path;
+
+/// The newest round the project has recorded, which the suggestions belong to (0 before any); its
+/// rounds are read when they aren't known yet.
+fn latest_round(app: &mut CraftApp, root: &Path) -> u32 {
+    let read = app.rounds.entry(root.to_path_buf()).or_insert_with(|| rounds::read(root).map_err(|e| e.for_people()));
+    read.as_ref().ok().and_then(|r| r.last()).map_or(0, |r| r.round)
+}
+
+/// The suggestions to show in the open project now: none while a build runs, while something
+/// waits on the person (`waiting`), while the prompt box holds anything or asks questions, and
+/// once they were put away for the newest round.
+pub fn shown(app: &mut CraftApp, ws: &Workspace, waiting: bool) -> Vec<Suggestion> {
+    let typed = !app.state.project_input.trim().is_empty() || !app.state.project_attachments.is_empty();
+    if waiting || typed || app.state.just_ask || app.running() {
+        return Vec::new();
+    }
+    let round = latest_round(app, &ws.root);
+    if app.state.try_next_put_away.get(&ws.root) == Some(&round) {
+        return Vec::new();
+    }
+    let latest = app.rounds.get(&ws.root).and_then(|r| r.as_ref().ok()).and_then(|r| r.last());
+    rounds::suggested(latest, &ws.manifest.checks)
+}
+
+/// Puts the project's suggestions away until a newer round is recorded.
+pub fn put_away(app: &mut CraftApp, root: &Path) {
+    let round = latest_round(app, root);
+    app.state.try_next_put_away.insert(root.to_path_buf(), round);
+}
+
+/// The words a suggestion puts in the prompt box: a fix in the person's language, the builder's
+/// proposal as it wrote it (never translated).
+pub fn request(s: &Suggestion) -> String {
+    match (s.source, &s.requirement) {
+        (SuggestionSource::UnmetRequirement, Some(words)) => trf("Fix: {requirement}", &[("requirement", words)]),
+        _ => s.text.clone(),
+    }
+}
+
+/// What the person did on the line this frame.
+#[derive(Default)]
+pub struct Picked {
+    /// A chip's request, for the prompt box.
+    pub request: Option<String>,
+    /// The close button was pressed.
+    pub put_away: bool,
+}
+
+/// The line: a label with its icon, a chip for each suggestion, wrapping, and a button that puts
+/// them away. `focus`: the keyboard was asked to come to the first chip.
+pub fn line(ui: &mut Ui, list: &[Suggestion], focus: bool, t: &Tokens) -> Picked {
+    let mut out = Picked::default();
+    let hint = tr("Puts this request in the prompt box, to change and send.");
+    // A chip is at most as wide as the whole line, so it goes to a line of its own before it is cut.
+    let line_width = ui.available_width();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(theme::space::XS);
+        ui.set_row_height(ControlSize::Small.height());
+        icons::show(ui, Meaning::Suggestion.icon(), theme::icon::SM, t.text_dim);
+        ui.label(egui::RichText::new(tr("Try next")).font(theme::medium(theme::SMALL)).color(t.text_dim));
+        ui.add_space(theme::space::XS);
+        // Each chip is placed straight in the line (a scope of its own would never wrap).
+        for (i, s) in list.iter().enumerate() {
+            let words = request(s);
+            let chip = chip(ui, &words, &hint, line_width, t);
+            if focus && i == 0 {
+                chip.request_focus();
+            }
+            if chip.clicked() {
+                out.request = Some(words);
+            }
+        }
+        out.put_away = icons::button(ui, Meaning::Close.icon(), ControlSize::Small, false, "Hide these suggestions").clicked();
+    });
+    out
+}
+
+/// One suggestion: a small secondary button with its words on one line, cut short with "…" when
+/// the line is too narrow (the whole request then in its tooltip). Its name is its whole request.
+fn chip(ui: &mut Ui, words: &str, hint: &str, line_width: f32, t: &Tokens) -> Response {
+    let size = ControlSize::Small;
+    let pad = size.pad_x();
+    let room = (line_width - 2.0 * pad).max(0.0);
+    let galley = egui::WidgetText::from(theme::label_text(words, size.text()).color(t.text)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        room,
+        egui::FontSelection::Default,
+    );
+    let wanted = Vec2::new(galley.size().x + 2.0 * pad, (galley.size().y + theme::space::SM).max(size.height()));
+    let (rect, resp) = ui.allocate_exact_size(wanted, Sense::click());
+    let h = widgets::hover_t(ui, &resp);
+    let fill = if resp.is_pointer_button_down_on() { t.pressed } else { theme::mix(t.field, t.hover, h) };
+    ui.painter().rect(rect, t.radius, fill, egui::Stroke::new(1.0, theme::mix(t.card_border, t.field_border, h)), egui::StrokeKind::Inside);
+    let at = egui::pos2(rect.left() + pad, rect.center().y - galley.size().y / 2.0);
+    let cut = galley.elided;
+    ui.painter().galley_with_override_text_color(at, galley, t.text);
+    widgets::focus_ring(ui, &resp, rect);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, words));
+    let hint = hint.to_string();
+    ui.ctx().accesskit_node_builder(resp.id, |n| n.set_description(hint));
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if cut { resp.on_hover_text(words) } else { resp }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fix() -> Suggestion {
+        Suggestion {
+            text: "Fix: /about doesn't scroll sideways at 390 px".into(),
+            source: SuggestionSource::UnmetRequirement,
+            requirement: Some("/about doesn't scroll sideways at 390 px".into()),
+        }
+    }
+
+    #[test]
+    fn a_fix_is_worded_by_the_app_and_a_proposal_is_kept_as_written() {
+        assert!(request(&fix()).contains("/about doesn't scroll sideways at 390 px"), "the requirement's own words");
+        let proposal = Suggestion { text: "Ajoute un pied de page".into(), source: SuggestionSource::Builder, requirement: None };
+        assert_eq!(request(&proposal), "Ajoute un pied de page", "the builder's words, as written");
+    }
+}

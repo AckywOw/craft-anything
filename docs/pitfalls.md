@@ -1081,6 +1081,14 @@ whole label in some translations, so the side panel's cards ran past it. egui tr
 edge rather than the panel being cut on the right. `tests/side_panel.rs` checks the panel in
 every language.
 
+**Chips in a wrapping row that never wrapped.** The "Try next" chips were each drawn inside
+`ui.push_id(…)` in a `horizontal_wrapped` row, and measured their room from `ui.max_rect()`. A
+scope is a new `Ui` whose first item never wraps, so every chip stayed on the first line and ran
+past "Needs you"; and inside the scope `max_rect` is only what is left of the line, so each was
+cut to a few letters. Place items straight in the wrapping row (keep ids stable by order, or give
+`ui.interact` an id), take the line's width before entering it, and test a long item in the
+smallest window and at 200%.
+
 **Reading a collapsing header's state from outside it.** egui makes a `CollapsingHeader`'s id
 inside a `ui.vertical` of its own, so `ui.make_persistent_id(salt)` beside it names a different
 id, and `CollapsingState::load` with it never finds the header open (#3104: the header's words
