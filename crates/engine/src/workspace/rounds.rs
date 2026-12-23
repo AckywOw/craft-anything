@@ -734,6 +734,36 @@ pub fn without_change_list(reply: &str) -> String {
     }
 }
 
+/// The builder's words as a person reads them: every change list taken out, closed or not, and
+/// while a reply is still arriving, a last line that may be the start of one (`[chan`). A list
+/// still being written is hidden from its opening line on, so it never flashes up and goes. The
+/// list's lines are the round's record (`add_reply`); a line that only mentions `[changes]` among
+/// other words stays.
+pub fn shown_reply(reply: &str) -> std::borrow::Cow<'_, str> {
+    let is_open = |l: &str| l.trim().eq_ignore_ascii_case(LIST_OPEN);
+    let lines: Vec<&str> = reply.split_inclusive('\n').collect();
+    // A last line with no end yet that could still become the opening line.
+    let partial = |l: &str| {
+        let t = l.trim();
+        !l.ends_with('\n') && t.starts_with('[') && t.len() < LIST_OPEN.len() && LIST_OPEN.get(..t.len()).is_some_and(|p| p.eq_ignore_ascii_case(t))
+    };
+    if !lines.iter().any(|l| is_open(l)) && !lines.last().is_some_and(|l| partial(l)) {
+        return std::borrow::Cow::Borrowed(reply);
+    }
+    let mut out = String::with_capacity(reply.len());
+    let mut inside = false;
+    for (i, line) in lines.iter().enumerate() {
+        if inside {
+            inside = !line.trim().eq_ignore_ascii_case(LIST_CLOSE);
+        } else if is_open(line) {
+            inside = true;
+        } else if !(i + 1 == lines.len() && partial(line)) {
+            out.push_str(line);
+        }
+    }
+    std::borrow::Cow::Owned(out.trim_end().to_string())
+}
+
 /// An item's words and the files it names after `| files:`.
 fn split_named(item: &str) -> (&str, Vec<String>) {
     // ASCII lower-casing keeps every byte where it was, so the offset fits the item.

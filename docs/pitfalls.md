@@ -1527,6 +1527,13 @@ And again as the first step of a `sed` edit (`python -I - 2>/dev/null; sed …`)
 for two minutes and the edit after it never ran. Make an edit with the editor tool, not a shell
 line. The same session typed it once more, with `</dev/null` added, and that hung too: the habit
 is the problem, not the input. Every Python step names a script file.
+Twice more in one task with this rule in its brief: once as a heredoc, once tacked onto a `sed`
+line "to do nothing". A step that does nothing is not typed at all.
+
+**A commit message split into paths.** In Windows PowerShell 5.1, `git commit -m @'…'@` with
+double quotes inside the message hands git a broken argument list: the words after the first
+quote arrived as pathspecs, and the commit didn't happen. Write the message to a file and run
+`git commit -F <file>`.
 
 **A shell script tried in bash, run by dash.** A watcher script written for `/bin/sh` used
 `kill -0 -- -<group>` and passed in Git Bash; on Ubuntu `/bin/sh` is dash, whose `kill` takes `--`

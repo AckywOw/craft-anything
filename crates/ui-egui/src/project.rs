@@ -91,12 +91,12 @@ impl CraftApp {
     }
 
     /// The open project is building or waiting its turn.
-    fn running(&self) -> bool {
+    pub(crate) fn running(&self) -> bool {
         self.workspace.as_ref().is_some_and(|ws| self.runs.is_busy(&ws.root))
     }
 
     /// The open project's run, working or finished.
-    fn open_run(&self) -> Option<&RebuildRun> {
+    pub(crate) fn open_run(&self) -> Option<&RebuildRun> {
         self.workspace.as_ref().and_then(|ws| self.runs.get(&ws.root))
     }
 
@@ -372,6 +372,8 @@ impl CraftApp {
         let owned = self.runs.is_running(&root) || self.runs.position(&root).is_some();
         let clock = self.usage.entry(root.clone()).or_insert_with(|| crate::usage::ProjectClock::load(&root));
         if !owned {
+            // Rounds another app or the CLI recorded since are read when the panel next draws.
+            self.rounds.remove(&root);
             // Read the saved record first, then keep a live tally only when it belongs to that
             // same saved attempt and has at least its turns. A delayed event from an older
             // attempt carries its old attempt id, so a newer external save wins; an unsaved turn
@@ -696,6 +698,11 @@ impl CraftApp {
             if !matches!(e, RunEvent::UsageSaved { .. } | RunEvent::TurnUsage { .. }) {
                 self.start_refused.remove(root);
             }
+            // A round is recorded just before its check's results are sent, and a round that
+            // failed or was paused before the run says it finished: read the rounds again then.
+            if matches!(e, RunEvent::Checked(_) | RunEvent::Finished { .. }) {
+                self.rounds.remove(root);
+            }
             let clock = self.usage.entry(root.clone()).or_default();
             match e {
                 RunEvent::Finished { ok, paused, .. } => {
@@ -1009,7 +1016,7 @@ impl CraftApp {
 
     /// A screenshot thumbnail (the top of the page), read and decoded on a worker the first time.
     /// Kept for the open project only (see `tick`).
-    fn thumb(&mut self, ctx: &egui::Context, path: &Path) -> Thumb {
+    pub(crate) fn thumb(&mut self, ctx: &egui::Context, path: &Path) -> Thumb {
         if let Some(t) = self.thumbs.get(path) {
             return t.clone();
         }
@@ -1316,7 +1323,7 @@ impl CraftApp {
 
     /// Set a project's unreadable usage record aside so its builds are counted again, through the
     /// project_usage_reset tool.
-    fn reset_usage(&mut self, root: &Path) {
+    pub(crate) fn reset_usage(&mut self, root: &Path) {
         self.act(USAGE_RESET_TOOL, serde_json::json!({"project": root}), tr("Count the usage again"));
     }
 
@@ -1595,7 +1602,7 @@ fn asset_line(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
 
 /// Which step is current, from the feed and the project's status, and whether it's being worked
 /// on now (a paused or interrupted build shows where it stopped, not nothing).
-fn current_step(app: &CraftApp, ws: &Workspace) -> Option<(Step, bool)> {
+pub(crate) fn current_step(app: &CraftApp, ws: &Workspace) -> Option<(Step, bool)> {
     let running = app.running();
     // A run that is going isn't done, whatever the one before it saved (#3096).
     if ws.manifest.status == Status::Ready && !running {
@@ -1854,8 +1861,13 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
 }
 
 fn side(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
+    crate::project_side::show(app, ui, ws);
+}
+
+/// Where the project came from and what it is built with, and everything else there is to do with
+/// it, quieter, under the side panel's Overview.
+pub(crate) fn side_details(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
     let t = Tokens::get(ui.ctx());
-    ui.add_space(theme::space::MD);
     let m = &ws.manifest;
     // Its name, how it stands and what it made are in the bar over the page (`project_bar`);
     // here, where it came from and what it is built with.
@@ -1870,10 +1882,6 @@ fn side(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
         ui.add_space(theme::space::SM);
     }
     ui.add_space(theme::space::SM);
-    if steps(app, ui, ws) {
-        app.reset_usage(&ws.root);
-    }
-    ui.add_space(theme::space::LG);
     if craft_anything_engines::game::Builder::from_stack(&m.stack).is_some() {
         widgets::card(&t).inner_margin(theme::pad::ROW).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1980,167 +1988,52 @@ fn open_folder(app: &mut CraftApp, ws: &Workspace) {
     app.act("project_open_folder", serde_json::json!({"project": ws.root}), tr("Open the folder"));
 }
 
-/// The project's progress and usage; true when the person asked to set an unreadable usage
-/// record aside.
-fn steps(app: &CraftApp, ui: &mut Ui, ws: &Workspace) -> bool {
+/// The project's tokens and plan limits, quietly under the Overview's tiles, and the way to set an
+/// unreadable usage record aside; true when the person asked to.
+pub(crate) fn usage_details(app: &CraftApp, ui: &mut Ui, ws: &Workspace) -> bool {
     let t = Tokens::get(ui.ctx());
     let mut reset_usage = false;
-    let current = current_step(app, ws);
-    let live = current.is_some_and(|(_, live)| live);
-    let idx = current.and_then(|(c, _)| Step::ALL.iter().position(|s| *s == c));
-    widgets::card(&t).inner_margin(theme::pad::ROW).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        widgets::caption(ui, "Progress");
-        ui.add_space(theme::space::SM);
-        let row_h = 38.0;
-        for (i, s) in Step::ALL.iter().enumerate() {
-            // `here`: where a paused or interrupted build stopped.
-            let (done, now, here) = match idx {
-                Some(c) if *s == Step::Done && c == i => (true, false, false),
-                Some(c) => (i < c, i == c && live, i == c && !live),
-                None => (false, false, false),
-            };
-            let (row, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), egui::Sense::hover());
-            let marker = egui::Rect::from_min_size(egui::pos2(row.left(), row.center().y - 12.0), Vec2::splat(24.0));
-            // The line to the next step: ink once this step is done, a hairline before that.
-            if i + 1 < Step::ALL.len() {
-                let x = marker.center().x;
-                let col = if done { t.text_dim } else { t.separator };
-                ui.painter().vline(x, marker.bottom()..=row.bottom() + 12.0, egui::Stroke::new(1.0, col));
-            }
-            let number = format!("{:02}", i + 1);
-            let round = marker.width() / 2.0;
-            if done {
-                ui.painter().rect_filled(marker, round, t.text);
-                icons::paint(ui, marker.shrink(5.0), "check", theme::icon::SM, t.canvas);
-            } else if now {
-                ui.painter().rect_filled(marker, round, t.accent);
-                let g = widgets::label_galley(ui, &number, theme::CAPTION, t.on_accent);
-                ui.painter().galley_with_override_text_color(marker.center() - g.size() / 2.0, g, t.on_accent);
-                let pulse = (crate::motion::clock(ui.ctx()) as f32 * 2.5).sin().abs();
-                ui.painter().rect_stroke(
-                    marker.expand(2.0 + pulse * 3.0),
-                    round + 2.0 + pulse * 3.0,
-                    egui::Stroke::new(1.0, t.accent.gamma_multiply(0.6 - pulse * 0.4)),
-                    egui::StrokeKind::Outside,
-                );
-                widgets::animate(ui, widgets::FRAME);
-            } else if here {
-                ui.painter().rect(marker, round, t.card, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
-                let g = widgets::label_galley(ui, &number, theme::CAPTION, t.accent_ink);
-                ui.painter().galley_with_override_text_color(marker.center() - g.size() / 2.0, g, t.accent_ink);
-            } else {
-                ui.painter().rect(marker, round, t.card, egui::Stroke::new(1.0, t.field_border), egui::StrokeKind::Inside);
-                let g = widgets::label_galley(ui, &number, theme::CAPTION, t.text_faint);
-                ui.painter().galley_with_override_text_color(marker.center() - g.size() / 2.0, g, t.text_faint);
-            }
-            let x = marker.right() + 12.0;
-            let (font, col) = if now || here {
-                (theme::semibold(theme::SMALL), t.text)
-            } else if done {
-                (theme::medium(theme::SMALL), t.text)
-            } else {
-                (theme::medium(theme::SMALL), t.text_faint)
-            };
-            ui.painter().text(egui::pos2(x, row.center().y), egui::Align2::LEFT_CENTER, tr(s.label()), font, col);
-            // State in words too, so it doesn't rely on colour.
-            let state = if now {
-                tr("Now")
-            } else if here {
-                tr("Stopped here")
-            } else if done {
-                tr("Done")
-            } else {
-                String::new()
-            };
-            // Painted, so named for screen readers: "Build: Now".
-            let name = if state.is_empty() { tr(s.label()) } else { format!("{}: {state}", tr(s.label())) };
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
-            if !state.is_empty() {
-                let ink = if now || here { t.accent_ink } else { t.text_faint };
-                let g = widgets::label_galley(ui, &state, theme::CAPTION, ink);
-                let pos = egui::pos2(row.right() - g.size().x, row.center().y - g.size().y / 2.0);
-                ui.painter().galley_with_override_text_color(pos, g, ink);
-            }
-        }
-        // How long it has worked and what the AI has used, live while it builds.
-        if let Some(u) = app.usage.get(&ws.root).filter(|u| u.shown()) {
-            ui.add_space(theme::space::LG);
-            let tip = || u.explain("Every build of this project.");
-            let time = widgets::stat_row(ui, "Time spent", &u.time_words());
-            if u.unreadable {
-                time.on_hover_text(tip());
-            }
-            if let Some(cost) = u.cost() {
-                widgets::stat_row(ui, cost.label, &cost.value).on_hover_text(tip());
-                // Said outright, not only on hover: on a subscription this isn't what they pay.
-                if let Some(note) = cost.note {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(tr(note))
-                                .color(Tokens::get(ui.ctx()).text_faint)
-                                .size(theme::CAPTION)
-                                .line_height(Some(theme::leading(theme::CAPTION))),
-                        )
-                        .wrap(),
-                    );
+    let Some(u) = app.usage.get(&ws.root).filter(|u| u.shown()) else { return false };
+    let tip = || u.explain("Every build of this project.");
+    let faint = |ui: &mut Ui, text: &str| {
+        ui.add(egui::Label::new(RichText::new(text).color(t.text_faint).size(theme::CAPTION).line_height(Some(theme::leading(theme::CAPTION)))).wrap())
+    };
+    // Said outright, not only on hover: on a subscription this isn't what they pay.
+    if let Some(note) = u.cost().and_then(|c| c.note) {
+        faint(ui, &tr(note));
+    }
+    if let Some(usage) = u.tokens() {
+        widgets::stat_row(ui, "Tokens", &usage).on_hover_text(tip());
+    }
+    // The plan's limits as the builder last reported them (#941), from memory like the rest.
+    let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    match u.limits(now_s) {
+        Some(crate::usage::PlanLimits::Rows { rows, reported }) => {
+            for row in &rows {
+                let shown = widgets::stat_row(ui, &row.label, &row.value);
+                if let Some(when) = &reported {
+                    shown.on_hover_text(when);
                 }
             }
-            if let Some(usage) = u.tokens() {
-                widgets::stat_row(ui, "Tokens", &usage).on_hover_text(tip());
-            }
-            // The plan's limits as the builder last reported them (#941), from memory like the rest.
-            let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let faint = |ui: &mut Ui, text: &str| {
-                ui.add(
-                    egui::Label::new(RichText::new(text).color(t.text_faint).size(theme::CAPTION).line_height(Some(theme::leading(theme::CAPTION)))).wrap(),
-                )
-            };
-            match u.limits(now_s) {
-                Some(crate::usage::PlanLimits::Rows { rows, reported }) => {
-                    for row in &rows {
-                        let shown = widgets::stat_row(ui, &row.label, &row.value);
-                        if let Some(when) = &reported {
-                            shown.on_hover_text(when);
-                        }
-                    }
-                    if let Some(when) = &reported {
-                        faint(ui, when);
-                    }
-                }
-                Some(crate::usage::PlanLimits::NotReported(words)) => {
-                    faint(ui, &words);
-                }
-                None => {}
-            }
-            // Said where it can be fixed: until then no run adds to the record.
-            if u.unreadable {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(tr("Builds aren't counted while this record can't be read."))
-                            .color(t.text_faint)
-                            .size(theme::CAPTION)
-                            .line_height(Some(theme::leading(theme::CAPTION))),
-                    )
-                    .wrap(),
-                );
-                reset_usage = widgets::link(ui, &tr("Set it aside and count again")).on_hover_text(tr(
-                    "Moves usage.json aside as usage.unreadable.json in the project folder and starts a new record. Builds from now on are counted; earlier ones aren't included.",
-                )).clicked();
-            }
-            if u.working() {
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+            if let Some(when) = &reported {
+                faint(ui, when);
             }
         }
-        if let Some(sim) = ws.manifest.checks.last().and_then(|c| c.similarity) {
-            ui.add_space(theme::space::LG);
-            widgets::stat_row(ui, "Likeness", &format!("{sim:.0}%"));
-            let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), egui::Sense::hover());
-            ui.painter().rect_filled(bar, 2.0, t.separator);
-            let filled = egui::Rect::from_min_size(bar.min, Vec2::new(bar.width() * (sim / 100.0).clamp(0.0, 1.0) as f32, bar.height()));
-            ui.painter().rect_filled(filled, 2.0, t.accent);
+        Some(crate::usage::PlanLimits::NotReported(words)) => {
+            faint(ui, &words);
         }
-    });
+        None => {}
+    }
+    // Said where it can be fixed: until then no run adds to the record.
+    if u.unreadable {
+        faint(ui, &tr("Builds aren't counted while this record can't be read."));
+        reset_usage = widgets::link(ui, &tr("Set it aside and count again")).on_hover_text(tr(
+            "Moves usage.json aside as usage.unreadable.json in the project folder and starts a new record. Builds from now on are counted; earlier ones aren't included.",
+        )).clicked();
+    }
+    if u.working() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    }
     reset_usage
 }
 
@@ -2602,7 +2495,9 @@ impl Pass<'_> {
                     if named {
                         feed_view::speaker(ui, feed_view::Speaker::Builder(&self.builder));
                     }
-                    moving = feed_view::prose(ui, prose, text.trim(), *streaming, !advanced).moving;
+                    // Without the builder's change list (R2.14), even half written as it streams.
+                    let words = craft_anything_engine::workspace::rounds::shown_reply(text);
+                    moving = feed_view::prose(ui, prose, words.trim(), *streaming, !advanced).moving;
                 }
                 // Tool-by-tool work is for Advanced mode; Simple mode shows the plain-words story.
                 FeedItem::Work { tools, notes } if advanced => work(ui, tools, notes, advanced, &t),

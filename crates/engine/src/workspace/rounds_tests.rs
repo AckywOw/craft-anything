@@ -315,3 +315,21 @@ fn only_the_newest_rounds_are_kept_and_numbers_never_repeat() {
     assert_eq!(saved.last().map(|r| r.round), Some(last));
     assert!(saved.first().is_some_and(|r| r.round > 1), "the oldest went first");
 }
+
+#[test]
+fn the_change_list_is_hidden_from_the_words_shown_whole_or_half_written() {
+    let finished = reply_with(&["Made the header blue. | files: src/header.css"]);
+    assert_eq!(shown_reply(&finished), "I made the change.");
+    // As it streams: the list's opening line arrives a few letters at a time, then its items.
+    for cut in ["I made the change.\n\n[", "I made the change.\n\n[chan", "I made the change.\n\n[changes]", "I made the change.\n\n[changes]\n- Made the hea"]
+    {
+        assert_eq!(shown_reply(cut), "I made the change.", "{cut:?}");
+    }
+    // Words after a closed list stay; a line that only mentions it among other words isn't one.
+    assert_eq!(shown_reply("A\n[changes]\n- x\n[/changes]\nB"), "A\nB");
+    let mention = "I'll end with a [changes] list.";
+    assert_eq!(shown_reply(mention), mention);
+    // A last line that can't be the start of the list is shown as it comes.
+    assert_eq!(shown_reply("See [docs"), "See [docs");
+    assert_eq!(shown_reply("Done.\n[x"), "Done.\n[x");
+}
