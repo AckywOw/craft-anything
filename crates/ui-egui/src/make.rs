@@ -17,6 +17,8 @@ const SUGGESTIONS_APP: &[&str] = &["Make my own version of this app", "Recreate 
 const SUGGESTIONS_GAME: &[&str] = &["Make a game that plays like this", "Make a simpler version of this game"];
 /// Make's prompt box: its accessible name, and its id.
 const REQUEST_BOX: &str = "Say what you want";
+/// The web address field's usual width.
+const URL_FIELD: f32 = 520.0;
 
 /// The first http(s) address in some text.
 pub fn find_url(text: &str) -> Option<String> {
@@ -89,7 +91,8 @@ pub fn hero(app: &mut CraftApp, ui: &mut Ui, w: f32) {
     // on a line of its own when the window is too narrow for both.
     let (picked, fits) = ui
         .horizontal(|ui| {
-            let picked = widgets::segmented(ui, &["Make my own version", "Work on my project", "Just look inside"], door, theme::ControlSize::Large);
+            // One under another when the window is too narrow for them side by side.
+            let picked = widgets::segmented_fit(ui, &["Make my own version", "Work on my project", "Just look inside"], door, theme::ControlSize::Large);
             let fits = ui.available_width() >= mode_choice_width(ui);
             if fits {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| mode_choice(app, ui));
@@ -418,7 +421,8 @@ fn step_title(ui: &mut Ui, n: u32, text: &str) {
         let g = widgets::label_galley(ui, &n.to_string(), theme::SMALL, t.text);
         ui.painter().galley_with_override_text_color(r.center() - g.size() / 2.0, g, t.text);
         ui.add_space(theme::space::XS);
-        ui.label(theme::heading(tr(text), theme::SECTION));
+        // Wraps beside the number in a narrow window instead of widening the page.
+        ui.add(egui::Label::new(theme::heading(tr(text), theme::SECTION)).wrap());
     });
 }
 
@@ -475,7 +479,7 @@ fn choose_target(app: &mut CraftApp, ui: &mut Ui) {
         let r = ui.add(
             egui::TextEdit::singleline(&mut m.url)
                 .hint_text("example.com")
-                .desired_width(520.0)
+                .desired_width(URL_FIELD)
                 .font(egui::FontId::proportional(theme::LEAD))
                 .frame(widgets::text_field_frame(&t).inner_margin(theme::pad::ROW)),
         );
@@ -488,7 +492,7 @@ fn choose_target(app: &mut CraftApp, ui: &mut Ui) {
         if let Some(problem) = url_problem(&m.url) {
             ui.add_space(theme::space::XS);
             let words = tr(problem);
-            ui.allocate_ui(Vec2::new(520.0, 0.0), |ui| Notice::danger(&words).show(ui));
+            ui.allocate_ui(Vec2::new(URL_FIELD.min(ui.available_width()), 0.0), |ui| Notice::danger(&words).show(ui));
         }
     }
     let m = &app.state.make;

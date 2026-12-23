@@ -582,7 +582,9 @@ fn item_ui(ui: &mut Ui, item: &ChatItem, beginner: bool, dense: bool, open: bool
                 ui.add_space(theme::space::SM);
                 match answer {
                     None => {
-                        ui.horizontal(|ui| {
+                        // On more lines when they don't fit on one (a narrow window, a high zoom),
+                        // as in "Needs you".
+                        ui.horizontal_wrapped(|ui| {
                             if widgets::primary(ui, "Allow once").clicked() {
                                 actions.push(ChatAction::Consent(call_id.clone(), ConsentAnswer::Once));
                             }

@@ -124,8 +124,115 @@ fn window_button(ui: &mut Ui, icon: &str, tip: &str, close: bool) -> egui::Respo
     resp.on_hover_text(tr(tip))
 }
 
+/// The title bar's More menu's id, so tests can tell whether it is open.
+pub const MORE_MENU: &str = "titlebar-more-menu";
+/// The AI picker's menu when the picker shows only its icon.
+const AI_MENU: &str = "titlebar-ai-menu";
+
+/// The least of the document's name kept while another part of the bar can still give way.
+const NAME_MIN: f32 = 96.0;
+
+/// How a part of the bar is shown in the room it has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shown {
+    Words,
+    Icon,
+    /// In the More menu.
+    More,
+}
+
+/// What the bar shows in the room it has ([`fit`]). The window buttons, the app mark and Help
+/// never give way, and the Clean room switch keeps its icon and its switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Fit {
+    /// "Craft Anything" beside the app mark.
+    pub wordmark: bool,
+    pub ai: Shown,
+    pub mode: Shown,
+    pub settings_in_more: bool,
+    /// What the AI has used, the live request figures, a download and the jobs running.
+    pub extras_in_more: bool,
+    pub deep_words: bool,
+}
+
+/// What gives way, in order: everything in words; the AI picker shows its icon; the app's name
+/// goes (its mark stays); the mode switch shows its icons; the figures and a download move into
+/// More; then the AI picker, the mode switch and Settings; last the Clean room switch drops its
+/// word. The document's name is cut short all along, keeping [`NAME_MIN`] until the last step.
+const STEPS: [Fit; 9] = {
+    const ALL: Fit = Fit { wordmark: true, ai: Shown::Words, mode: Shown::Words, settings_in_more: false, extras_in_more: false, deep_words: true };
+    const A: Fit = Fit { ai: Shown::Icon, ..ALL };
+    const B: Fit = Fit { wordmark: false, ..A };
+    const C: Fit = Fit { mode: Shown::Icon, ..B };
+    const D: Fit = Fit { extras_in_more: true, ..C };
+    const E: Fit = Fit { ai: Shown::More, ..D };
+    const F: Fit = Fit { mode: Shown::More, ..E };
+    const G: Fit = Fit { settings_in_more: true, ..F };
+    const H: Fit = Fit { deep_words: false, ..G };
+    [ALL, A, B, C, D, E, F, G, H]
+};
+
+/// Widths a bar is made of, measured before it is drawn, each with the gaps and rule that go with
+/// it; zero for a part the bar doesn't have now.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Widths {
+    /// Always there whole: the app mark, Help, the window buttons and the gaps around them.
+    pub fixed: f32,
+    /// What's open, whole.
+    pub name: f32,
+    pub wordmark: f32,
+    pub ai_words: f32,
+    pub ai_icon: f32,
+    pub mode_words: f32,
+    pub mode_icon: f32,
+    pub settings: f32,
+    pub extras: f32,
+    pub deep_words: f32,
+    pub deep_icon: f32,
+    /// The More button, there only when something is in it.
+    pub more: f32,
+}
+
+impl Widths {
+    /// The room `f` takes, less the document's name.
+    fn need(&self, f: Fit) -> f32 {
+        let shown = |s: Shown, words: f32, icon: f32| match s {
+            Shown::Words => words,
+            Shown::Icon => icon,
+            Shown::More => 0.0,
+        };
+        let more = self.in_more(f);
+        self.fixed
+            + if f.wordmark { self.wordmark } else { 0.0 }
+            + shown(f.ai, self.ai_words, self.ai_icon)
+            + shown(f.mode, self.mode_words, self.mode_icon)
+            + if f.settings_in_more { 0.0 } else { self.settings }
+            + if f.extras_in_more { 0.0 } else { self.extras }
+            + if f.deep_words { self.deep_words } else { self.deep_icon }
+            + if more { self.more } else { 0.0 }
+    }
+
+    /// Whether anything the bar has now is in More under `f`.
+    fn in_more(&self, f: Fit) -> bool {
+        (f.ai == Shown::More && self.ai_words > 0.0)
+            || (f.mode == Shown::More && self.mode_words > 0.0)
+            || (f.settings_in_more && self.settings > 0.0)
+            || (f.extras_in_more && self.extras > 0.0)
+    }
+}
+
+/// The first of [`STEPS`] that fits in `room` with the document's name at its least, or the last;
+/// and the room left for the name.
+pub(crate) fn fit(room: f32, w: &Widths) -> (Fit, f32) {
+    let name = w.name.min(NAME_MIN);
+    let f = STEPS.iter().copied().find(|f| w.need(*f) + name <= room).unwrap_or(STEPS[STEPS.len() - 1]);
+    (f, (room - w.need(f)).clamp(0.0, w.name))
+}
+
 /// Draws the bar: the app mark and what's open on the left, the switches, settings and (off
 /// macOS) the window buttons on the right. Empty parts move the window; a double-click zooms it.
+/// In a narrow window the parts give way in the order [`STEPS`] gives, measured in the language
+/// shown, so nothing is drawn over anything else.
 pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let ctx = ui.ctx().clone();
@@ -149,8 +256,18 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         let x = bar.left() + bar.width() * f.clamp(0.0, 1.0);
         ui.painter().line_segment([egui::pos2(bar.left(), bar.bottom() - s), egui::pos2(x, bar.bottom() - s)], egui::Stroke::new(2.0 * s, t.accent));
     }
+    let gap = theme::space::SM * s;
+    // A project's page names it in its own bar, with its status (`project_bar`).
+    let in_project = app.state.screen == Screen::Project;
+    let open = Open {
+        project: if in_project { None } else { app.view.project.clone() },
+        target: if in_project { None } else { app.view.active_target().map(|t| (t.name.clone(), t.kind)) },
+    };
+    let parts = Parts::now(app, &download);
+    let w = measure(app, ui, &parts, &open);
+    let (f, name_room) = fit(bar.width(), &w);
     ui.horizontal_centered(|ui| {
-        ui.spacing_mut().item_spacing.x = theme::space::SM * s;
+        ui.spacing_mut().item_spacing.x = gap;
         // Room for macOS's buttons, kept in full screen too: they slide back in when the pointer
         // reaches the top of the screen, and land there instead of over the app mark.
         ui.add_space(if NATIVE_FRAME { NATIVE_BUTTONS_WIDTH } else { 12.0 } * s);
@@ -160,26 +277,15 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         if home.on_hover_text(tr("Home")).clicked() {
             app.state.screen = Screen::Home;
         }
-        ui.label(theme::label_text("Craft Anything", theme::LABEL * s).color(t.text).strong());
-        // A project's page names it in its own bar, with its status (`project_bar`).
-        let in_project = app.state.screen == Screen::Project;
-        let project = if in_project { None } else { app.view.project.clone() };
-        let target = if in_project { None } else { app.view.active_target().map(|t| (t.name.clone(), t.kind)) };
-        if project.is_some() || target.is_some() {
+        if f.wordmark {
+            ui.label(theme::label_text("Craft Anything", theme::LABEL * s).color(t.text).strong());
+        }
+        if open.any() {
             // Room either side of the divider, so the app's name and what's open read apart.
             ui.add_space(theme::space::XS * s);
             rule(ui);
             ui.add_space(theme::space::XS * s);
-        }
-        if let Some(p) = project {
-            ui.label(theme::label_text(&p, theme::LABEL * s).color(t.text_dim));
-            if target.is_some() {
-                ui.label(RichText::new("/").color(t.text_faint));
-            }
-        }
-        if let Some((name, kind)) = target {
-            icons::show(ui, crate::kind_icon(kind), 14.0 * s, t.icon);
-            ui.add(egui::Label::new(RichText::new(name).font(theme::mono(theme::CAPTION * s)).color(t.text)).truncate()).on_hover_text(tr(kind.plain()));
+            what_is_open(ui, &open, w.name, name_room);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -213,12 +319,15 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                 });
                 rule(ui);
             }
-            if let Some((title, fraction, message)) = download {
-                if download_pill(ui, &title, fraction).on_hover_text(message).clicked() {
-                    app.state.modal = Some(match app.engine_flow.job {
-                        Some((b, _)) => crate::state::Modal::Engine(b),
-                        None => crate::state::Modal::Ghidra,
-                    });
+            // What gave way, in a menu of its own, beside Help.
+            if w.in_more(f) {
+                more(app, ui, f, &w, &parts);
+            }
+            if !f.extras_in_more
+                && let Some((title, fraction, message)) = &parts.download
+            {
+                if download_pill(ui, title, *fraction).on_hover_text(message).clicked() {
+                    open_download(app);
                 }
                 rule(ui);
             }
@@ -229,42 +338,356 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             // Simple mode keeps the bar to the essentials: Settings is in the sidebar, the mode
             // switch and AI picker are in Settings, and the Clean room switch stays in view.
             if app.beginner() {
-                deep_toggle(app, ui);
-                usage_pill(app, ui);
-                crate::requests_ui::label(app, ui, CONTROL, s);
+                deep_toggle(app, ui, f.deep_words);
+                if !f.extras_in_more {
+                    usage_pill(app, ui);
+                    crate::requests_ui::label(app, ui, CONTROL, s);
+                } else {
+                    crate::requests_ui::announce_now(ui);
+                }
                 return;
             }
-            if icons::button_box(ui, crate::icons::Meaning::Settings.icon(), CONTROL * s, app.state.settings_open, "Settings").clicked() {
-                app.state.settings_open = !app.state.settings_open;
+            if !f.settings_in_more {
+                if icons::button_box(ui, crate::icons::Meaning::Settings.icon(), CONTROL * s, app.state.settings_open, "Settings").clicked() {
+                    app.state.settings_open = !app.state.settings_open;
+                }
+                rule(ui);
             }
-            rule(ui);
             let sel = usize::from(app.mode() == Mode::Experienced);
-            if let Some(i) = widgets::segmented_scaled(ui, &["Simple", "Advanced"], sel, CONTROL - 2.0, theme::LABEL, s) {
+            let picked = match f.mode {
+                Shown::Words => widgets::segmented_scaled(ui, &MODES, sel, CONTROL - 2.0, theme::LABEL, s),
+                Shown::Icon => widgets::segmented_icons_only_scaled(ui, &mode_segments(), sel, CONTROL - 2.0, theme::LABEL, s),
+                Shown::More => None,
+            };
+            if let Some(i) = picked {
                 app.set_mode(if i == 0 { Mode::Beginner } else { Mode::Experienced });
             }
-            rule(ui);
-            backend_picker(app, ui);
-            deep_toggle(app, ui);
+            if f.mode != Shown::More {
+                rule(ui);
+            }
+            match f.ai {
+                Shown::Words => backend_picker(app, ui),
+                Shown::Icon => backend_icon(app, ui),
+                Shown::More => {}
+            }
+            deep_toggle(app, ui, f.deep_words);
+            if f.extras_in_more {
+                crate::requests_ui::announce_now(ui);
+                return;
+            }
             usage_pill(app, ui);
             crate::requests_ui::label(app, ui, CONTROL, s);
-            if app.jobs.busy() {
-                let n = app.jobs.running().filter(|j| j.visible).count();
-                ui.add(crate::widgets::Spinner::new().size(14.0 * s).color(t.accent))
-                    .on_hover_text(crate::i18n::trf("{n} job(s) running", &[("n", &n.to_string())]));
+            if let Some(n) = parts.jobs {
+                ui.add(crate::widgets::Spinner::new().size(14.0 * s).color(t.accent)).on_hover_text(jobs_words(n));
             }
         });
     });
 }
 
+/// The mode switch's choices.
+const MODES: [&str; 2] = ["Simple", "Advanced"];
+
+/// The mode switch's choices with their icons, for the switch that shows only its icons.
+fn mode_segments() -> [widgets::Segment<'static>; 2] {
+    [
+        widgets::Segment { icon: Some(crate::icons::Meaning::Simple.icon()), label: MODES[0] },
+        widgets::Segment { icon: Some(crate::icons::Meaning::Advanced.icon()), label: MODES[1] },
+    ]
+}
+
+/// What the bar names as open, left of its switches.
+struct Open {
+    project: Option<String>,
+    target: Option<(String, craft_anything_engine::TargetKind)>,
+}
+
+impl Open {
+    fn any(&self) -> bool {
+        self.project.is_some() || self.target.is_some()
+    }
+}
+
+/// The parts of the bar that come and go with what the app is doing.
+struct Parts {
+    /// A download's title, how far it is, and its message.
+    download: Option<(String, Option<f32>, String)>,
+    /// What the AI has used this session.
+    usage: Option<String>,
+    /// The live request figures.
+    requests: Option<String>,
+    /// How many jobs run, in Advanced mode.
+    jobs: Option<usize>,
+}
+
+impl Parts {
+    fn now(app: &CraftApp, download: &Option<(String, Option<f32>, String)>) -> Self {
+        let set = app.settings.first_run_done;
+        Parts {
+            download: download.clone(),
+            usage: set.then(|| usage_text(app)).flatten(),
+            requests: set.then(crate::requests_ui::label_words).flatten(),
+            jobs: (set && !app.beginner() && app.jobs.busy()).then(|| app.jobs.running().filter(|j| j.visible).count()),
+        }
+    }
+}
+
+fn jobs_words(n: usize) -> String {
+    crate::i18n::trf("{n} job(s) running", &[("n", &n.to_string())])
+}
+
+/// Each part's width as [`show`] draws it, in the language shown.
+fn measure(app: &CraftApp, ui: &Ui, parts: &Parts, open: &Open) -> Widths {
+    let t = Tokens::get(ui.ctx());
+    let s = scale(ui.ctx());
+    let gap = theme::space::SM * s;
+    let rule = s + gap;
+    let text = |words: &str, size: f32| widgets::label_galley(ui, words, size, t.text).size().x;
+    let mut w = Widths::default();
+    // The app mark; the window buttons and their rule; the room off the corner; Help and its rule.
+    let (left, buttons, corner) = if NATIVE_FRAME { (NATIVE_BUTTONS_WIDTH, 0.0, 12.0) } else { (12.0, 3.0 * 46.0 + 1.0, 4.0) };
+    let help = if cfg!(target_arch = "wasm32") { 0.0 } else { CONTROL * s + gap + rule };
+    w.fixed = (left + 22.0 + corner) * s + gap + buttons + help;
+    if open.any() {
+        // The divider with the room either side of it, and the gap after the name.
+        w.fixed += 2.0 * theme::space::XS * s + rule + gap;
+        w.name = name_width(ui, open);
+    }
+    w.wordmark = text("Craft Anything", theme::LABEL * s) + gap;
+    w.more = CONTROL * s + gap;
+    let pill = |words: &str| widgets::pill_size(widgets::label_galley(ui, words, theme::CAPTION * s, t.text).size(), theme::CAPTION * s).x + gap;
+    w.extras = parts.download.as_ref().map_or(0.0, |(title, fraction, _)| download_width(ui, title, *fraction) + gap + rule);
+    if !app.settings.first_run_done {
+        return w;
+    }
+    w.extras += parts.usage.as_deref().map_or(0.0, pill) + parts.requests.as_deref().map_or(0.0, pill) + parts.jobs.map_or(0.0, |_| 14.0 * s + gap);
+    let deep = tr(if app.settings.deep_mode { "Deep" } else { "Clean room" });
+    w.deep_words = text(&deep, theme::LABEL * s) + 64.0 * s + gap;
+    w.deep_icon = DEEP_ICON_ONLY * s + gap;
+    if app.beginner() {
+        return w;
+    }
+    w.settings = CONTROL * s + gap + rule;
+    w.mode_words = widgets::segmented_scaled_width(ui, &MODES, theme::LABEL, s) + gap + rule;
+    w.mode_icon = widgets::segmented_icons_only_width(MODES.len(), theme::LABEL, s) + gap + rule;
+    w.ai_words = picker_width(app, ui) + gap;
+    w.ai_icon = CONTROL * s + gap;
+    w
+}
+
+/// The width of what's open drawn whole: the project, a slash, the target's icon and its name.
+fn name_width(ui: &Ui, open: &Open) -> f32 {
+    let t = Tokens::get(ui.ctx());
+    let s = scale(ui.ctx());
+    let gap = theme::space::SM * s;
+    let mut w = 0.0;
+    if let Some(p) = &open.project {
+        w += widgets::label_galley(ui, p, theme::LABEL * s, t.text).size().x;
+        if open.target.is_some() {
+            let slash = ui.painter().layout_no_wrap("/".into(), egui::TextStyle::Body.resolve(ui.style()), t.text).size().x;
+            w += gap + slash + gap;
+        }
+    }
+    if let Some((name, _)) = &open.target {
+        let g = ui.painter().layout_no_wrap(name.clone(), theme::mono(theme::CAPTION * s), t.text);
+        w += 14.0 * s + gap + g.size().x;
+    }
+    w
+}
+
+/// What's open, in `room` (at most `whole`, its width drawn whole): the target's name is cut short
+/// first when both are named, each with its whole self in its tooltip and as its name.
+fn what_is_open(ui: &mut Ui, open: &Open, whole: f32, room: f32) {
+    let t = Tokens::get(ui.ctx());
+    let s = scale(ui.ctx());
+    let height = ui.available_height();
+    ui.allocate_ui_with_layout(Vec2::new(room, height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+        let short = room + 0.5 < whole;
+        if let Some(p) = &open.project {
+            // Beside a target, the project's name keeps at most its share of a short room.
+            let most = if short && open.target.is_some() { room * 0.4 } else { room };
+            let r = ui
+                .allocate_ui(Vec2::new(most, height), |ui| ui.add(egui::Label::new(theme::label_text(p, theme::LABEL * s).color(t.text_dim)).truncate()))
+                .inner;
+            named_whole(&r, p);
+            if open.target.is_some() {
+                ui.label(RichText::new("/").color(t.text_faint));
+            }
+        }
+        if let Some((name, kind)) = &open.target {
+            let mark = icons::show(ui, crate::kind_icon(*kind), 14.0 * s, t.icon);
+            if ui.available_width() < 24.0 * s {
+                // No room for even a few letters: the kind's icon stands for it, named as it is.
+                mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, name));
+                mark.on_hover_text(format!("{name}\n{}", tr(kind.plain())));
+                return;
+            }
+            let r = ui.add(egui::Label::new(RichText::new(name).font(theme::mono(theme::CAPTION * s)).color(t.text)).truncate());
+            named_whole(&r, name);
+            r.on_hover_text(tr(kind.plain()));
+        }
+    });
+}
+
+/// A name cut short is still said whole to screen readers.
+fn named_whole(r: &egui::Response, whole: &str) {
+    r.ctx.accesskit_node_builder(r.id, |n| n.set_label(whole));
+}
+
+/// Opens the steps of the download under way.
+fn open_download(app: &mut CraftApp) {
+    app.state.modal = Some(match app.engine_flow.job {
+        Some((b, _)) => crate::state::Modal::Engine(b),
+        None => crate::state::Modal::Ghidra,
+    });
+}
+
+/// What was picked in the title bar's More menu.
+enum MorePick {
+    Ai(AiPick),
+    Command(crate::palette::AppCommand),
+    Download,
+    Requests,
+}
+
+/// The More button and its menu, holding what gave way, in the bar's order. The keyboard opens it
+/// with Enter or Space and lands on its first entry; the arrow keys move in it, and Esc closes it
+/// and gives the keyboard back to the button.
+fn more(app: &mut CraftApp, ui: &mut Ui, f: Fit, w: &Widths, parts: &Parts) {
+    let s = scale(ui.ctx());
+    let id = egui::Id::unique(MORE_MENU);
+    let was_open = egui::Popup::is_id_open(ui.ctx(), id);
+    let button = icons::button_box(ui, crate::icons::Meaning::More.icon(), CONTROL * s, was_open, "More");
+    let by_keys = button.clicked() && !button.clicked_by(egui::PointerButton::Primary);
+    let mut picked: Option<(MorePick, bool)> = None;
+    // A short window scrolls the menu rather than cutting off its end or moving it up over the
+    // bar. Measured from the button, not the menu's own place, which its first frame doesn't know.
+    let room = (ui.ctx().content_rect().bottom() - button.rect.bottom() - 2.0 * theme::space::LG).max(CONTROL * s * 2.0);
+    egui::Popup::menu(&button).id(id).align(egui::RectAlign::BOTTOM_END).show(|ui| {
+        let mut scroll = egui::ScrollArea::vertical();
+        if !was_open {
+            // Each opening starts at its first entry, not where the last one was scrolled to.
+            scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        scroll
+            .max_height(room)
+            .min_scrolled_height(0.0)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .show(ui, |ui| more_entries(app, ui, f, w, parts, by_keys, &mut picked));
+        if picked.is_some() {
+            ui.close();
+        }
+    });
+    let open = egui::Popup::is_id_open(ui.ctx(), id);
+    ui.ctx().accesskit_node_builder(button.id, |n| {
+        n.set_expanded(open);
+        n.set_has_popup(egui::accesskit::HasPopup::Menu);
+    });
+    let escaped = was_open && !open && ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if let Some((pick, by_keys)) = picked {
+        match pick {
+            MorePick::Ai(pick) => apply_ai(app, pick),
+            MorePick::Command(c) => crate::palette::run_app_command(app, ui.ctx(), c),
+            MorePick::Download => open_download(app),
+            MorePick::Requests => crate::requests_ui::open_list(app, ui),
+        }
+        // Back on the button, unless the entry opened a dialog, which takes the keyboard.
+        if by_keys && app.state.modal.is_none() {
+            button.request_focus();
+        }
+    } else if escaped {
+        button.request_focus();
+    }
+}
+
+/// The More menu's entries: what gave way, in the bar's order.
+fn more_entries(app: &CraftApp, ui: &mut Ui, f: Fit, w: &Widths, parts: &Parts, by_keys: bool, picked: &mut Option<(MorePick, bool)>) {
+    {
+        let mut first = by_keys;
+        let mut section = false;
+        let take = |first: &mut bool, r: &egui::Response, pick: MorePick, picked: &mut Option<(MorePick, bool)>| {
+            if std::mem::take(first) {
+                r.request_focus();
+            }
+            if r.clicked() {
+                *picked = Some((pick, !r.clicked_by(egui::PointerButton::Primary)));
+            }
+        };
+        if f.ai == Shown::More && w.ai_words > 0.0 {
+            heading(ui, "AI");
+            for (r, pick) in backend_menu(app, ui) {
+                take(&mut first, &r, MorePick::Ai(pick), picked);
+            }
+            section = true;
+        }
+        if f.mode == Shown::More && w.mode_words > 0.0 {
+            if std::mem::replace(&mut section, true) {
+                ui.separator();
+            }
+            heading(ui, "Mode");
+            let beginner = app.beginner();
+            for (i, label) in MODES.iter().enumerate() {
+                let on = beginner == (i == 0);
+                let r = widgets::menu_item(ui, on, tr(label));
+                if on {
+                    // Already the mode: nothing to switch.
+                    if std::mem::take(&mut first) {
+                        r.request_focus();
+                    }
+                } else {
+                    take(&mut first, &r, MorePick::Command(crate::palette::AppCommand::ToggleMode), picked);
+                }
+            }
+        }
+        if (f.settings_in_more && w.settings > 0.0) || (f.extras_in_more && w.extras > 0.0) {
+            if section {
+                ui.separator();
+            }
+            if f.settings_in_more && w.settings > 0.0 {
+                let r = widgets::menu_action(ui, crate::icons::Meaning::Settings.icon(), "Settings", false);
+                take(&mut first, &r, MorePick::Command(crate::palette::AppCommand::Settings), picked);
+            }
+        }
+        if f.extras_in_more {
+            if let Some((title, fraction, message)) = &parts.download {
+                let words = fraction.map_or_else(|| title.clone(), |x| format!("{title} · {:.0}%", x * 100.0));
+                let r = widgets::menu_action(ui, "download", &words, false).on_hover_text(message);
+                take(&mut first, &r, MorePick::Download, picked);
+            }
+            if let Some(words) = &parts.requests {
+                let r = widgets::menu_action(ui, "activity", words, false);
+                take(&mut first, &r, MorePick::Requests, picked);
+            }
+            if let Some(words) = &parts.usage {
+                let line = crate::i18n::trf("AI use this session: {n}", &[("n", words)]);
+                let u = &app.session_usage;
+                heading(ui, &line).on_hover_ui(|ui| {
+                    ui.label(crate::usage::explain(u, "Since Craft Anything opened."));
+                });
+            }
+            if let Some(n) = parts.jobs {
+                heading(ui, &jobs_words(n));
+            }
+        }
+    }
+}
+
+/// A section's name in a menu, which isn't a choice itself, in line with the entries' words.
+fn heading(ui: &mut Ui, words: &str) -> egui::Response {
+    let t = Tokens::get(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.add_space(theme::space::SM);
+        ui.label(RichText::new(tr(words)).size(theme::SMALL).color(t.text_dim))
+    })
+    .inner
+}
+
 /// What the AI has used since the app opened ("about $3.20", or tokens without a price), once
 /// it has used anything; the details are in its tooltip.
 fn usage_pill(app: &CraftApp, ui: &mut Ui) {
+    let Some(text) = usage_text(app) else { return };
     let u = &app.session_usage;
-    if !u.used_anything() {
-        return;
-    }
     let t = Tokens::get(ui.ctx());
-    let text = if u.priced { crate::usage::cost_short(u) } else { crate::usage::token_total(u, true) };
     let r = widgets::pill_sized(ui, &text, t.text_dim, t.raised, theme::CAPTION * scale(ui.ctx()));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
     r.on_hover_ui(|ui| {
@@ -273,13 +696,30 @@ fn usage_pill(app: &CraftApp, ui: &mut Ui) {
     });
 }
 
+/// The pill's words ("about $3.20"), once the AI has used anything this session.
+fn usage_text(app: &CraftApp) -> Option<String> {
+    let u = &app.session_usage;
+    u.used_anything().then(|| if u.priced { crate::usage::cost_short(u) } else { crate::usage::token_total(u, true) })
+}
+
+/// A download's words: its title, and how far it is when that's known.
+fn download_words(title: &str, fraction: Option<f32>) -> String {
+    match fraction {
+        Some(f) => format!("{title} · {:.0}%", f * 100.0),
+        None => title.to_string(),
+    }
+}
+
+/// [`download_pill`]'s width.
+fn download_width(ui: &Ui, title: &str, fraction: Option<f32>) -> f32 {
+    let s = scale(ui.ctx());
+    widgets::label_galley(ui, &download_words(title, fraction), theme::LABEL * s, Tokens::get(ui.ctx()).text).size().x + (26.0 + 52.0) * s
+}
+
 /// "Getting Godot · 42%" with a small bar; opens the engine's steps when clicked.
 fn download_pill(ui: &mut Ui, title: &str, fraction: Option<f32>) -> egui::Response {
     let t = Tokens::get(ui.ctx());
-    let text = match fraction {
-        Some(f) => format!("{title} · {:.0}%", f * 100.0),
-        None => title.to_string(),
-    };
+    let text = download_words(title, fraction);
     let s = scale(ui.ctx());
     let g = widgets::label_galley(ui, &text, theme::LABEL * s, t.text);
     let size = Vec2::new(g.size().x + (26.0 + 52.0) * s, 26.0 * s);
@@ -298,22 +738,28 @@ fn download_pill(ui: &mut Ui, title: &str, fraction: Option<f32>) -> egui::Respo
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Clean room / Deep switch.
-fn deep_toggle(app: &mut CraftApp, ui: &mut Ui) {
+/// The Clean room switch's width with its icon and its switch, without its word.
+const DEEP_ICON_ONLY: f32 = 58.0;
+
+/// Clean room / Deep switch; without its word (`words` false) in a narrow bar, its icon and its
+/// switch still say which it is.
+fn deep_toggle(app: &mut CraftApp, ui: &mut Ui, words: bool) {
     let t = Tokens::get(ui.ctx());
     let deep = app.settings.deep_mode;
     let missing = app.ghidra_missing();
     let label = tr(if deep { "Deep" } else { "Clean room" });
     let s = scale(ui.ctx());
     let g = widgets::label_galley(ui, &label, theme::LABEL * s, t.text);
-    let size = Vec2::new(g.size().x + 64.0 * s, CONTROL * s);
+    let size = Vec2::new(if words { g.size().x + 64.0 * s } else { DEEP_ICON_ONLY * s }, CONTROL * s);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     let fill = if resp.hovered() { t.hover } else { egui::Color32::TRANSPARENT };
     ui.painter().rect(rect, t.radius, fill, egui::Stroke::new(s, t.card_border), egui::StrokeKind::Inside);
     let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + 16.0 * s, rect.center().y), Vec2::splat(16.0 * s));
     let (icon, col) = if deep { ("microscope", t.accent) } else { ("shield-check", t.success) };
     icons::paint(ui, icon_rect, icon, 15.0 * s, col);
-    ui.painter().galley_with_override_text_color(egui::pos2(rect.left() + 30.0 * s, rect.center().y - g.size().y / 2.0), g, t.text);
+    if words {
+        ui.painter().galley_with_override_text_color(egui::pos2(rect.left() + 30.0 * s, rect.center().y - g.size().y / 2.0), g, t.text);
+    }
     // The little switch.
     let sw = egui::Rect::from_center_size(egui::pos2(rect.right() - 18.0 * s, rect.center().y), Vec2::new(22.0, 12.0) * s);
     let how = ui.ctx().animate_bool(resp.id, deep);
@@ -323,6 +769,10 @@ fn deep_toggle(app: &mut CraftApp, ui: &mut Ui) {
     widgets::focus_ring(ui, &resp, rect);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, !deep, tr("Clean room")));
     let resp = resp.on_hover_ui(|ui| {
+        if !words {
+            // The word it doesn't show.
+            ui.label(RichText::new(&label).font(theme::semibold(theme::SMALL)));
+        }
         ui.label(RichText::new(tr("Clean room or Deep")).font(theme::semibold(theme::SMALL)));
         ui.label(tr(
             "Clean room: nothing inside the original is read. We work from what you can see: pictures, the page as a visitor sees it, and watching it run.",
@@ -337,12 +787,59 @@ fn deep_toggle(app: &mut CraftApp, ui: &mut Ui) {
     }
 }
 
+/// A choice in the AI picker.
+enum AiPick {
+    /// This AI, or none.
+    Use(Option<String>),
+    /// Settings → AI, to set one up.
+    SetUp,
+}
+
+/// The AI picker's words: "AI · Claude Code".
+fn picker_text(app: &CraftApp) -> String {
+    format!("{} · {}", tr("AI"), app.state.backend.clone().unwrap_or_else(|| tr("None")))
+}
+
+/// The AI picker's width with its words: at least its set width, wider for a long name.
+fn picker_width(app: &CraftApp, ui: &Ui) -> f32 {
+    let s = scale(ui.ctx());
+    let spacing = ui.spacing();
+    let words = widgets::label_galley(ui, &picker_text(app), theme::LABEL * s, Tokens::get(ui.ctx()).text).size().x;
+    (words + (2.0 * spacing.button_padding.x + spacing.icon_width + spacing.icon_spacing) * s).max(190.0 * s)
+}
+
+/// The AI picker's choices: the configured AIs, "No AI", "Set up a brain…"; each with what picking
+/// it does.
+fn backend_menu(app: &CraftApp, ui: &mut Ui) -> Vec<(egui::Response, AiPick)> {
+    let mut entries = Vec::new();
+    for b in &app.backends {
+        let on = app.state.backend.as_ref() == Some(&b.name);
+        let r = widgets::menu_item(ui, on, &b.name).on_hover_text(format!("{:?} · {}", b.kind, b.model));
+        entries.push((r, AiPick::Use(Some(b.name.clone()))));
+    }
+    let r = widgets::menu_item(ui, app.state.backend.is_none(), tr("No AI (built-in engines only)"));
+    entries.push((r, AiPick::Use(None)));
+    ui.separator();
+    entries.push((widgets::menu_item(ui, false, tr("Set up a brain…")), AiPick::SetUp));
+    entries
+}
+
+fn apply_ai(app: &mut CraftApp, pick: AiPick) {
+    match pick {
+        AiPick::Use(c) => app.choose_backend(c),
+        AiPick::SetUp => {
+            app.state.settings_open = true;
+            app.state.settings_tab = crate::state::SettingsTab::Ai;
+            app.detect_backends();
+        }
+    }
+}
+
 /// AI backend picker: configured brains, "No AI", "Set up…".
 fn backend_picker(app: &mut CraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
-    let current = format!("{} · {}", tr("AI"), app.state.backend.clone().unwrap_or_else(|| tr("None")));
-    let mut choice: Option<Option<String>> = None;
-    let mut setup = false;
+    let current = picker_text(app);
+    let mut pick = None;
     ui.scope(|ui| {
         let s = scale(ui.ctx());
         let spacing = ui.spacing_mut();
@@ -356,30 +853,104 @@ fn backend_picker(app: &mut CraftApp, ui: &mut Ui) {
             .icon(move |ui, rect, _, _| icons::paint(ui, rect.expand(2.0 * s), "chevron-down", 14.0 * s, Tokens::get(ui.ctx()).icon))
             .width(190.0 * s)
             .show_ui(ui, |ui| {
-                for b in &app.backends {
-                    let on = app.state.backend.as_ref() == Some(&b.name);
-                    if widgets::menu_item(ui, on, &b.name).on_hover_text(format!("{:?} · {}", b.kind, b.model)).clicked() {
-                        choice = Some(Some(b.name.clone()));
-                    }
-                }
-                if widgets::menu_item(ui, app.state.backend.is_none(), tr("No AI (built-in engines only)")).clicked() {
-                    choice = Some(None);
-                }
-                ui.separator();
-                if widgets::menu_item(ui, false, tr("Set up a brain…")).clicked() {
-                    setup = true;
-                }
+                pick = backend_menu(app, ui).into_iter().find_map(|(r, p)| r.clicked().then_some(p));
             })
             .response;
         // Named for the "AI" its text starts with; the choice is its value (#2813).
         widgets::named(picker, "AI").on_hover_text(tr("Which AI answers your questions"));
     });
-    if let Some(c) = choice {
-        app.choose_backend(c);
+    if let Some(p) = pick {
+        apply_ai(app, p);
     }
-    if setup {
-        app.state.settings_open = true;
-        app.state.settings_tab = crate::state::SettingsTab::Ai;
-        app.detect_backends();
+}
+
+/// The AI picker as its icon alone, for a narrow bar: the same choices in a menu of its own. It
+/// is still a combo box named "AI" whose value is the AI chosen.
+fn backend_icon(app: &mut CraftApp, ui: &mut Ui) {
+    let s = scale(ui.ctx());
+    let id = egui::Id::unique(AI_MENU);
+    let was_open = egui::Popup::is_id_open(ui.ctx(), id);
+    let current = picker_text(app);
+    let button = icons::button_box(ui, crate::icons::Meaning::Ai.icon(), CONTROL * s, was_open, "AI").on_hover_text(&current);
+    let by_keys = button.clicked() && !button.clicked_by(egui::PointerButton::Primary);
+    let mut picked = None;
+    egui::Popup::menu(&button).id(id).align(egui::RectAlign::BOTTOM_END).show(|ui| {
+        for (i, (r, p)) in backend_menu(app, ui).into_iter().enumerate() {
+            if i == 0 && by_keys {
+                r.request_focus();
+            }
+            if r.clicked() {
+                picked = Some((p, !r.clicked_by(egui::PointerButton::Primary)));
+            }
+        }
+        if picked.is_some() {
+            ui.close();
+        }
+    });
+    let open = egui::Popup::is_id_open(ui.ctx(), id);
+    ui.ctx().accesskit_node_builder(button.id, |n| {
+        n.set_role(egui::accesskit::Role::ComboBox);
+        n.set_value(current.clone());
+        n.set_expanded(open);
+        n.set_has_popup(egui::accesskit::HasPopup::Menu);
+    });
+    let escaped = was_open && !open && ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if let Some((p, by_keys)) = picked {
+        apply_ai(app, p);
+        if by_keys && !app.state.settings_open {
+            button.request_focus();
+        }
+    } else if escaped {
+        button.request_focus();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn widths() -> Widths {
+        Widths {
+            fixed: 250.0,
+            name: 120.0,
+            wordmark: 100.0,
+            ai_words: 200.0,
+            ai_icon: 38.0,
+            mode_words: 170.0,
+            mode_icon: 70.0,
+            settings: 47.0,
+            extras: 80.0,
+            deep_words: 140.0,
+            deep_icon: 66.0,
+            more: 38.0,
+        }
+    }
+
+    /// The narrower the bar, the further along the order it gives way, never back; the name keeps
+    /// its least until the last step; and the Clean room switch keeps its word until nothing else
+    /// can give way, and never leaves the bar.
+    #[test]
+    fn the_bar_gives_way_in_order_as_it_narrows() {
+        let w = widths();
+        let step = |room: f32| STEPS.iter().position(|s| *s == fit(room, &w).0).unwrap_or(usize::MAX);
+        let whole = w.need(STEPS[0]) + w.name;
+        assert_eq!(step(whole), 0, "with room for everything, nothing gives way");
+        assert_eq!(fit(whole, &w).1, w.name, "and the name is whole");
+        assert_eq!(step(whole * 3.0), 0, "more room changes nothing");
+        assert!(step(whole - w.name + NAME_MIN - 1.0) > 0, "the name is cut to its least before anything else gives way");
+        let mut last = 0;
+        let mut room = whole;
+        while room > 0.0 {
+            let (f, name) = fit(room, &w);
+            let i = step(room);
+            assert!(i >= last, "at {room} the bar took back what it had given up");
+            if i < STEPS.len() - 1 {
+                assert!(name >= NAME_MIN.min(w.name), "at {room} the name was cut below its least while {f:?} could still give way");
+                assert!(f.deep_words, "at {room} the Clean room switch lost its word before the rest gave way");
+            }
+            last = i;
+            room -= 7.0;
+        }
+        assert_eq!(last, STEPS.len() - 1, "a bar too narrow for all of it reaches the last step");
     }
 }
