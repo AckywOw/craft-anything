@@ -300,7 +300,8 @@ pub fn ghidra_modal(app: &mut CraftApp, ui: &mut Ui, close: &mut bool) {
         body(ui, tr("Without it, Deep mode uses Craft Anything's own decompiler, which is rougher."));
     }
     ui.add_space(theme::space::LG);
-    ui.horizontal(|ui| {
+    // On more lines in a dialog too narrow for all three (a narrow window, a high zoom).
+    ui.horizontal_wrapped(|ui| {
         if ready {
             let start = app.ghidra.start_after.is_some();
             if widgets::primary_icon(
@@ -749,15 +750,26 @@ pub fn build_with(app: &mut CraftApp, ui: &mut Ui) {
         }
         ui.add_space(theme::space::SM);
     }
-    widgets::control_line(ui, |ui| {
-        ui.label(RichText::new(tr("Build with")).size(theme::BODY).color(t.text_dim));
-        let names: Vec<&str> = Builder::ALL.iter().map(|b| b.name()).collect();
-        // Nothing is selected while the request names another way to build.
-        let sel = b.and_then(|b| Builder::ALL.iter().position(|x| *x == b)).unwrap_or(usize::MAX);
-        if let Some(i) = widgets::segmented(ui, &names, sel, theme::ControlSize::Medium) {
-            app.state.make.builder = Builder::ALL.get(i).copied();
-        }
-    });
+    let names: Vec<&str> = Builder::ALL.iter().map(|b| b.name()).collect();
+    // Nothing is selected while the request names another way to build.
+    let sel = b.and_then(|b| Builder::ALL.iter().position(|x| *x == b)).unwrap_or(usize::MAX);
+    let label = RichText::new(tr("Build with")).size(theme::BODY).color(t.text_dim);
+    let label_w = widgets::label_galley(ui, &tr("Build with"), theme::BODY, t.text_dim).size().x;
+    // The switch beside its name, or under it when the two don't fit side by side.
+    let beside = label_w + ui.spacing().item_spacing.x + widgets::segmented_width(ui, &names, theme::ControlSize::Medium) <= ui.available_width();
+    let picked = if beside {
+        widgets::control_line(ui, |ui| {
+            ui.label(label);
+            widgets::segmented(ui, &names, sel, theme::ControlSize::Medium)
+        })
+        .inner
+    } else {
+        ui.label(label);
+        widgets::segmented_fit(ui, &names, sel, theme::ControlSize::Medium)
+    };
+    if let Some(i) = picked {
+        app.state.make.builder = Builder::ALL.get(i).copied();
+    }
     ui.add_space(theme::space::SM);
     match b {
         Some(b) => status_line(app, ui, b, true),

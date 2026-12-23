@@ -1818,3 +1818,16 @@ as the conversation. A long list that is drawn in part is one tab stop: the row 
 the keyboard, the arrow keys, Home and End move it (`request_focus` on the row they reach, drawn
 even when out of view, and scrolled to), and Enter chooses. A toggle is `Role::Button` with
 `WidgetInfo::selected`, which says pressed or not: egui's `Role` has no `ToggleButton`.
+
+**A bar's right-hand group drawn over its left.** The title bar drew the app's name and what was
+open, then its switches right to left from the window's edge; a right-to-left layout never wraps
+and nothing measured what was left, so in the smallest window, and more at 200%, the switches ran
+leftwards over the name and over each other. One overflowing child also widens its whole column in
+egui (the column's `max_rect` grows to take it), so a wide segmented switch, or a heading in a
+`ui.horizontal` that can't wrap, pushed every later row of Make past the window. Measure a bar's
+parts before drawing it and decide what gives way by the room (`titlebar::fit`,
+`project_bar::fit`); stack a segmented switch that doesn't fit (`widgets::segmented_fit`); let a
+heading beside a mark wrap; and test whole rects at the smallest window at 100% and 200% in both
+modes. A menu taller than the window scrolls, and its scroll area keeps its offset between
+openings: the first entry that the keyboard lands on was then out of view, so a scrolled menu
+starts at its top each time it opens.

@@ -911,6 +911,70 @@ fn main() {
             a
         });
     }
+    // Make in Advanced mode, whose title bar holds the most (the AI picker, the mode switch,
+    // Settings and what the AI has used), and Make's "Work on my project".
+    if want("zz-make-advanced") {
+        render_then(
+            &out,
+            "zz-make-advanced",
+            w,
+            h,
+            scale,
+            || {
+                let mut a = demo::app(demo::engine(Mode::Experienced, true));
+                demo::fill_projects(&mut a);
+                a.state.backend = Some("Claude Code".into());
+                a.session_usage.add_turn(60_000, 4_000, Some(0.42), true);
+                a
+            },
+            // Advanced mode opens on the workbench; Make is a click away (Home).
+            |harness| {
+                harness.state_mut().state.screen = Screen::Home;
+                for _ in 0..12 {
+                    harness.step();
+                }
+            },
+        );
+    }
+    // The same with the title bar's More menu open, in a window narrow enough to have one.
+    if want("zz-title-more-open") {
+        render_then(
+            &out,
+            "zz-title-more-open",
+            w,
+            h,
+            scale,
+            || {
+                let mut a = demo::app(demo::engine(Mode::Experienced, true));
+                demo::fill_projects(&mut a);
+                a.state.backend = Some("Claude Code".into());
+                a.session_usage.add_turn(60_000, 4_000, Some(0.42), true);
+                a
+            },
+            |harness| {
+                use egui_kittest::kittest::Queryable as _;
+                harness.state_mut().state.screen = Screen::Home;
+                for _ in 0..6 {
+                    harness.step();
+                }
+                if let Some(more) = harness.query_all_by_label("More").min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())) {
+                    more.click();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                for _ in 0..12 {
+                    harness.step();
+                }
+            },
+        );
+    }
+    if want("zz-make-mine") {
+        render(&out, "zz-make-mine", w, h, scale, || {
+            let mut a = demo::app(demo::engine(Mode::Beginner, true));
+            demo::fill_projects(&mut a);
+            a.state.make.mine = true;
+            a
+        });
+    }
     side_scenes(&out, w, h, scale, &want);
     estimate_scenes(&out, w, h, scale, &want);
     outline_scenes(&out, w, h, scale, &want);

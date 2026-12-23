@@ -114,7 +114,9 @@ pub fn modals(app: &mut CraftApp, ctx: &egui::Context) {
     });
     let modal_id = egui::Id::unique(("craft-modal", generation));
     let t = Tokens::get(ctx);
-    let width = modal_width(&modal);
+    // Its own width, or the window's less its frame and a margin either side in a narrower window
+    // (or at a high zoom), so nothing in it runs past the window's edges.
+    let width = modal_width(&modal).min(ctx.content_rect().width() - theme::pad::ROOMY.sum().x - 2.0 * theme::space::LG).max(120.0);
     let max_h = (ctx.content_rect().height() - 2.0 * theme::space::XL - 2.0 * theme::space::LG).max(120.0);
     // The sizing pass starts at the largest the dialog may be; the content then shrinks it. Without
     // this the scroll area would be measured against the previous frame's shorter dialog and clip

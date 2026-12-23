@@ -340,6 +340,250 @@ fn simple_title_bar_keeps_only_the_essentials() {
     assert!(h.query_all_by_label("Clean room").any(|n| n.rect().bottom() < door), "the Clean room switch is in the title bar");
 }
 
+/// The app at the smallest window it allows (760 x 520) at `zoom`, in `mode`, settled on its
+/// first screen: Make in Simple mode, the workbench in Advanced mode, with the sample target open.
+fn smallest(mode: Mode, zoom: f32) -> Harness<'static, CraftApp> {
+    let mut h = harness_sized(egui::vec2(760.0, 520.0), move || demo::app(demo::engine(mode, true)));
+    h.ctx.set_zoom_factor(zoom);
+    h.run_steps(6);
+    let view = h.ctx.content_rect();
+    assert!((view.width() - 760.0 / zoom).abs() < 1.0, "the window is {view:?} at {zoom}x");
+    h
+}
+
+/// The title bar's controls and the words it shows: (name, role, rect), whole rects.
+fn title_bar_parts(h: &Harness<'static, CraftApp>) -> Vec<(String, egui::accesskit::Role, egui::Rect)> {
+    use egui::accesskit::Role;
+    let bar = craft_anything_ui_egui::titlebar::HEIGHT;
+    // A label's words are its value; a control's, its name.
+    let name = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().or_else(|| n.accesskit_node().value()).unwrap_or_default().to_string();
+    h.query_all_by(|n| matches!(n.role(), Role::Button | Role::CheckBox | Role::ComboBox | Role::Label))
+        .filter(|n| n.rect().center().y < bar && n.rect().width() > 0.5 && !name(n).is_empty())
+        .map(|n| (name(&n), n.accesskit_node().role(), n.rect()))
+        .collect()
+}
+
+/// Whether two rects share more than an edge.
+fn overlap(a: egui::Rect, b: egui::Rect) -> bool {
+    let i = a.intersect(b);
+    i.width() > 0.5 && i.height() > 0.5
+}
+
+/// At the smallest window, at 100%, 150% and 200%, in Simple and Advanced mode, nothing in the
+/// title bar is drawn over anything else or past the window, and the Clean room switch is there
+/// and still switches.
+#[test]
+fn the_title_bar_fits_the_smallest_window_at_every_zoom() {
+    use egui::accesskit::Role;
+    for mode in [Mode::Beginner, Mode::Experienced] {
+        for zoom in [1.0, 1.5, 2.0] {
+            let mut h = smallest(mode, zoom);
+            let case = format!("{mode:?} at {zoom}x");
+            let view = h.ctx.content_rect();
+            let parts = title_bar_parts(&h);
+            assert!(parts.len() >= 5, "the bar's parts were found: {parts:?}, {case}");
+            for (i, (name, _, rect)) in parts.iter().enumerate() {
+                assert!(view.contains_rect(*rect), "{name} at {rect:?} is outside {view:?}, {case}");
+                for (other, _, r) in &parts[i + 1..] {
+                    assert!(!overlap(*rect, *r), "{name} {rect:?} is drawn over {other} {r:?}, {case}");
+                }
+            }
+            // The Clean room switch, a safety control, keeps its switch: its state is said and a
+            // click changes it.
+            let switch = parts.iter().find(|(n, role, _)| n == "Clean room" && *role == Role::CheckBox).map(|p| p.2);
+            let switch = switch.unwrap_or_else(|| panic!("the Clean room switch is in the bar, {case}"));
+            assert!(switch.width() >= 24.0 && switch.height() >= 24.0, "a target of at least 24 points: {switch:?}, {case}");
+            let before = h.state().settings.deep_mode;
+            h.get_by_role_and_label(Role::CheckBox, "Clean room").click();
+            h.run_steps(2);
+            assert_ne!(h.state().settings.deep_mode, before, "the switch still switches, {case}");
+        }
+    }
+}
+
+/// The title bar's More menu, by click.
+fn open_title_more(h: &mut Harness<'static, CraftApp>) {
+    let bar = craft_anything_ui_egui::titlebar::HEIGHT;
+    h.query_all_by_role_and_label(egui::accesskit::Role::Button, "More").find(|n| n.rect().center().y < bar).expect("the bar has a More button").click();
+    h.run_steps(3);
+    assert!(egui::Popup::is_id_open(&h.ctx, egui::Id::unique(craft_anything_ui_egui::titlebar::MORE_MENU)), "the More menu opened");
+}
+
+/// What doesn't fit the smallest window at 200% in Advanced mode is in the title bar's More menu,
+/// and works there: the AI, the mode and Settings. The keyboard opens the menu and lands in it, and
+/// Esc closes only the menu.
+#[test]
+fn what_the_title_bar_has_no_room_for_works_from_its_more_menu() {
+    use egui::accesskit::Role;
+    let mut h = smallest(Mode::Experienced, 2.0);
+    let bar = craft_anything_ui_egui::titlebar::HEIGHT;
+    let in_bar = |h: &Harness<'static, CraftApp>, label: &str| h.query_all_by_label(label).any(|n| n.rect().center().y < bar);
+    assert!(!in_bar(&h, "Settings") && !in_bar(&h, "Advanced"), "Settings and the mode switch gave way");
+    let more = h.query_all_by_role_and_label(Role::Button, "More").find(|n| n.rect().center().y < bar).expect("a More button").rect();
+    assert!(more.width() >= 24.0 && more.height() >= 24.0, "More is a 24-point target: {more:?}");
+
+    // The AI.
+    open_title_more(&mut h);
+    h.get_by_label("No AI (built-in engines only)").click();
+    h.run_steps(3);
+    assert!(h.state().state.backend.is_none(), "the AI was chosen from More");
+    // Settings.
+    open_title_more(&mut h);
+    // The menu is taller than the window at 200%: it scrolls to its end.
+    h.get_by_role_and_label(Role::MenuItem, "Settings").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::MenuItem, "Settings").click();
+    h.run_steps(3);
+    assert!(h.state().state.settings_open, "Settings opened from More");
+    h.state_mut().state.settings_open = false;
+    h.run_steps(2);
+
+    // By keyboard, on a project's page, where Esc would otherwise go Home: Enter opens it with the
+    // keyboard on its first entry; Esc closes the menu and nothing else, and gives the keyboard
+    // back to More.
+    let d = tempfile::tempdir().unwrap();
+    let ws = craft_anything_engine::workspace::Workspace::create(d.path(), "Notes", "A notes app", craft_anything_engine::workspace::TargetRef::None).unwrap();
+    h.state_mut().workspace = Some(ws);
+    h.state_mut().state.screen = Screen::Project;
+    h.run_steps(4);
+    // What opening it reads in the background has arrived, so nothing takes the keyboard later.
+    settle(&mut h);
+    h.run_steps(2);
+    let screen = h.state().state.screen;
+    h.query_all_by_role_and_label(Role::Button, "More").find(|n| n.rect().center().y < bar).expect("More on a project's page").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let menu = egui::Id::unique(craft_anything_ui_egui::titlebar::MORE_MENU);
+    assert!(egui::Popup::is_id_open(&h.ctx, menu), "Enter opened the menu");
+    let focused = h.query_all_by(|n| n.is_focused()).map(|n| n.rect()).next().expect("something has the keyboard");
+    // In view too: the menu was scrolled to Settings when it was last open.
+    assert!(focused.center().y > bar && h.ctx.content_rect().contains_rect(focused), "the keyboard is in the menu, under the bar and in view: {focused:?}");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!egui::Popup::is_id_open(&h.ctx, menu), "Esc closed the menu");
+    assert_eq!(h.state().state.screen, screen, "and nothing else");
+    assert!(h.query_all_by(|n| n.is_focused()).any(|n| n.accesskit_node().label().as_deref() == Some("More")), "the keyboard is back on More");
+
+    // The mode, last: Simple from More.
+    open_title_more(&mut h);
+    h.query_all_by_label("Simple")
+        .filter(|n| n.rect().top() >= bar)
+        .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .expect("Simple is in the menu")
+        .click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings.mode, Mode::Beginner, "the mode was switched from More");
+}
+
+/// At an ordinary size nothing gives way: the app's name, the AI picker with its words, the mode
+/// switch with its words and the Clean room switch with its word, and no More.
+#[test]
+fn an_ordinary_window_shows_the_whole_title_bar() {
+    use egui::accesskit::Role;
+    let mut h = harness(|| demo::app(demo::engine(Mode::Experienced, true)));
+    h.run_steps(4);
+    let parts = title_bar_parts(&h);
+    let find = |name: &str, role: Role| parts.iter().find(|(n, r, _)| n == name && *r == role).map(|p| p.2);
+    assert!(find("Craft Anything", Role::Label).is_some(), "the app's name: {parts:?}");
+    assert!(find("More", Role::Button).is_none(), "no More: {parts:?}");
+    let ai = find("AI", Role::ComboBox).expect("the AI picker");
+    let clean = find("Clean room", Role::CheckBox).expect("the Clean room switch");
+    let control = find("Settings", Role::Button).expect("Settings").height();
+    assert!(ai.width() > 3.0 * control, "the AI picker shows its words: {ai:?}");
+    assert!(clean.width() > 2.5 * control, "the Clean room switch shows its word: {clean:?}");
+    // The mode switch's segments are as wide as their words, wider than an icon's.
+    for label in ["Simple", "Advanced"] {
+        let seg = find(label, Role::Button).unwrap_or_else(|| panic!("{label} in the bar: {parts:?}"));
+        assert!(seg.width() > control * 1.5, "{label} shows its word: {seg:?}");
+    }
+}
+
+/// Make's controls and words, all of them, with their rects: whatever is in the page's column.
+fn make_controls(h: &Harness<'static, CraftApp>) -> Vec<(String, egui::Rect)> {
+    use egui::accesskit::Role;
+    let bar = craft_anything_ui_egui::titlebar::HEIGHT;
+    h.query_all_by(|n| {
+        matches!(
+            n.role(),
+            Role::Button | Role::CheckBox | Role::ComboBox | Role::RadioButton | Role::TextInput | Role::MultilineTextInput | Role::Link | Role::Label
+        )
+    })
+    .filter(|n| n.rect().top() >= bar)
+    .map(|n| (n.accesskit_node().label().or_else(|| n.accesskit_node().value()).unwrap_or_default().to_string(), n.rect()))
+    .collect()
+}
+
+/// At the smallest window at 100% and 200%, in each of Make's ways in (and a game to make, with
+/// its engines to choose from), every control and line of words on the page is across the window,
+/// whole (the page scrolls only up and down), and Start can be scrolled into view.
+#[test]
+fn make_fits_across_the_smallest_window_in_each_way_in() {
+    use craft_anything_engine::workspace::TargetRef;
+    let game = tempfile::tempdir().unwrap();
+    // 0 makes your own version (of a website), 1 works on your project, 2 just looks inside, and
+    // 3 makes your own version of a game.
+    for zoom in [1.0, 2.0] {
+        for (way, mode) in [(0, Mode::Beginner), (1, Mode::Beginner), (2, Mode::Beginner), (3, Mode::Beginner), (0, Mode::Experienced)] {
+            let mut h = smallest(mode, zoom);
+            {
+                let a = h.state_mut();
+                a.state.screen = Screen::Home;
+                a.state.make.request = "A notes app".into();
+                a.state.make.mine = way == 1;
+                a.state.make.look = way == 2;
+                // A website being typed, not a whole address yet: the address field and what is
+                // wrong with it show too.
+                a.state.make.editing_url = way == 0;
+                if way == 0 {
+                    a.state.make.url = "example".into();
+                }
+                if way == 3 {
+                    a.state.make.target = TargetRef::Local { path: game.path().to_path_buf() };
+                    a.state.make.game = true;
+                }
+            }
+            h.run_steps(4);
+            let case = format!("way in {way}, {mode:?} at {zoom}x");
+            let view = h.ctx.content_rect();
+            let controls = make_controls(&h);
+            assert!(controls.iter().any(|(n, _)| n == "Just look inside"), "Make is shown: {controls:?}, {case}");
+            for (name, rect) in &controls {
+                assert!(rect.left() >= view.left() - 0.5 && rect.right() <= view.right() + 0.5, "{name} at {rect:?} runs past {view:?}, {case}");
+            }
+            if way == 2 {
+                continue;
+            }
+            h.get_by_label("Start").scroll_to_me();
+            h.run_steps(3);
+            let start = h.get_by_label("Start").rect();
+            assert!(view.contains_rect(start), "Start at {start:?} is out of {view:?} after scrolling to it, {case}");
+        }
+    }
+}
+
+/// The widest dialogs, at the smallest window at 200%: the dialog's viewport is inside the window
+/// and every line of words and control in it is across the viewport, whole.
+#[test]
+fn the_widest_dialogs_fit_the_smallest_window_at_200_percent() {
+    use craft_anything_ui_egui::state::Modal;
+    for modal in [Modal::Ghidra, Modal::Assets, Modal::GamePermission, Modal::Shortcuts] {
+        let mut h = smallest(Mode::Beginner, 2.0);
+        // The page behind the dialog has its own controls; the dialog's are the ones it adds.
+        let page = make_controls(&h);
+        h.state_mut().state.modal = Some(modal.clone());
+        h.run_steps(4);
+        let view = h.ctx.content_rect();
+        let clip = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("craft-modal-clip"))).expect("the dialog viewport was recorded");
+        assert!(view.contains_rect(clip), "{modal:?}'s viewport {clip:?} runs past the window {view:?}");
+        let inside = make_controls(&h).into_iter().filter(|c| !page.contains(c) && clip.x_range().contains(c.1.left() + 1.0)).collect::<Vec<_>>();
+        assert!(!inside.is_empty(), "{modal:?} shows something");
+        for (name, rect) in inside {
+            assert!(rect.left() >= clip.left() - 0.5 && rect.right() <= clip.right() + 0.5, "{name} at {rect:?} runs past {modal:?}'s viewport {clip:?}");
+        }
+    }
+}
+
 /// "Extracted by" on Make: an original game in Deep mode offers the app's extractor there, among
 /// the AIs reached over their API that can start (a local server needs no key; a hosted AI without
 /// its key isn't offered), and picking one sets the same role as Settings → AI.

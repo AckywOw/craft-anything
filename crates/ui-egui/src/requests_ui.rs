@@ -34,6 +34,30 @@ pub(crate) fn label(app: &mut CraftApp, ui: &mut Ui, height: f32, scale: f32) {
     }
 }
 
+/// The label's words now, or `None` when it isn't shown: the title bar measures them first.
+pub(crate) fn label_words() -> Option<String> {
+    let now = Instant::now();
+    words(&requests::live(now), now)
+}
+
+/// What the label says to screen readers when it changes, for a title bar that has put the label
+/// in its More menu.
+pub(crate) fn announce_now(ui: &mut Ui) {
+    let live = requests::live(Instant::now());
+    if words(&live, Instant::now()).is_some() {
+        announce(ui, &live);
+        if !live.in_progress.is_empty() || live.rates.values().any(|n| *n > 0) {
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
+    }
+}
+
+/// Opens the list from the title bar's More menu, with the keyboard on its Close button.
+pub(crate) fn open_list(app: &mut CraftApp, ui: &Ui) {
+    app.state.modal = Some(Modal::Requests);
+    ui.data_mut(|d| d.insert_temp(Id::unique(FOCUS_LIST), true));
+}
+
 pub(crate) fn list(app: &mut CraftApp, ui: &mut Ui, close: &mut bool) {
     let t = Tokens::get(ui.ctx());
     let live = requests::live(Instant::now());

@@ -112,10 +112,16 @@ pub enum Meaning {
     Star,
     /// The conversation as a list of what was said and done.
     Outline,
+    /// The AI that answers questions (the title bar's choice of one).
+    Ai,
+    /// Simple mode: say what you want and it's handled for you.
+    Simple,
+    /// Advanced mode: every tool, the evidence and the logs.
+    Advanced,
 }
 
 impl Meaning {
-    pub const ALL: [Meaning; 40] = [
+    pub const ALL: [Meaning; 43] = [
         Meaning::Close,
         Meaning::Delete,
         Meaning::Fold,
@@ -156,6 +162,9 @@ impl Meaning {
         Meaning::Queue,
         Meaning::Star,
         Meaning::Outline,
+        Meaning::Ai,
+        Meaning::Simple,
+        Meaning::Advanced,
     ];
 
     /// The one icon for this meaning.
@@ -201,6 +210,9 @@ impl Meaning {
             Meaning::Queue => "list-end",
             Meaning::Star => "star",
             Meaning::Outline => "list",
+            Meaning::Ai => "brain",
+            Meaning::Simple => "sprout",
+            Meaning::Advanced => "sliders-horizontal",
         }
     }
 }

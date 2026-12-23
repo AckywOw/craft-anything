@@ -359,6 +359,9 @@ pub fn suggestion(ui: &mut Ui, text: &str) -> Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// The room either side of an [`idea`]'s icon and words.
+pub const IDEA_PAD: f32 = 13.0;
+
 /// A [`suggestion`] with an icon before its words and a line saying what it gives: its tooltip,
 /// and its name after the words ("A to-do list. A small page…"). `size` sets the words' and the
 /// icon's size; the chip is a control tall at either, so a row of them keeps its height.
@@ -369,7 +372,7 @@ pub fn idea(ui: &mut Ui, icon: &str, label: &str, line: &str, size: ControlSize)
         _ => (size.text(), size.icon()),
     };
     let (label, line) = (tr(label), tr(line));
-    let pad = 13.0;
+    let pad = IDEA_PAD;
     let gap = theme::space::SM;
     let max_w = ui.available_width().max(60.0);
     let g = ui.painter().layout(label.clone(), egui::FontId::proportional(text), t.text, (max_w - 2.0 * pad - icon_size - gap).max(1.0));
@@ -871,7 +874,44 @@ pub fn segmented(ui: &mut Ui, options: &[&str], selected: usize, size: ControlSi
 pub fn segmented_scaled(ui: &mut Ui, options: &[&str], selected: usize, height: f32, text: f32, scale: f32) -> Option<usize> {
     let labels: Vec<String> = options.iter().map(|o| tr(o)).collect();
     let segments: Vec<Segment> = labels.iter().map(|label| Segment { icon: None, label }).collect();
-    segments_drawn(ui, &segments, selected, Look { height, text, scale, width: None, again: false, of: None })
+    segments_drawn(ui, &segments, selected, Look { scale, ..Look::new(height, text) })
+}
+
+/// How wide [`segmented_scaled`] draws `options` with labels of size `text`.
+pub fn segmented_scaled_width(ui: &Ui, options: &[&str], text: f32, scale: f32) -> f32 {
+    let t = Tokens::get(ui.ctx());
+    options.iter().map(|o| label_galley(ui, &tr(o), text * scale, t.text).size().x + segment_pad(text) * scale).sum::<f32>() + 2.0 * SEGMENT_INSET * scale
+}
+
+/// [`segmented_scaled`] showing only each segment's icon, for a bar with no room for the words.
+/// Each segment keeps its words as its name and its tooltip, and its target is the switch's
+/// whole height.
+pub fn segmented_icons_only_scaled(ui: &mut Ui, segments: &[Segment], selected: usize, height: f32, text: f32, scale: f32) -> Option<usize> {
+    let labels: Vec<String> = segments.iter().map(|s| tr(s.label)).collect();
+    let segments: Vec<Segment> = segments.iter().zip(&labels).map(|(s, label)| Segment { icon: s.icon, label }).collect();
+    segments_drawn(ui, &segments, selected, Look { scale, icons_only: true, ..Look::new(height, text) })
+}
+
+/// How wide [`segmented_icons_only_scaled`] draws `count` segments.
+pub fn segmented_icons_only_width(count: usize, text: f32, scale: f32) -> f32 {
+    count as f32 * icon_segment_width(text, scale) + 2.0 * SEGMENT_INSET * scale
+}
+
+/// A segment holding only its icon: the icon with room either side, never under the least target.
+fn icon_segment_width(text: f32, scale: f32) -> f32 {
+    ((text * scale).round() + text * scale).max(24.0 * scale)
+}
+
+/// [`segmented`], or with too little room for its segments side by side, the same switch with its
+/// segments one under another, as wide as the room, so it never runs past it.
+pub fn segmented_fit(ui: &mut Ui, options: &[&str], selected: usize, size: ControlSize) -> Option<usize> {
+    let room = ui.available_width();
+    if segmented_width(ui, options, size) <= room {
+        return segmented(ui, options, selected, size);
+    }
+    let labels: Vec<String> = options.iter().map(|o| tr(o)).collect();
+    let segments: Vec<Segment> = labels.iter().map(|label| Segment { icon: None, label }).collect();
+    segments_drawn(ui, &segments, selected, Look { width: Some(room), stacked: true, ..Look::new(size.height(), size.text()) })
 }
 
 /// [`segmented`] for one of several rows with the same choices: screen readers hear each segment
@@ -880,7 +920,7 @@ pub fn segmented_scaled(ui: &mut Ui, options: &[&str], selected: usize, height: 
 pub fn segmented_for(ui: &mut Ui, options: &[&str], selected: usize, size: ControlSize, of: &str) -> Option<usize> {
     let labels: Vec<String> = options.iter().map(|o| tr(o)).collect();
     let segments: Vec<Segment> = labels.iter().map(|label| Segment { icon: None, label }).collect();
-    segments_drawn(ui, &segments, selected, Look { height: size.height(), text: size.text(), scale: 1.0, width: None, again: false, of: Some(of) })
+    segments_drawn(ui, &segments, selected, Look { of: Some(of), ..Look::new(size.height(), size.text()) })
 }
 
 /// One segment of [`segmented_icons`]: its words, translated, and the icon before them.
@@ -893,12 +933,13 @@ pub struct Segment<'a> {
 /// Picking the segment already chosen returns it too: a choice that is also made by something
 /// else (the theme, which can follow the system) is then made explicitly.
 pub fn segmented_icons(ui: &mut Ui, segments: &[Segment], selected: usize, size: ControlSize, width: f32) -> Option<usize> {
-    segments_drawn(ui, segments, selected, Look { height: size.height(), text: size.text(), scale: 1.0, width: Some(width), again: true, of: None })
+    segments_drawn(ui, segments, selected, Look { width: Some(width), again: true, ..Look::new(size.height(), size.text()) })
 }
 
 /// How [`segments_drawn`] draws a switch: its height, label size and scale, the width its segments
-/// share (or each as wide as its label), whether the chosen one can be picked again, and what it
-/// is the choice for, said after each segment's words.
+/// share (or each as wide as its label), whether the chosen one can be picked again, what it
+/// is the choice for, said after each segment's words, whether it shows only its icons, and
+/// whether its segments are one under another (each `height` tall, all `width` wide).
 struct Look<'a> {
     height: f32,
     text: f32,
@@ -906,6 +947,14 @@ struct Look<'a> {
     width: Option<f32>,
     again: bool,
     of: Option<&'a str>,
+    icons_only: bool,
+    stacked: bool,
+}
+
+impl Look<'_> {
+    fn new(height: f32, text: f32) -> Self {
+        Look { height, text, scale: 1.0, width: None, again: false, of: None, icons_only: false, stacked: false }
+    }
 }
 
 /// The room between a segment's icon and its words.
@@ -917,23 +966,38 @@ fn segments_drawn(ui: &mut Ui, options: &[Segment], selected: usize, look: Look)
     let (height, pad) = (height * scale, SEGMENT_INSET * scale);
     let icon = (text * scale).round();
     let galleys: Vec<_> = options.iter().map(|o| label_galley(ui, o.label, text * scale, t.text)).collect();
-    let content =
-        |i: usize, g: &std::sync::Arc<egui::Galley>| g.size().x + options.get(i).and_then(|o| o.icon).map_or(0.0, |_| icon + SEGMENT_ICON_GAP * scale);
+    let content = |i: usize, g: &std::sync::Arc<egui::Galley>| {
+        if look.icons_only {
+            return icon;
+        }
+        g.size().x + options.get(i).and_then(|o| o.icon).map_or(0.0, |_| icon + SEGMENT_ICON_GAP * scale)
+    };
+    // One under another: each segment as wide as the switch, one row tall.
+    let row = height - 2.0 * pad;
     let widths: Vec<f32> = match look.width {
+        Some(w) if look.stacked => vec![(w - 2.0 * pad).max(0.0); options.len()],
         Some(w) => vec![((w - 2.0 * pad) / options.len().max(1) as f32).max(0.0); options.len()],
+        None if look.icons_only => vec![icon_segment_width(text, scale); options.len()],
         None => galleys.iter().enumerate().map(|(i, g)| content(i, g) + segment_pad(text) * scale).collect(),
     };
-    let total: f32 = widths.iter().sum::<f32>() + 2.0 * pad;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(total, height), Sense::hover());
+    let size = if look.stacked {
+        Vec2::new(widths.first().copied().unwrap_or_default() + 2.0 * pad, row * options.len() as f32 + 2.0 * pad)
+    } else {
+        Vec2::new(widths.iter().sum::<f32>() + 2.0 * pad, height)
+    };
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     // A sunken track; the chosen segment is a lighter card on it.
     ui.painter().add(segment_track(ui, rect, scale));
     // The segments. One under the pointer only brightens its words: the card is what moves.
-    let mut x = rect.left() + pad;
+    let mut at = rect.min + Vec2::splat(pad);
     let mut segments = Vec::with_capacity(options.len());
     for (i, w) in widths.iter().enumerate() {
-        let seg = egui::Rect::from_min_size(egui::pos2(x, rect.top() + pad), Vec2::new(*w, height - 2.0 * pad));
+        let seg = egui::Rect::from_min_size(at, Vec2::new(*w, row));
         let name = options.get(i).map_or("", |o| o.label);
-        let resp = ui.interact(seg, ui.scope_id().with(("seg", name)), Sense::click());
+        // An icon alone is a small mark: its target is the switch's whole height.
+        let target = if look.icons_only { seg.expand2(Vec2::new(0.0, pad)) } else { seg };
+        let resp = ui.interact(target, ui.scope_id().with(("seg", name)), Sense::click());
+        let resp = if look.icons_only { resp.on_hover_text(name) } else { resp };
         let on = i == selected;
         let said = match look.of {
             Some(of) => format!("{name}, {of}"),
@@ -941,16 +1005,25 @@ fn segments_drawn(ui: &mut Ui, options: &[Segment], selected: usize, look: Look)
         };
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &said));
         segments.push((seg, resp));
-        x += w;
+        if look.stacked {
+            at.y += row;
+        } else {
+            at.x += w;
+        }
     }
     // The row scopes its controls with push_id. Keep the same animation as the layout moves,
     // while letting rows with identical options slide independently.
-    let before: f32 = widths.iter().take(selected).sum();
     let time = motion::duration(ui.ctx(), Motion::Segment);
     let labels: Vec<&str> = options.iter().map(|o| o.label).collect();
     let slide = |part: &str, to: f32| ui.ctx().animate_value_with_time(ui.scope_id().with(("seg-slide", part, &labels)), to, time);
-    let (card_x, card_w) = (slide("x", before), slide("w", widths.get(selected).copied().unwrap_or_default()));
-    let card = egui::Rect::from_min_size(egui::pos2(rect.left() + pad + card_x, rect.top() + pad), Vec2::new(card_w, height - 2.0 * pad));
+    let card = if look.stacked {
+        let card_y = slide("y", row * selected as f32);
+        egui::Rect::from_min_size(egui::pos2(rect.left() + pad, rect.top() + pad + card_y), Vec2::new(widths.first().copied().unwrap_or_default(), row))
+    } else {
+        let before: f32 = widths.iter().take(selected).sum();
+        let (card_x, card_w) = (slide("x", before), slide("w", widths.get(selected).copied().unwrap_or_default()));
+        egui::Rect::from_min_size(egui::pos2(rect.left() + pad + card_x, rect.top() + pad), Vec2::new(card_w, row))
+    };
     ui.painter().add(segment_card(ui, card, scale));
     let mut picked = None;
     for (i, ((seg, resp), g)) in segments.into_iter().zip(galleys).enumerate() {
@@ -961,7 +1034,13 @@ fn segments_drawn(ui: &mut Ui, options: &[Segment], selected: usize, look: Look)
         if let Some(name) = options.get(i).and_then(|o| o.icon) {
             icons::paint(ui, egui::Rect::from_min_size(egui::pos2(left, seg.center().y - icon / 2.0), Vec2::splat(icon)), name, icon, ink);
         }
-        ui.painter().galley_with_override_text_color(egui::pos2(seg.center().x + content(i, &g) / 2.0 - g.size().x, seg.center().y - g.size().y / 2.0), g, ink);
+        if !look.icons_only {
+            ui.painter().galley_with_override_text_color(
+                egui::pos2(seg.center().x + content(i, &g) / 2.0 - g.size().x, seg.center().y - g.size().y / 2.0),
+                g,
+                ink,
+            );
+        }
         focus_ring(ui, &resp, seg);
         let resp = if on { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) };
         if resp.clicked() && (!on || look.again) {

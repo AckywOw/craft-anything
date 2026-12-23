@@ -117,7 +117,21 @@ pub fn take_prompt_focus(app: &mut CraftApp) -> bool {
 pub fn ideas(app: &mut CraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let newcomer = app.projects_listed && app.projects.is_empty();
-    let (label, size) = if newcomer { (tr("New here? Try one:"), ControlSize::Medium) } else { (tr("Ideas:"), ControlSize::Small) };
+    // The greeting, with larger chips, only while it takes no more lines than the plain row would;
+    // in a narrow window or at a high zoom it gives way, first its chips' size, then its words, so
+    // it never pushes Start further down.
+    let (plain, greeting) = (tr("Ideas:"), tr("New here? Try one:"));
+    let lines = rows(ui, &plain, ControlSize::Small);
+    let (label, size) = if !newcomer {
+        (plain, ControlSize::Small)
+    } else if rows(ui, &greeting, ControlSize::Medium) <= lines {
+        (greeting, ControlSize::Medium)
+    } else if rows(ui, &greeting, ControlSize::Small) <= lines {
+        (greeting, ControlSize::Small)
+    } else {
+        (plain, ControlSize::Small)
+    };
+    let newcomer = newcomer && label != tr("Ideas:");
     let reveal = std::mem::take(&mut app.state.samples.reveal);
     let mut picked = None;
     ui.horizontal_wrapped(|ui| {
@@ -139,6 +153,29 @@ pub fn ideas(app: &mut CraftApp, ui: &mut Ui) {
         pick(app, sample);
         ui.ctx().request_repaint();
     }
+}
+
+/// The lines the ideas row takes at `size` across the room there is: as [`ideas`] lays it out,
+/// the label and each chip ([`widgets::idea`]) going onto the next line when it doesn't fit.
+fn rows(ui: &Ui, label: &str, size: ControlSize) -> usize {
+    let room = ui.available_width();
+    let gap = theme::space::SM;
+    let width = |text: &str, px: f32| ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(px), egui::Color32::PLACEHOLDER).size().x;
+    let (text, icon) = match size {
+        ControlSize::Small => (theme::SMALL, theme::icon::SM),
+        _ => (size.text(), size.icon()),
+    };
+    let items = std::iter::once(width(label, theme::BODY))
+        .chain(SAMPLES.iter().map(|s| (width(&tr(s.title), text) + 2.0 * widgets::IDEA_PAD + icon + gap).min(room.max(60.0))));
+    let (mut lines, mut x) = (1, 0.0);
+    for w in items {
+        if x > 0.0 && x + w > room {
+            lines += 1;
+            x = 0.0;
+        }
+        x += w + gap;
+    }
+    lines
 }
 
 /// Says through a live region that a sample's request was written, while the box still holds it
