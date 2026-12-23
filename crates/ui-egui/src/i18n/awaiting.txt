@@ -477,3 +477,18 @@ This is how Craft Anything tells you something while you're away.
 {name}: the builder needs your answer or approval.
 {name}: nothing heard from the builder for a while. It may be stuck.
 An answer is ready
+New here? Try one:
+Request written. Press Start when you're ready.
+Try a sample request…
+A to-do list
+A small page that keeps your tasks between visits.
+Make me a to-do list as one web page in plain HTML, CSS and JavaScript, with no build step. I type a task and press Enter to add it, tick a box to mark it done, and remove it with a delete button. Keep the list in the browser so my tasks are still there when I come back, and show how many are left.
+A personal page
+A one-page website about you, with a way to get in touch.
+Make a one-page personal website in plain HTML, CSS and JavaScript, with no build step. Put my name and a short introduction at the top, then sections about what I do and things I've made, with placeholder text I can replace. End with a contact section that has an email link, and make it look good on a phone too.
+A tip calculator
+Work out the tip and split the bill.
+Make a tip calculator as one web page in plain HTML, CSS and JavaScript, with no build step. I enter the bill amount, pick a tip of 10, 15 or 20 percent or type my own, and say how many people are paying. Show the tip, the total and what each person pays, updating as I type.
+A memory card game
+Turn over two cards at a time to find the pairs.
+Make a card-matching memory puzzle as one web page in plain HTML, CSS and JavaScript, with no build step. Show 16 cards face down in a 4 by 4 grid, with 8 pairs of simple symbols. Clicking a card turns it over; two that match stay face up, and two that don't turn back after a moment. Count my moves, say when every pair is found, and add a button to shuffle and start again.

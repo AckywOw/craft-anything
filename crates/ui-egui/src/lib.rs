@@ -49,6 +49,7 @@ pub mod prompt_box;
 pub mod raw_view;
 pub mod report;
 mod requests_ui;
+pub mod samples;
 pub mod schema_form;
 pub mod settings_ui;
 pub mod sidebar;
@@ -86,6 +87,7 @@ pub const USED_ICONS: &[&str] = &[
     "boxes",
     "braces",
     "cable",
+    "calculator",
     "check",
     "chevron-down",
     "chevron-right",
@@ -100,6 +102,7 @@ pub const USED_ICONS: &[&str] = &[
     "clock",
     "code",
     "coins",
+    "contact",
     "copy",
     "copy-plus",
     "cpu",
@@ -125,10 +128,12 @@ pub const USED_ICONS: &[&str] = &[
     "info",
     "key-round",
     "layers",
+    "layout-grid",
     "life-buoy",
     "lightbulb",
     "link",
     "list-checks",
+    "list-todo",
     "list-tree",
     "lock",
     "message-square",
@@ -717,6 +722,9 @@ pub struct CraftApp {
     start_refused: std::collections::HashSet<PathBuf>,
     /// Every project in the projects folder, newest first.
     pub projects: Vec<craft_anything_engine::workspace::Workspace>,
+    /// `projects` has been read from disk at least once: until then an empty list means "not read
+    /// yet", not "none made".
+    pub projects_listed: bool,
     /// A preview server for a project opened without a run.
     pub preview: Option<String>,
     /// Questions asked about each project's build this session, and their answers (`just_ask`).
@@ -937,6 +945,7 @@ impl CraftApp {
             workspace_writes: Default::default(),
             start_refused: Default::default(),
             projects: Vec::new(),
+            projects_listed: false,
             preview: None,
             pins: Vec::new(),
             pinned_copy_bytes: None,
@@ -2353,6 +2362,7 @@ impl CraftApp {
                         self.workspace = Some(refreshed);
                     }
                     self.projects = projects;
+                    self.projects_listed = true;
                     // A build may have recorded rounds since Make's estimate was read.
                     self.make_estimate.stale();
                     self.refresh_pins();

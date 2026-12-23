@@ -98,10 +98,18 @@ pub enum Meaning {
     Restore,
     /// Something the person might ask for next, offered to pick.
     Suggestion,
+    /// A list of things to do, ticked off as they're done.
+    ToDo,
+    /// A page about a person.
+    AboutSomeone,
+    /// Working numbers out.
+    Calculate,
+    /// Cards laid out in a grid.
+    Cards,
 }
 
 impl Meaning {
-    pub const ALL: [Meaning; 33] = [
+    pub const ALL: [Meaning; 37] = [
         Meaning::Close,
         Meaning::Delete,
         Meaning::Fold,
@@ -135,6 +143,10 @@ impl Meaning {
         Meaning::Without,
         Meaning::Restore,
         Meaning::Suggestion,
+        Meaning::ToDo,
+        Meaning::AboutSomeone,
+        Meaning::Calculate,
+        Meaning::Cards,
     ];
 
     /// The one icon for this meaning.
@@ -173,6 +185,10 @@ impl Meaning {
             Meaning::Without => "circle-off",
             Meaning::Restore => "minimize-2",
             Meaning::Suggestion => "lightbulb",
+            Meaning::ToDo => "list-todo",
+            Meaning::AboutSomeone => "contact",
+            Meaning::Calculate => "calculator",
+            Meaning::Cards => "layout-grid",
         }
     }
 }

@@ -359,6 +359,40 @@ pub fn suggestion(ui: &mut Ui, text: &str) -> Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A [`suggestion`] with an icon before its words and a line saying what it gives: its tooltip,
+/// and its name after the words ("A to-do list. A small page…"). `size` sets the words' and the
+/// icon's size; the chip is a control tall at either, so a row of them keeps its height.
+pub fn idea(ui: &mut Ui, icon: &str, label: &str, line: &str, size: ControlSize) -> Response {
+    let t = Tokens::get(ui.ctx());
+    let (text, icon_size) = match size {
+        ControlSize::Small => (theme::SMALL, theme::icon::SM),
+        _ => (size.text(), size.icon()),
+    };
+    let (label, line) = (tr(label), tr(line));
+    let pad = 13.0;
+    let gap = theme::space::SM;
+    let max_w = ui.available_width().max(60.0);
+    let g = ui.painter().layout(label.clone(), egui::FontId::proportional(text), t.text, (max_w - 2.0 * pad - icon_size - gap).max(1.0));
+    let w = (g.size().x + 2.0 * pad + icon_size + gap).min(max_w);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, (g.size().y + 14.0).max(control_height())), Sense::click());
+    let h = hover_t(ui, &resp);
+    ui.painter().rect(
+        rect,
+        t.radius,
+        theme::mix(t.field, t.hover, h),
+        Stroke::new(1.0, theme::mix(t.card_border, t.field_border, h)),
+        egui::StrokeKind::Inside,
+    );
+    let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + pad + icon_size / 2.0, rect.center().y), Vec2::splat(icon_size));
+    icons::paint(ui, icon_rect, icon, icon_size, theme::mix(t.icon, t.text, h));
+    let pos = egui::pos2(icon_rect.right() + gap, rect.center().y - g.size().y / 2.0);
+    ui.painter().galley_with_override_text_color(pos, g, theme::mix(t.text_dim, t.text, h));
+    focus_ring(ui, &resp, rect);
+    let name = format!("{label}. {line}");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(name)
+}
+
 /// A big, radio-like choice with an icon and plain words (and an optional line under them,
 /// empty for none); the chosen one is in the app colour with a tick (so it doesn't rely on
 /// colour alone). It grows taller when the words need it. Tiles that sit beside each other go

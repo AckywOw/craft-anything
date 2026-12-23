@@ -1466,6 +1466,20 @@ drop-down that `tests/i18n.rs` opens. Keep a segmented switch's labels to a word
 drop-down, which keeps its width), add new Settings rows below the ones tests find by place, and
 run `responsive_settings` and `i18n` after any change to the General page.
 
+**A page wider than the window at 200%.** At 200% in the smallest window Make's column is wider
+than the window (the prompt box and Start run past its right edge), so anything laid out from
+`ui.available_width()` there can sit where a vertical scroll never brings it. A first version of the
+sample requests put a two-column grid under Make's card, and its right column was off-screen while
+its test checked only the top and bottom of each tile. A test of something that must be reachable
+at the smallest size and 200% checks that the whole rect is inside the window, and a row placed in
+a column wider than the view takes its width from what is in view (`ui.clip_rect()`).
+
+**A second place for the same kind of thing.** The sample requests first came as their own "Try one
+of these" grid under Make's card, beside the "Ideas:" chips under the prompt box: two looks for
+starter ideas, the new one below the first screen and needing a sidebar link to be found. Before
+adding a section, look for the control that already does the job on that screen and give it the
+new content (here the samples became the ideas row, with a greeting for a newcomer).
+
 ## Agent tooling
 
 **A tool that loosens what the person allows took any caller's word.** `project_approvals_set`

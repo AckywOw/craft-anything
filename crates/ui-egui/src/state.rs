@@ -497,6 +497,9 @@ pub struct UiState {
     /// dismissed, so a later message never hides one.
     pub toasts: Vec<(String, bool)>,
     pub make: MakeDraft,
+    /// The sample requests offered on Make (`crate::samples`): this session only.
+    #[serde(skip)]
+    pub samples: crate::samples::Live,
     /// The open project's activity (read from the project each time it opens, so never kept here).
     #[serde(skip)]
     pub feed: Feed,
@@ -774,6 +777,7 @@ impl Default for UiState {
             url_input: String::new(),
             toasts: Vec::new(),
             make: MakeDraft::default(),
+            samples: Default::default(),
             feed: Feed::new(),
             project_input: String::new(),
             project_attachments: Vec::new(),

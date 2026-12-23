@@ -29,6 +29,8 @@ pub enum AppCommand {
     Settings,
     ExportReport,
     Home,
+    /// Make, with the sample requests in view (`crate::samples`).
+    TrySample,
     NeedsYou,
     /// The open project's rare actions, as its page's More menu has them.
     RenameProject,
@@ -300,6 +302,7 @@ pub(crate) fn run_app_command(app: &mut CraftApp, ctx: &egui::Context, c: AppCom
             app.set_mode(Mode::Beginner);
             app.state.screen = Screen::Home;
         }
+        AppCommand::TrySample => crate::samples::ask(app),
         // The project screen puts the keyboard on the first thing that needs the person, or says
         // there's nothing (see `needs_you::ask_focus`).
         AppCommand::NeedsYou if commands::on_project(app) => app.state.focus_needs_you = true,

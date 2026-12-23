@@ -15,7 +15,8 @@ use egui::{RichText, Sense, Ui, Vec2};
 const SUGGESTIONS_WEB: &[&str] = &["Recreate this website", "Recreate it with darker colours"];
 const SUGGESTIONS_APP: &[&str] = &["Make my own version of this app", "Recreate just its main feature"];
 const SUGGESTIONS_GAME: &[&str] = &["Make a game that plays like this", "Make a simpler version of this game"];
-const SUGGESTIONS_NONE: &[&str] = &["A website for my bakery", "A simple snake game"];
+/// Make's prompt box: its accessible name, and its id.
+const REQUEST_BOX: &str = "Say what you want";
 
 /// The first http(s) address in some text.
 pub fn find_url(text: &str) -> Option<String> {
@@ -151,6 +152,7 @@ pub fn hero(app: &mut CraftApp, ui: &mut Ui, w: f32) {
         // Websites are photographed for the builder; anything else looks right from pictures.
         let website = matches!(resolve_target(d), TargetRef::Website { .. }) || d.editing_url;
         let submit = request_box(app, ui, hint, (!website).then_some("Add pictures of the original (optional: screenshots help it look right)"));
+        crate::samples::announce(app, ui);
         if app.state.make.request.trim().is_empty() {
             ui.add_space(theme::space::SM);
             suggestions(app, ui);
@@ -265,13 +267,21 @@ fn built_by_and_start(app: &mut CraftApp, ui: &mut Ui, start: impl FnOnce(&mut C
 /// "Say what you want": the request, and the pictures that go with it (`attach` names the
 /// paperclip; `None` takes none). True when it was sent from the keyboard.
 fn request_box(app: &mut CraftApp, ui: &mut Ui, hint: &str, attach: Option<&str>) -> bool {
+    // A sample wrote the request: the box takes the keyboard before it's drawn, with the caret at
+    // the end, and comes into view.
+    let focus = crate::samples::take_prompt_focus(app);
+    let id = ui.make_persistent_id(("prompt-box", REQUEST_BOX));
+    if focus {
+        ui.memory_mut(|m| m.request_focus(id));
+        ui.data_mut(|d| d.insert_temp(id.with("cursor-to-end"), true));
+    }
     let previews = app.previews(ui.ctx(), &app.state.make.pictures.clone());
     let out = crate::prompt_box::show(
         ui,
         &mut app.state.make.request,
         &app.state.make.pictures,
         crate::prompt_box::PromptBox {
-            name: "Say what you want",
+            name: REQUEST_BOX,
             hint: tr(hint),
             min_rows: 3,
             viewport_height: crate::prompt_box::ViewportHeight::PaneWithRowFloor(10),
@@ -286,6 +296,9 @@ fn request_box(app: &mut CraftApp, ui: &mut Ui, hint: &str, attach: Option<&str>
             font_size: theme::LEAD,
         },
     );
+    if focus && let Some(r) = ui.ctx().read_response(id) {
+        r.scroll_to_me(Some(egui::Align::Center));
+    }
     if let Some(i) = out.remove {
         app.state.make.pictures.remove(i);
     }
@@ -615,13 +628,18 @@ fn look_inside(app: &mut CraftApp, ui: &mut Ui) {
     }
 }
 
+/// Ideas for the request, under the prompt box: ways to recreate the original picked, or with
+/// "Start fresh" the sample requests (`crate::samples`).
 fn suggestions(app: &mut CraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
-    let list = match resolve_target(&app.state.make) {
+    let d = &app.state.make;
+    let list = match resolve_target(d) {
         TargetRef::Website { .. } => SUGGESTIONS_WEB,
-        TargetRef::Local { .. } if app.state.make.game => SUGGESTIONS_GAME,
+        TargetRef::Local { .. } if d.game => SUGGESTIONS_GAME,
         TargetRef::Local { .. } => SUGGESTIONS_APP,
-        TargetRef::None => SUGGESTIONS_NONE,
+        // "A website" picked, its address not typed yet.
+        TargetRef::None if d.editing_url || !d.url.is_empty() => SUGGESTIONS_WEB,
+        TargetRef::None => return crate::samples::ideas(app, ui),
     };
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(theme::space::SM);

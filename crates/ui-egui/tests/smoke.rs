@@ -8759,3 +8759,214 @@ mod try_next {
         craft_anything_ui_egui::needs_you::SHARE
     }
 }
+
+/// Make's sample requests (R2.14): the ideas under the prompt box with "Start fresh", greeting
+/// someone who has made nothing yet. Pressing one writes its request and moves the keyboard; it
+/// starts nothing.
+mod samples {
+    use super::*;
+    use craft_anything_engine::workspace::TargetRef;
+    use craft_anything_ui_egui::samples::SAMPLES;
+    use egui::accesskit::Role;
+
+    /// Make on Home, "Start fresh", before the project list has been read.
+    fn newcomer() -> CraftApp {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.state.screen = Screen::Home;
+        a
+    }
+
+    /// Make with the project list read, and empty.
+    fn nothing_made() -> CraftApp {
+        let mut a = newcomer();
+        a.projects_listed = true;
+        a
+    }
+
+    /// The sample chips on screen, in the order a screen reader finds them, with where each is.
+    fn chips(h: &Harness<'static, CraftApp>) -> Vec<(String, egui::Rect)> {
+        h.query_all_by_role(Role::Button)
+            .filter_map(|n| n.accesskit_node().label().filter(|l| SAMPLES.iter().any(|s| l.starts_with(s.title))).map(|l| (l.to_string(), n.rect())))
+            .collect()
+    }
+
+    fn chip<'a>(h: &'a Harness<'static, CraftApp>, i: usize) -> egui_kittest::Node<'a> {
+        let title = SAMPLES[i].title;
+        h.get_by(move |n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with(title)))
+    }
+
+    fn said(h: &Harness<'static, CraftApp>) -> Option<String> {
+        h.query_by(|n| n.live() == egui::accesskit::Live::Polite && n.label().or_else(|| n.value()).is_some_and(|l| l.starts_with("Request written")))
+            .and_then(|n| n.accesskit_node().label().map(|l| l.to_string()).or_else(|| n.accesskit_node().value().map(|v| v.to_string())))
+    }
+
+    fn start<'a>(h: &'a Harness<'static, CraftApp>) -> egui_kittest::Node<'a> {
+        h.get_by_role_and_label(Role::Button, "Start")
+    }
+
+    fn prompt_focused(h: &Harness<'static, CraftApp>) -> bool {
+        h.query_all_by_label("Say what you want").any(|n| n.is_focused())
+    }
+
+    const GREETING: &str = "New here? Try one:";
+
+    /// The samples are Make's ideas under the prompt box. While the project list is being read the
+    /// row is the plain "Ideas:" one; read and empty, it greets a newcomer, with Start where it
+    /// was, on the first screen; once a project exists it's the plain row again.
+    #[test]
+    fn the_ideas_greet_a_newcomer_once_the_list_is_read() {
+        let mut h = harness_sized(egui::vec2(1440.0, 900.0), newcomer);
+        h.run_steps(3);
+        assert_eq!(chips(&h).len(), SAMPLES.len(), "the samples are the ideas");
+        assert!(label_with(&h, "Ideas:").is_some() && label_with(&h, GREETING).is_none(), "no greeting while the list is still being read");
+        let start_before = start(&h).rect();
+
+        h.state_mut().refresh_projects();
+        assert!(wait(&mut h, |a| a.projects_listed), "the list is read");
+        h.run_steps(3);
+        assert!(label_with(&h, GREETING).is_some() && label_with(&h, "Ideas:").is_none(), "nothing made: the row greets a newcomer");
+        let shown = chips(&h);
+        assert_eq!(shown.len(), SAMPLES.len(), "every sample: {shown:?}");
+        let viewport = h.ctx.content_rect();
+        let box_bottom = h.query_all_by_label("Say what you want").map(|n| n.rect().bottom()).fold(f32::MIN, f32::max);
+        let start_now = start(&h).rect();
+        for (s, (name, rect)) in SAMPLES.iter().zip(&shown) {
+            assert!(name.starts_with(s.title) && name.contains(s.blurb), "named by its title, then its line: {name}");
+            assert!(rect.height() >= 24.0 && rect.width() >= 24.0, "{name}: a target at least 24 points");
+            assert!(viewport.contains_rect(*rect), "{name}: on the first screen");
+            assert!(rect.top() >= box_bottom && rect.bottom() <= start_now.top(), "{name}: between the prompt box and Start");
+        }
+        assert!((start_now.top() - start_before.top()).abs() < 1.0, "Start stays where it was: {start_before:?} then {start_now:?}");
+        assert!(viewport.contains_rect(start_now), "Start is on the first screen");
+        // Tab goes through them in the order they're read.
+        chip(&h, 0).focus();
+        h.run_steps(2);
+        for i in 1..SAMPLES.len() {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(2);
+            assert!(chip(&h, i).is_focused(), "Tab reaches {}", SAMPLES[i].title);
+            let (prev, now) = (shown[i - 1].1, shown[i].1);
+            assert!(now.top() > prev.top() || (now.top() == prev.top() && now.left() > prev.left()), "{} comes after the one before it", SAMPLES[i].title);
+        }
+
+        // One project made: the plain row again, with the same samples.
+        let projects = h.state().engine.session().settings.projects_dir();
+        std::fs::create_dir_all(&projects).unwrap();
+        craft_anything_engine::workspace::Workspace::create(&projects, "Snake", "A snake game", TargetRef::None).unwrap();
+        h.state_mut().refresh_projects();
+        assert!(wait(&mut h, |a| !a.projects.is_empty()), "the project is listed");
+        h.run_steps(3);
+        assert!(label_with(&h, "Ideas:").is_some() && label_with(&h, GREETING).is_none(), "something made: no greeting");
+        assert_eq!(chips(&h).len(), SAMPLES.len(), "the samples are still the ideas");
+    }
+
+    /// Pressed from the keyboard, a sample writes its request whole into the prompt box and puts
+    /// the keyboard there, says so, and leaves Start to the person: the Enter that pressed it
+    /// starts nothing.
+    #[test]
+    fn a_sample_fills_make_and_starts_nothing() {
+        let mut h = harness(nothing_made);
+        h.run_steps(3);
+        let i = SAMPLES.len() - 1;
+        chip(&h, i).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        let a = h.state();
+        assert_eq!(a.state.make.request, SAMPLES[i].request, "the request is written");
+        assert_eq!(craft_anything_ui_egui::make::resolve_target(&a.state.make), TargetRef::None, "still Start fresh");
+        assert!(a.creating.is_none() && a.workspace.is_none() && a.jobs.running().next().is_none(), "no build begins");
+        assert_eq!(a.state.screen, Screen::Home, "still on Make");
+        assert!(prompt_focused(&h), "the keyboard is in the prompt box");
+        assert!(said(&h).is_some(), "a live region says the request was written");
+        assert!(!start(&h).accesskit_node().is_disabled() && !start(&h).is_focused(), "Start is ready, and left for the person");
+        assert!(chips(&h).is_empty(), "the box holds words now: the ideas step aside");
+        let (text, viewport) = painted_draft(&h, SAMPLES[i].request);
+        assert!(text.height() <= viewport.height() + 0.5, "the whole request is in view in the box: {text:?} in {viewport:?}");
+        // Changed by the person, it isn't the sample's any more.
+        h.state_mut().state.make.request.push_str(" Use big buttons.");
+        h.run_steps(2);
+        assert!(said(&h).is_none(), "nothing is said about words the person changed");
+    }
+
+    /// Words the person typed are never replaced: with the box holding them no sample is offered,
+    /// and the palette's command takes the keyboard to the box instead.
+    #[test]
+    fn typed_words_are_never_replaced_by_a_sample() {
+        let typed = "A recipe box for my family";
+        let mut h = harness(move || {
+            let mut a = nothing_made();
+            a.state.make.request = typed.into();
+            a
+        });
+        h.run_steps(3);
+        assert!(chips(&h).is_empty(), "no samples over typed words");
+        run_try_sample(&mut h);
+        assert!(chips(&h).is_empty(), "the command offers none over typed words either");
+        assert_eq!(h.state().state.make.request, typed, "the words are kept");
+        assert!(prompt_focused(&h), "the keyboard goes to the words");
+    }
+
+    fn run_try_sample(h: &mut Harness<'static, CraftApp>) {
+        h.state_mut().state.palette.open = true;
+        h.state_mut().state.palette.query = "Try a sample request".into();
+        h.run_steps(3);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+    }
+
+    /// The palette's "Try a sample request…" reaches them from anywhere: Make, on "Start fresh",
+    /// with the keyboard on the first sample and it in view.
+    #[test]
+    fn the_palette_puts_the_keyboard_on_the_first_sample() {
+        let mut h = harness(|| {
+            let mut a = nothing_made();
+            demo::fill_projects(&mut a);
+            a.state.make.request.clear();
+            // "A website" picked, its address not typed yet.
+            a.state.make.url.clear();
+            a.state.make.editing_url = true;
+            a
+        });
+        h.run_steps(3);
+        assert!(chips(&h).is_empty(), "\"A website\" picked: its own ideas, not the samples");
+        h.state_mut().state.make.look = true;
+        h.run_steps(2);
+        run_try_sample(&mut h);
+        let a = h.state();
+        assert!(!a.state.make.look && !a.state.make.mine && a.state.screen == Screen::Home, "Make my own version");
+        assert!(a.state.make.url.is_empty() && !a.state.make.editing_url, "Start fresh");
+        assert_eq!(chips(&h).len(), SAMPLES.len(), "the samples are there");
+        assert!(chip(&h, 0).is_focused(), "the keyboard is on the first");
+        assert!(h.ctx.content_rect().contains_rect(chip(&h, 0).rect()), "and it is in view");
+    }
+
+    /// In the smallest window, at 100% and 200%, every sample can be brought fully into view and
+    /// Start scrolled to, and the greeting moves Start no further down than the plain row does.
+    #[test]
+    fn the_samples_and_start_stay_reachable_at_the_smallest_window() {
+        for zoom in [1.0, 2.0] {
+            let mut starts = Vec::new();
+            for listed in [false, true] {
+                let mut h = harness_sized(egui::vec2(760.0, 520.0), move || if listed { nothing_made() } else { newcomer() });
+                h.ctx.set_zoom_factor(zoom);
+                h.run_steps(3);
+                assert_eq!(chips(&h).len(), SAMPLES.len());
+                starts.push(start(&h).rect());
+                let viewport = h.ctx.content_rect();
+                for (i, sample) in SAMPLES.iter().enumerate() {
+                    chip(&h, i).scroll_to_me();
+                    h.run_steps(3);
+                    let r = chip(&h, i).rect();
+                    assert!(viewport.contains_rect(r), "{} at {r:?} is outside {viewport:?} at {zoom}x", sample.title);
+                }
+                start(&h).scroll_to_me();
+                h.run_steps(3);
+                let r = start(&h).rect();
+                assert!(viewport.y_range().contains(r.top()) && viewport.y_range().contains(r.bottom()), "Start at {r:?} is outside {viewport:?} at {zoom}x");
+            }
+            // (Make's card is taller than this window, so Start is below the first screen either way.)
+            assert!(starts[1].top() <= starts[0].top() + 1.0, "the greeting doesn't push Start down at {zoom}x: {starts:?}");
+        }
+    }
+}

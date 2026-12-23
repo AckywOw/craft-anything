@@ -169,6 +169,7 @@ pub static COMMANDS: &[Command] = &[
     cmd!("settings", Settings, "Settings", None, crate::icons::Meaning::Settings.icon(), &[one(CMD, Key::Comma)], App, General),
     cmd!("export_report", ExportReport, "Export a report (Markdown)", None, "download", &[], App, General),
     cmd!("home", Home, "Go home", None, "house", &[], App, General),
+    cmd!("try_sample", TrySample, "Try a sample request…", None, crate::icons::Meaning::Suggestion.icon(), &[], App, General),
     cmd!("toggle_theme", ToggleTheme, "Switch light / dark theme", None, "moon", &[Shortcut::Chord(Key::T)], App, Look),
     cmd!("zoom_in", ZoomIn, "Zoom in", None, "zoom-in", &[one(CMD, Key::Plus), one(CMD, Key::Equals)], Always, Look),
     cmd!("zoom_out", ZoomOut, "Zoom out", None, "zoom-out", &[one(CMD, Key::Minus)], Always, Look),

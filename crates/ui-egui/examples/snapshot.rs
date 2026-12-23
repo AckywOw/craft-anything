@@ -771,6 +771,57 @@ fn main() {
             },
         );
     }
+    // Sample requests (R2.14), Make's ideas with "Start fresh": the first screen of someone who has
+    // made nothing, the same with projects, Make right after one was pressed, and the smallest
+    // window (scrolled to the first sample), also at 200%.
+    for (name, width, height, zoom, made, press) in [
+        ("zz-samples-first-screen", w, h, 1.0, false, None),
+        ("zz-samples-with-projects", w, h, 1.0, true, None),
+        ("zz-samples-picked", w, h, 1.0, false, Some(true)),
+        ("zz-samples-smallest", 760.0, 520.0, 1.0, false, Some(false)),
+        ("zz-samples-smallest-200", 380.0, 260.0, 2.0, false, Some(false)),
+    ] {
+        if !want(name) {
+            continue;
+        }
+        render_then(
+            &out,
+            name,
+            width,
+            height,
+            scale * zoom,
+            move || {
+                let mut a = demo::app(demo::engine(Mode::Beginner, true));
+                a.projects_listed = true;
+                if made {
+                    demo::fill_projects(&mut a);
+                    a.state.screen = craft_anything_ui_egui::state::Screen::Home;
+                    a.state.make = Default::default();
+                }
+                a
+            },
+            move |harness| {
+                use egui_kittest::kittest::Queryable as _;
+                let Some(press) = press else { return };
+                let first = craft_anything_ui_egui::samples::SAMPLES[0].title;
+                let tile = move |n: &egui_kittest::kittest::AccessKitNode<'_>| {
+                    n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.starts_with(first))
+                };
+                harness.get_by(tile).scroll_to_me();
+                for _ in 0..8 {
+                    harness.step();
+                }
+                if press {
+                    harness.get_by(tile).focus();
+                    harness.step();
+                    harness.key_press(egui::Key::Enter);
+                    for _ in 0..12 {
+                        harness.step();
+                    }
+                }
+            },
+        );
+    }
     // Consistency (R2.14): every kind of notice together, and each kind of control's chosen,
     // hovered and focused looks side by side.
     if want("zz-notices") {
