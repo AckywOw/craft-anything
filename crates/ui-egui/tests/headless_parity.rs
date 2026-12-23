@@ -58,7 +58,7 @@ const ACTIONS: &[Action] = &[
     a("start_make",          "start a new project from the Home prompt",       Cli("rebuild <target> <request> --build-with --backend --generate-assets")),
     a("New project › Work on my project", "edit a project the person already has, in place", Cli("rebuild <target> <request> --project-folder --existing")),
     a("New project › estimate under Start", "how long a build like this takes and what it costs, from this computer's earlier builds", Tool(&["project_build_estimate"])),
-    a("New project › Try one of these, and Try a sample request in the empty sidebar and the palette", "write a ready-made request into Make's prompt box, with Start fresh picked; nothing starts", UiOnly("drafting in this window: a sample is only words, and start_make's own row (rebuild <target> <request>) takes any request")),
+    a("New project › Start fresh › Ideas (New here? Try one:), and the palette's Try a sample request", "write a ready-made request into Make's prompt box; nothing starts", UiOnly("drafting in this window: a sample is only words, and start_make's own row (rebuild <target> <request>) takes any request")),
     a("New project › Change limits", "change the rounds and spending limit a new project's build stops at", Tool(&["settings_set"])),
     a("set_backend_enabled", "turn an AI on or off",                           Cli("ai on <name> / ai off <name>")),
     a("remove_backend",      "remove an AI and its key",                       Cli("ai remove <name>")),

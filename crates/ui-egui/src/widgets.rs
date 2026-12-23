@@ -359,6 +359,40 @@ pub fn suggestion(ui: &mut Ui, text: &str) -> Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A [`suggestion`] with an icon before its words and a line saying what it gives: its tooltip,
+/// and its name after the words ("A to-do list. A small page…"). `size` sets the words' and the
+/// icon's size; the chip is a control tall at either, so a row of them keeps its height.
+pub fn idea(ui: &mut Ui, icon: &str, label: &str, line: &str, size: ControlSize) -> Response {
+    let t = Tokens::get(ui.ctx());
+    let (text, icon_size) = match size {
+        ControlSize::Small => (theme::SMALL, theme::icon::SM),
+        _ => (size.text(), size.icon()),
+    };
+    let (label, line) = (tr(label), tr(line));
+    let pad = 13.0;
+    let gap = theme::space::SM;
+    let max_w = ui.available_width().max(60.0);
+    let g = ui.painter().layout(label.clone(), egui::FontId::proportional(text), t.text, (max_w - 2.0 * pad - icon_size - gap).max(1.0));
+    let w = (g.size().x + 2.0 * pad + icon_size + gap).min(max_w);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, (g.size().y + 14.0).max(control_height())), Sense::click());
+    let h = hover_t(ui, &resp);
+    ui.painter().rect(
+        rect,
+        t.radius,
+        theme::mix(t.field, t.hover, h),
+        Stroke::new(1.0, theme::mix(t.card_border, t.field_border, h)),
+        egui::StrokeKind::Inside,
+    );
+    let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + pad + icon_size / 2.0, rect.center().y), Vec2::splat(icon_size));
+    icons::paint(ui, icon_rect, icon, icon_size, theme::mix(t.icon, t.text, h));
+    let pos = egui::pos2(icon_rect.right() + gap, rect.center().y - g.size().y / 2.0);
+    ui.painter().galley_with_override_text_color(pos, g, theme::mix(t.text_dim, t.text, h));
+    focus_ring(ui, &resp, rect);
+    let name = format!("{label}. {line}");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(name)
+}
+
 /// A big, radio-like choice with an icon and plain words (and an optional line under them,
 /// empty for none); the chosen one is in the app colour with a tick (so it doesn't rely on
 /// colour alone). It grows taller when the words need it. Tiles that sit beside each other go
@@ -366,7 +400,7 @@ pub fn suggestion(ui: &mut Ui, text: &str) -> Response {
 pub fn choice_tile(ui: &mut Ui, size: Vec2, icon: &str, label: &str, blurb: &str, on: bool) -> Response {
     let tile = Tile { icon, label, blurb, on };
     let (title_h, text_h) = tile_text_size(ui, &tile, size.x - TILE_TEXT_INSET);
-    paint_tile(ui, Vec2::new(size.x, size.y.max(text_h + 24.0)), &tile, title_h, text_h, false)
+    paint_tile(ui, Vec2::new(size.x, size.y.max(text_h + 24.0)), &tile, title_h, text_h)
 }
 
 /// One choice in a row of [`choice_tiles`].
@@ -388,18 +422,6 @@ const TILE_GAP: f32 = 10.0;
 /// tall as the tallest, so their titles and the lines under them start at the same height.
 /// `min_h` is the shortest a tile may be. Returns the index of the tile clicked.
 pub fn choice_tiles(ui: &mut Ui, tiles: &[Tile], max_cols: usize, min_h: f32) -> Option<usize> {
-    tile_grid(ui, tiles, max_cols, min_h, false, false)
-}
-
-/// Sibling tiles that each do something when pressed rather than being chosen between: the grid
-/// and the look of [`choice_tiles`], none ever chosen, each a button named by its title and then
-/// the line under it. `focus_first` gives the first one the keyboard (and scrolls it into view).
-/// Returns the index of the tile pressed.
-pub fn action_tiles(ui: &mut Ui, tiles: &[Tile], max_cols: usize, min_h: f32, focus_first: bool) -> Option<usize> {
-    tile_grid(ui, tiles, max_cols, min_h, true, focus_first)
-}
-
-fn tile_grid(ui: &mut Ui, tiles: &[Tile], max_cols: usize, min_h: f32, action: bool, focus_first: bool) -> Option<usize> {
     let cols = tile_columns(ui, tiles, max_cols, ui.available_width());
     let tile_w = tile_width(ui.available_width(), cols);
     let wrap = tile_w - TILE_TEXT_INSET;
@@ -419,12 +441,7 @@ fn tile_grid(ui: &mut Ui, tiles: &[Tile], max_cols: usize, min_h: f32, action: b
         for (row, chunk) in tiles.chunks(cols.max(1)).enumerate() {
             ui.horizontal(|ui| {
                 for (i, tile) in chunk.iter().enumerate() {
-                    let r = paint_tile(ui, size, tile, title_h, text_h, action);
-                    if focus_first && row == 0 && i == 0 {
-                        r.request_focus();
-                        r.scroll_to_me(Some(egui::Align::Center));
-                    }
-                    if r.clicked() {
+                    if paint_tile(ui, size, tile, title_h, text_h).clicked() {
                         clicked = Some(row * cols + i);
                     }
                 }
@@ -456,9 +473,8 @@ fn tile_text_size(ui: &Ui, tile: &Tile, wrap: f32) -> (f32, f32) {
 }
 
 /// One tile at `size`, its text block `text_h` tall and centred, the blurb starting `title_h`
-/// under the title's top (the tallest title in its row, so blurbs line up across the row). An
-/// `action` tile is a button named by its title and its line; any other is a radio choice.
-fn paint_tile(ui: &mut Ui, size: Vec2, tile: &Tile, title_h: f32, text_h: f32, action: bool) -> Response {
+/// under the title's top (the tallest title in its row, so blurbs line up across the row).
+fn paint_tile(ui: &mut Ui, size: Vec2, tile: &Tile, title_h: f32, text_h: f32) -> Response {
     let t = Tokens::get(ui.ctx());
     let wrap = size.x - TILE_TEXT_INSET;
     let g = ui.painter().layout(tr(tile.label), theme::medium(theme::BODY), t.text, wrap);
@@ -484,14 +500,7 @@ fn paint_tile(ui: &mut Ui, size: Vec2, tile: &Tile, title_h: f32, text_h: f32, a
     }
     focus_ring(ui, &resp, rect);
     let (on, label) = (tile.on, tr(tile.label));
-    if action {
-        // The title first, as it reads, then what pressing it gives.
-        let line = tr(tile.blurb);
-        let name = if line.is_empty() { label } else { format!("{label}. {line}") };
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, resp.enabled(), name.clone()));
-    } else {
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, resp.enabled(), on, label.clone()));
-    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, resp.enabled(), on, label.clone()));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

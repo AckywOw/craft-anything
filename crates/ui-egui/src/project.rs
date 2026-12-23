@@ -121,8 +121,6 @@ impl CraftApp {
 
     /// Start a new project from the Home prompt.
     pub fn start_make(&mut self) {
-        // Samples asked for were for this draft.
-        self.state.samples = Default::default();
         self.start_draft(self.state.make.clone());
     }
 

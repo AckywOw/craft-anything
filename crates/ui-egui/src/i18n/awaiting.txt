@@ -477,9 +477,7 @@ This is how Craft Anything tells you something while you're away.
 {name}: the builder needs your answer or approval.
 {name}: nothing heard from the builder for a while. It may be stuck.
 An answer is ready
-Try one of these
-Each one writes a request for you. Nothing starts until you press Start.
-Your request box has words in it. Clear it to use a sample request.
+New here? Try one:
 Request written. Press Start when you're ready.
 Try a sample request…
 A to-do list

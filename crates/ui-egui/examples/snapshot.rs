@@ -771,14 +771,15 @@ fn main() {
             },
         );
     }
-    // Sample requests (R2.14): the first screen of someone who has made nothing, the samples
-    // scrolled into view, Make right after one was pressed, and the smallest window, also at 200%.
-    for (name, width, height, zoom, press) in [
-        ("zz-samples-first-screen", w, h, 1.0, None),
-        ("zz-samples-in-view", w, h, 1.0, Some(false)),
-        ("zz-samples-picked", w, h, 1.0, Some(true)),
-        ("zz-samples-smallest", 760.0, 520.0, 1.0, Some(false)),
-        ("zz-samples-smallest-200", 380.0, 260.0, 2.0, Some(false)),
+    // Sample requests (R2.14), Make's ideas with "Start fresh": the first screen of someone who has
+    // made nothing, the same with projects, Make right after one was pressed, and the smallest
+    // window (scrolled to the first sample), also at 200%.
+    for (name, width, height, zoom, made, press) in [
+        ("zz-samples-first-screen", w, h, 1.0, false, None),
+        ("zz-samples-with-projects", w, h, 1.0, true, None),
+        ("zz-samples-picked", w, h, 1.0, false, Some(true)),
+        ("zz-samples-smallest", 760.0, 520.0, 1.0, false, Some(false)),
+        ("zz-samples-smallest-200", 380.0, 260.0, 2.0, false, Some(false)),
     ] {
         if !want(name) {
             continue;
@@ -789,9 +790,14 @@ fn main() {
             width,
             height,
             scale * zoom,
-            || {
+            move || {
                 let mut a = demo::app(demo::engine(Mode::Beginner, true));
                 a.projects_listed = true;
+                if made {
+                    demo::fill_projects(&mut a);
+                    a.state.screen = craft_anything_ui_egui::state::Screen::Home;
+                    a.state.make = Default::default();
+                }
                 a
             },
             move |harness| {

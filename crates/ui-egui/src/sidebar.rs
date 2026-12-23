@@ -82,18 +82,9 @@ fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
     ui.add_space(theme::space::XS);
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         if app.projects.is_empty() && !fold {
-            let mut try_one = false;
             egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 8, top: 2, bottom: 2 }).show(ui, |ui| {
                 ui.label(RichText::new(tr("Nothing made yet. What you make shows up here.")).color(t.text_faint).size(theme::SMALL));
-                // Make's sample requests sit under its card, out of view in a short window.
-                if app.projects_listed {
-                    ui.add_space(theme::space::XS);
-                    try_one = widgets::link_sized(ui, "Try a sample request…", theme::SMALL).clicked();
-                }
             });
-            if try_one {
-                crate::samples::ask(app);
-            }
             return;
         }
         let open_root = (app.state.screen == Screen::Project).then(|| app.workspace.as_ref().map(|w| w.root.clone())).flatten();

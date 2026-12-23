@@ -15,7 +15,6 @@ use egui::{RichText, Sense, Ui, Vec2};
 const SUGGESTIONS_WEB: &[&str] = &["Recreate this website", "Recreate it with darker colours"];
 const SUGGESTIONS_APP: &[&str] = &["Make my own version of this app", "Recreate just its main feature"];
 const SUGGESTIONS_GAME: &[&str] = &["Make a game that plays like this", "Make a simpler version of this game"];
-const SUGGESTIONS_NONE: &[&str] = &["A website for my bakery", "A simple snake game"];
 /// Make's prompt box: its accessible name, and its id.
 const REQUEST_BOX: &str = "Say what you want";
 
@@ -177,9 +176,6 @@ pub fn hero(app: &mut CraftApp, ui: &mut Ui, w: f32) {
         ui.add_space(theme::space::SM);
         crate::folders::make_line(app, ui);
     });
-    // Things to try, for someone who has made nothing yet: under the card, so Make's own
-    // controls stay where they are.
-    crate::samples::show(app, ui);
 }
 
 /// "Work on my project": the folder of a project the person already has, whose files the builder
@@ -632,13 +628,18 @@ fn look_inside(app: &mut CraftApp, ui: &mut Ui) {
     }
 }
 
+/// Ideas for the request, under the prompt box: ways to recreate the original picked, or with
+/// "Start fresh" the sample requests (`crate::samples`).
 fn suggestions(app: &mut CraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
-    let list = match resolve_target(&app.state.make) {
+    let d = &app.state.make;
+    let list = match resolve_target(d) {
         TargetRef::Website { .. } => SUGGESTIONS_WEB,
-        TargetRef::Local { .. } if app.state.make.game => SUGGESTIONS_GAME,
+        TargetRef::Local { .. } if d.game => SUGGESTIONS_GAME,
         TargetRef::Local { .. } => SUGGESTIONS_APP,
-        TargetRef::None => SUGGESTIONS_NONE,
+        // "A website" picked, its address not typed yet.
+        TargetRef::None if d.editing_url || !d.url.is_empty() => SUGGESTIONS_WEB,
+        TargetRef::None => return crate::samples::ideas(app, ui),
     };
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(theme::space::SM);
