@@ -108,10 +108,14 @@ pub enum Meaning {
     Cards,
     /// Lined up to run after what is running now.
     Queue,
+    /// Marked by the person to find again (a starred message). Not a pinned build.
+    Star,
+    /// The conversation as a list of what was said and done.
+    Outline,
 }
 
 impl Meaning {
-    pub const ALL: [Meaning; 38] = [
+    pub const ALL: [Meaning; 40] = [
         Meaning::Close,
         Meaning::Delete,
         Meaning::Fold,
@@ -150,6 +154,8 @@ impl Meaning {
         Meaning::Calculate,
         Meaning::Cards,
         Meaning::Queue,
+        Meaning::Star,
+        Meaning::Outline,
     ];
 
     /// The one icon for this meaning.
@@ -193,6 +199,8 @@ impl Meaning {
             Meaning::Calculate => "calculator",
             Meaning::Cards => "layout-grid",
             Meaning::Queue => "list-end",
+            Meaning::Star => "star",
+            Meaning::Outline => "list",
         }
     }
 }

@@ -9215,3 +9215,323 @@ mod queued_follow_ups {
         }
     }
 }
+
+/// Advanced mode's outline of the conversation and its starred messages (R2.14).
+mod outline_and_stars {
+    use super::*;
+    use craft_anything_engine::feed;
+    use craft_anything_engine::workspace::stars;
+    use craft_anything_engine::workspace::{CheckResult, TargetRef, Workspace};
+    use craft_anything_ui_egui::state::{FeedItem, SideTab, UserItem};
+    use egui::accesskit::{Role, Toggled};
+    use egui::{Event, Key, Modifiers};
+
+    /// Pairs of a request and its reply after the first exchange, so the conversation is longer
+    /// than the window.
+    const PAIRS: usize = 20;
+
+    /// A project whose saved conversation is a request, work, a reply, a check, a problem, and
+    /// [`PAIRS`] more requests and replies.
+    fn project() -> (tempfile::TempDir, Workspace) {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
+        let mut items = vec![
+            FeedItem::User(UserItem::Text("Make a notes app".into())),
+            FeedItem::Step { step: craft_anything_ai::rebuild::Step::Build, text: "Building".into() },
+            FeedItem::Work { tools: vec![("write".into(), Some(true)), ("bash".into(), Some(true))], notes: Vec::new() },
+            FeedItem::Agent { text: "Starting with the list.".into(), streaming: false },
+            FeedItem::Check(CheckResult::new(CheckResult::WEB_VISUAL, 1, true, "compared")),
+            FeedItem::Error { message: "npm couldn't install react.".into(), remediation: None, log: None },
+        ];
+        for i in 0..PAIRS {
+            items.push(FeedItem::User(UserItem::Text(format!("Request {i}"))));
+            items.push(FeedItem::Agent { text: format!("Reply {i}."), streaming: false });
+        }
+        let mut f = feed::load_for_write(&ws);
+        f.clear();
+        f.extend(items);
+        feed::save(&ws.root, &mut f).unwrap();
+        (d, ws)
+    }
+
+    /// The app in `mode` with `ws` open and its conversation read.
+    fn open(ws: &Workspace, mode: Mode, size: egui::Vec2) -> Harness<'static, CraftApp> {
+        let mut h = harness_sized(size, move || demo::app(demo::engine(mode, true)));
+        h.run_steps(2);
+        h.state_mut().open_workspace(ws.clone());
+        assert!(wait_for_user(&mut h, "Make a notes app"));
+        h.run_steps(SETTLE);
+        h
+    }
+
+    fn outline_tab(h: &mut Harness<'static, CraftApp>) {
+        h.get_by_role_and_label(Role::Tab, "Outline").click();
+        h.run_steps(SETTLE);
+    }
+
+    /// The outline's rows drawn, top to bottom, by what they say.
+    fn rows(h: &Harness<'static, CraftApp>) -> Vec<String> {
+        let mut rows: Vec<(String, egui::Rect)> =
+            h.query_all_by_role(Role::ListItem).filter_map(|n| n.accesskit_node().label().map(|l| (l.to_string(), n.rect()))).collect();
+        rows.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+        rows.into_iter().map(|(l, _)| l).collect()
+    }
+
+    /// The outline's count: how many rows it keeps, of how many.
+    fn count(h: &Harness<'static, CraftApp>) -> (usize, usize) {
+        let said =
+            h.query_all_by(|n| n.role() == Role::Label).filter_map(|n| n.accesskit_node().value().or_else(|| n.accesskit_node().label())).find_map(|s| {
+                let (a, b) = s.split_once(" of ")?;
+                Some((a.parse().ok()?, b.parse().ok()?))
+            });
+        said.expect("the outline says how many rows it keeps")
+    }
+
+    fn chip(h: &mut Harness<'static, CraftApp>, name: &str) {
+        h.get_by_role_and_label(Role::Button, name).click();
+        h.run_steps(SETTLE);
+    }
+
+    /// The star button over the message that says `words`: the one level with it.
+    fn star_of<'a>(h: &'a Harness<'static, CraftApp>, words: &str) -> egui_kittest::Node<'a> {
+        let at = h.get_by(|n| n.role() != Role::TextRun && (n.value().as_deref() == Some(words) || n.label().as_deref() == Some(words))).rect();
+        h.query_all_by_role_and_label(Role::Button, "Star")
+            .min_by(|a, b| (a.rect().top() - at.top()).abs().total_cmp(&(b.rect().top() - at.top()).abs()))
+            .expect("the message has a star button")
+    }
+
+    fn starred_ids(ws: &Workspace) -> Vec<u64> {
+        stars::read(&ws.root).unwrap().into_iter().map(|s| s.id).collect()
+    }
+
+    /// Simple mode is as before: no Outline tab, no star on any message, and Show the outline says
+    /// it is Advanced mode's instead of doing nothing.
+    #[test]
+    fn simple_mode_has_no_outline_tab_and_no_stars() {
+        let (_d, ws) = project();
+        let mut h = open(&ws, Mode::Beginner, egui::vec2(1280.0, 820.0));
+        assert!(h.query_by_role_and_label(Role::Tab, "Overview").is_some(), "the side panel is there");
+        assert!(h.query_by_role_and_label(Role::Tab, "Outline").is_none(), "no Outline tab");
+        assert!(tab_words(&h, &["Overview", "Checks"]).iter().all(Option::is_some), "the two tabs keep their words");
+        assert!(h.query_by_role_and_label(Role::Button, "Star").is_none(), "no star buttons");
+        // Ctrl+K, Ctrl+3.
+        let m = Modifiers::COMMAND;
+        h.event(Event::ModifiersChanged(m));
+        for (k, text) in [(Key::K, "k"), (Key::Num3, "3")] {
+            h.event(Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: m });
+            h.event(Event::Text(text.into()));
+            h.event(Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: m });
+        }
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(SETTLE);
+        assert_ne!(h.state().state.side_tab, SideTab::Outline);
+        assert!(
+            h.query_by(|n| n.role() != Role::TextRun && n.label().or_else(|| n.value()).is_some_and(|s| s.starts_with("The outline is part of Advanced mode")))
+                .is_some(),
+            "the command says the outline is Advanced mode's"
+        );
+    }
+
+    /// Where `word` is painted inside `rect`, if it is.
+    fn painted_in(h: &Harness<'static, CraftApp>, word: &str, rect: egui::Rect) -> Option<egui::Rect> {
+        h.output().shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == word => Some(text.galley.rect.translate(text.pos.to_vec2())).filter(|r| rect.contains(r.center())),
+            _ => None,
+        })
+    }
+
+    /// The tabs' words, each where it is painted inside its tab, or `None` where none is.
+    fn tab_words(h: &Harness<'static, CraftApp>, names: &[&str]) -> Vec<Option<(egui::Rect, egui::Rect)>> {
+        names
+            .iter()
+            .map(|name| {
+                let tab = h.get_by_role_and_label(Role::Tab, name).rect();
+                painted_in(h, name, tab).map(|word| (word, tab))
+            })
+            .collect()
+    }
+
+    /// Advanced mode has a third tab, which fits beside the other two at the panel's narrowest and
+    /// at 200%, and the outline's filters fit in the panel too. At the panel's usual width the
+    /// tabs keep their words; however narrow, all three take the same form and nothing spills.
+    #[test]
+    fn the_outline_tab_fits_the_narrowest_panel() {
+        use craft_anything_ui_egui::panes::{self, Pane};
+        let (_d, ws) = project();
+        let names = ["Overview", "Checks", "Outline"];
+        for (size, zoom, width) in
+            [((1280.0, 820.0), 1.0, None), ((1280.0, 820.0), 1.0, Some(260.0)), ((760.0, 520.0), 1.0, Some(260.0)), ((1280.0, 820.0), 2.0, Some(260.0))]
+        {
+            let mut h = open(&ws, Mode::Experienced, egui::vec2(size.0, size.1));
+            if let Some(width) = width {
+                h.state_mut().state.side_width = width;
+            }
+            h.ctx.set_zoom_factor(zoom);
+            h.run_steps(SETTLE);
+            if h.state().state.panes.narrow(Pane::Side) {
+                panes::set_open(h.state_mut(), Pane::Side, true);
+                h.run_steps(SETTLE);
+            }
+            let case = format!("{size:?} at {zoom}x, panel {width:?}");
+            let words = tab_words(&h, &names);
+            assert!(words.iter().all(Option::is_some) || words.iter().all(Option::is_none), "the tabs mix forms, {case}: {words:?}");
+            for (word, tab) in words.iter().flatten() {
+                assert!(word.left() >= tab.left() - 0.5 && word.right() <= tab.right() + 0.5, "a word at {word:?} spills out of its tab {tab:?}, {case}");
+            }
+            if width.is_none() {
+                assert!(words.iter().all(Option::is_some), "at the panel's usual width the tabs show their words, {case}");
+            }
+            let list = h.get_by_role(Role::TabList).rect();
+            assert!(list.right() <= h.ctx.content_rect().right() + 0.5, "the tabs are cut off, {case}");
+            let tab = |label: &str| h.get_by_role_and_label(Role::Tab, label).rect();
+            assert!(tab("Overview").right() <= tab("Checks").left() + 0.5 && tab("Checks").right() <= tab("Outline").left() + 0.5, "side by side, {case}");
+            assert!(tab("Outline").right() <= list.right() + 0.5, "the last tab is inside the row, {case}");
+            outline_tab(&mut h);
+            for name in ["You", "Checks", "Problems", "Needs you", "Starred"] {
+                let r = h.get_by_role_and_label(Role::Button, name).rect();
+                assert!(r.left() >= list.left() - 0.5 && r.right() <= list.right() + 0.5, "the {name} filter at {r:?} is outside {list:?}, {case}");
+            }
+        }
+    }
+
+    /// The rows follow the conversation, oldest first, the work between the first request and
+    /// its reply as one row; choosing the first brings its message into view and gives it the
+    /// keyboard, and its row is then the current one.
+    #[test]
+    fn rows_follow_the_feed_and_choosing_one_brings_its_item_into_view_with_the_keyboard() {
+        let (_d, ws) = project();
+        let mut h = open(&ws, Mode::Experienced, egui::vec2(1280.0, 820.0));
+        outline_tab(&mut h);
+        let rows = rows(&h);
+        let starts = ["You: Make a notes app", "Work: ", "", "Check ", "Problem: npm couldn't install react.", "You: Request 0"];
+        assert!(rows.len() > starts.len(), "{rows:?}");
+        for (row, start) in rows.iter().zip(starts) {
+            assert!(row.starts_with(start), "{row} should start with {start}: {rows:?}");
+        }
+        assert!(rows[2].contains("Starting with the list."), "the reply after the work: {rows:?}");
+        let list = h.get_by_role_and_label(Role::List, "Outline").rect();
+        assert!(h.query_all_by_role(Role::ListItem).all(|n| list.contains_rect(n.rect())), "the rows are in a list named Outline");
+        let (shown, total) = count(&h);
+        assert_eq!(shown, total, "no filter keeps every row");
+        assert_eq!(total, 5 + 2 * PAIRS, "one row per message, check and problem, and one for the work");
+        // The conversation shows its newest end: the first message is above the view.
+        let prompt = h.get_by_label("Ask for a change").rect();
+        let first = |h: &Harness<'static, CraftApp>| h.get_by(|n| n.role() != Role::TextRun && n.value().as_deref() == Some("Make a notes app")).rect();
+        assert!(first(&h).bottom() < prompt.top() - 400.0 || first(&h).bottom() < 0.0, "the first message starts out of view");
+        let row = |h: &Harness<'static, CraftApp>, start: &str| {
+            let start = start.to_string();
+            h.get_by(move |n| n.role() == Role::ListItem && n.label().is_some_and(|l| l.starts_with(&start))).rect()
+        };
+        let focused = |h: &Harness<'static, CraftApp>| {
+            h.query_all_by(|n| n.is_focused()).find_map(|n| n.accesskit_node().label().map(|l| (l.to_string(), n.accesskit_node().role())))
+        };
+        assert!(
+            h.get_by(|n| n.role() == Role::ListItem && n.label().is_some_and(|l| l.starts_with("You: Make a notes app"))).accesskit_node().is_selected()
+                != Some(true)
+        );
+        h.get_by(|n| n.role() == Role::ListItem && n.label().is_some_and(|l| l.starts_with("You: Make a notes app"))).click();
+        h.run_steps(SETTLE);
+        let r = first(&h);
+        assert!(r.top() >= 0.0 && r.bottom() <= prompt.top(), "the first message at {r:?} came into view above {prompt:?}");
+        let now = focused(&h);
+        assert_eq!(now.as_ref().map(|(_, r)| *r), Some(Role::Article), "the keyboard is on the item: {now:?}");
+        assert!(now.is_some_and(|(l, _)| l.starts_with("You: Make a notes app")), "and it is the one chosen");
+        let current = h.get_by(|n| n.role() == Role::ListItem && n.label().is_some_and(|l| l.starts_with("You: Make a notes app")));
+        assert!(current.accesskit_node().is_selected() == Some(true), "its row is the current one");
+        // The keyboard in the list: Down moves to the next row, End to the last, Enter chooses it.
+        h.get_by(|n| n.role() == Role::ListItem && n.label().is_some_and(|l| l.starts_with("You: Make a notes app"))).focus();
+        h.run_steps(2);
+        h.key_press(Key::ArrowDown);
+        h.run_steps(3);
+        assert!(focused(&h).is_some_and(|(l, r)| r == Role::ListItem && l.starts_with("Work: ")), "Down: {:?}", focused(&h));
+        assert!(row(&h, "Work: ").top() > row(&h, "You: Make a notes app").top());
+        h.key_press(Key::End);
+        h.run_steps(3);
+        let last = format!("Reply {}.", PAIRS - 1);
+        assert!(focused(&h).is_some_and(|(l, r)| r == Role::ListItem && l.contains(&last)), "End: {:?}", focused(&h));
+        h.key_press(Key::Enter);
+        h.run_steps(SETTLE);
+        assert!(focused(&h).is_some_and(|(l, r)| r == Role::Article && l.contains(&last)), "Enter: {:?}", focused(&h));
+    }
+
+    /// Each filter narrows the outline and the count agrees; with nothing kept it says so and
+    /// offers Clear filters, which brings every row back.
+    #[test]
+    fn filters_narrow_the_outline_and_an_empty_result_offers_clear_filters() {
+        let (_d, ws) = project();
+        let mut h = open(&ws, Mode::Experienced, egui::vec2(1280.0, 820.0));
+        outline_tab(&mut h);
+        let (_, total) = count(&h);
+        chip(&mut h, "Problems");
+        assert!(h.get_by_role_and_label(Role::Button, "Problems").accesskit_node().toggled() == Some(Toggled::True), "the filter says it is on");
+        assert_eq!((count(&h), rows(&h).len()), ((1, total), 1), "Problems keeps the problem");
+        assert!(rows(&h)[0].starts_with("Problem:"));
+        chip(&mut h, "Checks");
+        assert_eq!((count(&h).0, rows(&h).len()), (2, 2), "kinds add up");
+        chip(&mut h, "Problems");
+        chip(&mut h, "Checks");
+        chip(&mut h, "You");
+        let (you, _) = count(&h);
+        assert!(you < total && you > 1, "You keeps the person's messages: {you} of {total}");
+        assert!(rows(&h).iter().all(|r| r.starts_with("You: ")), "{:?}", rows(&h));
+        chip(&mut h, "Starred");
+        assert_eq!(count(&h).0, 0, "nothing is starred");
+        h.get_by_label("Nothing in this conversation matches these filters.");
+        h.get_by_role_and_label(Role::Button, "Clear filters").click();
+        h.run_steps(SETTLE);
+        assert_eq!(count(&h), (total, total), "every row is back");
+    }
+
+    /// A message starred in the feed is marked there and in the outline, Starred keeps it, and
+    /// it is still starred when the project is opened again; unstarring takes it off.
+    #[test]
+    fn a_star_from_the_feed_shows_in_the_outline_survives_reopening_and_comes_off() {
+        let (_d, ws) = project();
+        let last = format!("Reply {}.", PAIRS - 1);
+        {
+            let mut h = open(&ws, Mode::Experienced, egui::vec2(1280.0, 820.0));
+            outline_tab(&mut h);
+            star_of(&h, &last).click();
+            assert!(wait(&mut h, |_| starred_ids(&ws).len() == 1), "the star was saved in the project");
+            h.run_steps(SETTLE);
+            let said = |n: &egui_kittest::kittest::AccessKitNode<'_>| n.label().or_else(|| n.value()).as_deref() == Some("Starred.");
+            assert!(h.query_by(|n| n.live() == egui::accesskit::Live::Polite && said(n)).is_some(), "it is said, away from the keyboard");
+            chip(&mut h, "Starred");
+            let rows = rows(&h);
+            assert!(rows.len() == 1 && rows[0].contains(&last) && rows[0].ends_with(", starred"), "{rows:?}");
+            let on = h.query_all_by_role_and_label(Role::Button, "Star").filter(|n| n.accesskit_node().toggled() == Some(Toggled::True)).count();
+            assert_eq!(on, 1, "the feed marks the starred message");
+        }
+        let mut h = open(&ws, Mode::Experienced, egui::vec2(1280.0, 820.0));
+        outline_tab(&mut h);
+        chip(&mut h, "Starred");
+        assert!(rows(&h).first().is_some_and(|r| r.contains(&last)), "still starred after opening again: {:?}", rows(&h));
+        h.query_all_by_role_and_label(Role::Button, "Star").find(|n| n.accesskit_node().toggled() == Some(Toggled::True)).expect("its star").click();
+        assert!(wait(&mut h, |_| starred_ids(&ws).is_empty()), "the star came off");
+        h.run_steps(SETTLE);
+        assert_eq!(count(&h).0, 0, "Starred keeps nothing now");
+    }
+
+    /// Star or unstar this message acts on the message the keyboard is in.
+    #[test]
+    fn the_star_command_acts_on_the_focused_message() {
+        let (_d, ws) = project();
+        let mut h = open(&ws, Mode::Experienced, egui::vec2(1280.0, 820.0));
+        let words = format!("Request {}", PAIRS - 1);
+        star_of(&h, &words).focus();
+        h.run_steps(2);
+        let m = Modifiers::COMMAND;
+        h.event(Event::ModifiersChanged(m));
+        for (k, text) in [(Key::K, "k"), (Key::D, "d")] {
+            h.event(Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: m });
+            h.event(Event::Text(text.into()));
+            h.event(Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: m });
+        }
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(SETTLE);
+        assert!(wait(&mut h, |_| starred_ids(&ws).len() == 1), "the command starred a message");
+        let saved = feed::load(&ws);
+        let starred = saved.entries().find(|e| e.id.number() == Some(starred_ids(&ws)[0])).map(|e| e.item.clone());
+        assert!(matches!(starred, Some(FeedItem::User(u)) if u.text() == words), "the one the keyboard was in");
+    }
+}

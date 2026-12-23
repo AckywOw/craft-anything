@@ -474,18 +474,27 @@ pub(crate) fn copy_button(ui: &mut Ui, over: egui::Rect, at: egui::Pos2, text: &
 /// The person's message on the right, with its copy button beside it. Labels in a right-to-left
 /// row don't wrap by themselves, so a long prompt would run off the side: wrap it inside the bubble.
 pub(crate) fn user_bubble(ui: &mut Ui, text: &str, dense: bool) {
+    user_bubble_beside(ui, text, dense, 0.0);
+}
+
+/// [`user_bubble`], keeping `beside` points left of its copy button for one more button. Returns
+/// the bubble's rect and where that button's top left goes.
+pub(crate) fn user_bubble_beside(ui: &mut Ui, text: &str, dense: bool, beside: f32) -> (egui::Rect, egui::Pos2) {
     let t = Tokens::get(ui.ctx());
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
         let shown = bubble(&t, true, dense).show(ui, |ui| {
-            ui.set_max_width((ui.available_width() - COPY - 4.0).min(560.0));
+            ui.set_max_width((ui.available_width() - COPY - 4.0 - beside).min(560.0));
             // The bubble sits on the right; its lines still read from the left.
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.add(egui::Label::new(RichText::new(text).color(t.text)).wrap());
             });
         });
         let r = shown.response.rect;
-        copy_button(ui, r, egui::pos2(r.left() - COPY - 4.0, r.top() + f32::from(margin(dense).top) - 1.0), text);
-    });
+        let top = r.top() + f32::from(margin(dense).top) - 1.0;
+        copy_button(ui, r, egui::pos2(r.left() - COPY - 4.0, top), text);
+        (r, egui::pos2(r.left() - COPY - 4.0 - beside, top))
+    })
+    .inner
 }
 
 /// An answer in its bubble, with its copy button in a column of its own on the right, so it

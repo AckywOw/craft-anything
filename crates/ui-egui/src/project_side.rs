@@ -1,4 +1,5 @@
-//! A project's side panel (R2.14), in two tabs.
+//! A project's side panel (R2.14), in two tabs, and in Advanced mode a third: the conversation's
+//! outline (`crate::outline`).
 //!
 //! **Overview**: the four steps as a stepper with one line on what is happening now, how long this
 //! build has run, and a warning when the builder has said nothing for a while; the likeness, large,
@@ -51,11 +52,18 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
     let gutter = bar.bar_inner_margin + (bar.bar_width + bar.bar_outer_margin - bar.allocated_width()).max(0.0);
     ui.set_max_width((ui.available_width() - gutter).max(0.0));
     ui.add_space(theme::space::XS);
-    tab_row(ui, &mut app.state.side_tab);
+    // The outline is Advanced mode's: in Simple mode its tab isn't there, and the panel shows the
+    // Overview in its place.
+    let tabs = tabs(app.beginner());
+    if !tabs.iter().any(|(x, _)| *x == app.state.side_tab) {
+        app.state.side_tab = SideTab::Overview;
+    }
+    tab_row(ui, tabs, &mut app.state.side_tab);
     ui.add_space(theme::space::LG);
     match app.state.side_tab {
         SideTab::Overview => overview(app, ui, ws),
         SideTab::Checks => checks(app, ui, ws),
+        SideTab::Outline => crate::outline::show(app, ui, ws),
     }
     ui.add_space(theme::space::LG);
 }
@@ -71,13 +79,20 @@ pub(crate) fn load_rounds(app: &mut CraftApp, ws: &Workspace) {
 
 // ---- tabs -------------------------------------------------------------------------------------
 
-const TABS: [(SideTab, &str); 2] = [(SideTab::Overview, "gauge"), (SideTab::Checks, "list-checks")];
+/// Every tab, in order: the outline is the last, and Advanced mode's only.
+const TABS: [(SideTab, &str); 3] = [(SideTab::Overview, "gauge"), (SideTab::Checks, "list-checks"), (SideTab::Outline, Meaning::Outline.icon())];
+
+/// The tabs shown in this mode.
+fn tabs(simple: bool) -> &'static [(SideTab, &'static str)] {
+    if simple { &TABS[..2] } else { &TABS }
+}
 
 /// A tab's name, translated.
 fn tab_name(tab: SideTab) -> String {
     match tab {
         SideTab::Overview => tr("Overview"),
         SideTab::Checks => tr("Checks"),
+        SideTab::Outline => tr("Outline"),
     }
 }
 
@@ -96,25 +111,52 @@ fn tab_command(tab: SideTab) -> crate::palette::AppCommand {
     match tab {
         SideTab::Overview => crate::palette::AppCommand::SideOverview,
         SideTab::Checks => crate::palette::AppCommand::SideChecks,
+        SideTab::Outline => crate::palette::AppCommand::SideOutline,
     }
 }
 
-/// Two tabs on a sunken track, the chosen one a lighter card on it, as the app's switches look.
+/// How every tab is shown: all of them the same way, never mixed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TabForm {
+    IconAndWord,
+    Word,
+    /// The last resort: each tab keeps its name for screen readers and in its tooltip.
+    Icon,
+}
+
+/// The form the tabs take in segments `seg_w` wide, given the widest name: words are kept over
+/// icons, so the icon goes first and the word only when even it alone doesn't fit.
+pub(crate) fn tab_form(widest: f32, seg_w: f32) -> TabForm {
+    // A word alone keeps a small margin each side; beside its icon, a wider one.
+    if widest <= seg_w - 2.0 * theme::space::SM - theme::icon::SM - theme::space::XS {
+        TabForm::IconAndWord
+    } else if widest <= seg_w - 2.0 * theme::space::XS {
+        TabForm::Word
+    } else {
+        TabForm::Icon
+    }
+}
+
+/// The tabs on a sunken track, the chosen one a lighter card on it, as the app's switches look.
 /// A tab list: the arrow keys (and Home, End) move between the tabs and pick the one they reach.
-fn tab_row(ui: &mut Ui, tab: &mut SideTab) {
+fn tab_row(ui: &mut Ui, tabs: &[(SideTab, &'static str)], tab: &mut SideTab) {
     let size = ControlSize::Medium;
     let (height, pad, icon) = (size.height(), 4.0, theme::icon::SM);
     let width = ui.available_width();
-    let at = TABS.iter().position(|(x, _)| x == tab).unwrap_or_default();
+    let at = tabs.iter().position(|(x, _)| x == tab).unwrap_or_default();
     let mut picked = None;
     let list = ui.scope_builder(egui::UiBuilder::new().id_salt("side-tabs"), |ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         ui.painter().add(widgets::segment_track(ui, rect, 1.0));
-        let seg_w = (rect.width() - 2.0 * pad) / TABS.len() as f32;
+        let seg_w = (rect.width() - 2.0 * pad) / tabs.len() as f32;
+        let ink = Tokens::get(ui.ctx()).text;
+        let widest = tabs.iter().map(|(which, _)| widgets::label_galley(ui, &tab_name(*which), size.text(), ink).size().x).fold(0.0, f32::max);
+        // Simple mode's two tabs keep the one form they always had.
+        let form = if tabs.len() < TABS.len() { TabForm::IconAndWord } else { tab_form(widest, seg_w) };
         let slid = ui.ctx().animate_value_with_time(Id::unique("side-tab-card"), at as f32 * seg_w, motion::duration(ui.ctx(), Motion::Segment));
         let card = Rect::from_min_size(pos2(rect.left() + pad + slid, rect.top() + pad), vec2(seg_w, height - 2.0 * pad));
         ui.painter().add(widgets::segment_card(ui, card, 1.0));
-        for (i, (which, glyph)) in TABS.iter().enumerate() {
+        for (i, (which, glyph)) in tabs.iter().enumerate() {
             let seg = Rect::from_min_size(pos2(rect.left() + pad + i as f32 * seg_w, rect.top() + pad), vec2(seg_w, height - 2.0 * pad));
             let resp = ui.interact(seg, tab_id(i), Sense::click());
             let name = tab_name(*which);
@@ -123,12 +165,20 @@ fn tab_row(ui: &mut Ui, tab: &mut SideTab) {
             // A tab is selected, not pressed: screen readers say "selected" for it.
             ui.ctx().accesskit_node_builder(resp.id, |n| n.set_selected(on));
             let ink = widgets::segment_ink(ui, &resp, on);
-            let g = widgets::label_galley(ui, &name, size.text(), ink);
-            let content = icon + theme::space::XS + g.size().x;
-            let left = seg.center().x - content.min(seg.width()) / 2.0;
-            icons::paint(ui, Rect::from_min_size(pos2(left, seg.center().y - icon / 2.0), Vec2::splat(icon)), glyph, icon, ink);
-            let text_at = pos2(left + icon + theme::space::XS, seg.center().y - g.size().y / 2.0);
-            ui.painter().with_clip_rect(seg.intersect(ui.clip_rect())).galley_with_override_text_color(text_at, g, ink);
+            match form {
+                TabForm::IconAndWord | TabForm::Word => {
+                    let g = widgets::label_galley(ui, &name, size.text(), ink);
+                    let lead = if form == TabForm::IconAndWord { icon + theme::space::XS } else { 0.0 };
+                    let content = lead + g.size().x;
+                    let left = seg.center().x - content.min(seg.width()) / 2.0;
+                    if form == TabForm::IconAndWord {
+                        icons::paint(ui, Rect::from_min_size(pos2(left, seg.center().y - icon / 2.0), Vec2::splat(icon)), glyph, icon, ink);
+                    }
+                    let text_at = pos2(left + lead, seg.center().y - g.size().y / 2.0);
+                    ui.painter().with_clip_rect(seg.intersect(ui.clip_rect())).galley_with_override_text_color(text_at, g, ink);
+                }
+                TabForm::Icon => icons::paint(ui, Rect::from_center_size(seg.center(), Vec2::splat(icon)), glyph, icon, ink),
+            }
             widgets::focus_ring(ui, &resp, seg);
             if let Some(keys) = crate::commands::keys(ui.ctx(), tab_command(*which)) {
                 ui.ctx().accesskit_node_builder(resp.id, |n| n.set_keyboard_shortcut(keys));
@@ -141,7 +191,7 @@ fn tab_row(ui: &mut Ui, tab: &mut SideTab) {
             // same key again.
             if resp.has_focus() && picked.is_none() {
                 ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
-                let last = TABS.len() - 1;
+                let last = tabs.len() - 1;
                 let to = ui.input(|inp| {
                     if inp.key_pressed(egui::Key::ArrowRight) {
                         Some(if i == last { 0 } else { i + 1 })
@@ -169,7 +219,7 @@ fn tab_row(ui: &mut Ui, tab: &mut SideTab) {
         n.set_label(tr("Side panel"));
         n.set_bounds(egui::accesskit::Rect { x0: r.min.x.into(), y0: r.min.y.into(), x1: r.max.x.into(), y1: r.max.y.into() });
     });
-    if let Some((x, _)) = picked.and_then(|i| TABS.get(i)) {
+    if let Some((x, _)) = picked.and_then(|i| tabs.get(i)) {
         *tab = *x;
     }
 }

@@ -913,6 +913,118 @@ fn main() {
     }
     side_scenes(&out, w, h, scale, &want);
     estimate_scenes(&out, w, h, scale, &want);
+    outline_scenes(&out, w, h, scale, &want);
+}
+
+/// Advanced mode's outline of the conversation and its starred messages (R2.14): the outline over
+/// a varied conversation with one message starred, filters on, a filter that keeps nothing, the
+/// narrowest side panel, the smallest window, 200%, and the same project in Simple mode.
+fn outline_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn Fn(&str) -> bool) {
+    use craft_anything_engine::inbox::{Request, RequestKind};
+    use craft_anything_engine::workspace::{CheckResult, TargetRef, Workspace, stars};
+    use craft_anything_ui_egui::state::{FeedItem, SideTab, UserItem};
+    use egui_kittest::kittest::Queryable as _;
+    let project = |name: &str| -> Option<Workspace> {
+        let root = out.join(format!("demo-outline-{name}"));
+        let _ = std::fs::remove_dir_all(&root);
+        let ws = Workspace::create(&root, "Notes", "A notes app", TargetRef::None).ok()?;
+        let step = |text: &str| FeedItem::Step { step: craft_anything_ai::rebuild::Step::Build, text: text.into() };
+        let tools = |names: &[&str], ok: bool| FeedItem::Work { tools: names.iter().map(|n| (n.to_string(), Some(ok))).collect(), notes: Vec::new() };
+        let question = FeedItem::Ask {
+            request: Request {
+                id: "q1".into(),
+                kind: RequestKind::Question,
+                title: "Keep notes on this device only, or sync them?".into(),
+                detail: String::new(),
+                choices: vec!["This device".into(), "Sync".into()],
+                allow_text: false,
+                action: None,
+                created_ms: 0,
+            },
+            answer: Some("This device".into()),
+            submission: None,
+        };
+        let items = vec![
+            FeedItem::User(UserItem::Text("Make a notes app with tags and a dark theme".into())),
+            step("Planning the app"),
+            tools(&["read", "write", "write", "bash"], true),
+            FeedItem::Agent { text: "The list and the editor are in place. Notes save as you type.\n\nNext I'll add tags.".into(), streaming: false },
+            question,
+            step("Adding tags"),
+            tools(&["write", "bash", "bash"], true),
+            FeedItem::Check(CheckResult { similarity: Some(71.0), ..CheckResult::new(CheckResult::WEB_VISUAL, 1, false, "compared") }),
+            FeedItem::Error { message: "npm couldn't install react-markdown.".into(), remediation: None, log: None },
+            FeedItem::User(UserItem::Text("Use plain text for now, no markdown".into())),
+            tools(&["write", "bash"], true),
+            FeedItem::Check(CheckResult { similarity: Some(86.0), ..CheckResult::new(CheckResult::WEB_VISUAL, 2, true, "compared") }),
+            FeedItem::Agent { text: "Done: tags filter the list, and the dark theme follows the system.".into(), streaming: false },
+        ];
+        let mut f = craft_anything_engine::feed::load_for_write(&ws);
+        f.clear();
+        f.extend(items);
+        craft_anything_engine::feed::save(&ws.root, &mut f).ok()?;
+        // The builder's first reply is starred.
+        let first_reply = craft_anything_engine::feed::load(&ws).entries().find(|e| matches!(e.item, FeedItem::Agent { .. })).and_then(|e| e.id.number())?;
+        stars::add(&ws, first_reply).ok()?;
+        Some(ws)
+    };
+    let settle = |harness: &mut egui_kittest::Harness<'static, CraftApp>| {
+        for _ in 0..40 {
+            harness.step();
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    };
+    let app = |ws: Workspace, mode: Mode, side_width: Option<f32>| {
+        move || {
+            let mut a = demo::app(demo::engine(mode, true));
+            a.state.side_tab = SideTab::Outline;
+            if let Some(width) = side_width {
+                a.state.side_width = width;
+            }
+            a.open_workspace(ws);
+            a
+        }
+    };
+    for (name, width, height, mode, side, chips, zoom) in [
+        ("zz-outline", w, h, Mode::Experienced, None, &[][..], 1.0),
+        ("zz-outline-filters", w, h, Mode::Experienced, None, &["Checks", "Problems"][..], 1.0),
+        ("zz-outline-empty", w, h, Mode::Experienced, None, &["Problems", "Starred"][..], 1.0),
+        ("zz-outline-starred", w, h, Mode::Experienced, None, &["Starred"][..], 1.0),
+        ("zz-outline-narrowest", w, h, Mode::Experienced, Some(260.0), &[][..], 1.0),
+        ("zz-outline-smallest", 760.0, 520.0, Mode::Experienced, None, &[][..], 1.0),
+        ("zz-outline-200", w, h, Mode::Experienced, Some(260.0), &[][..], 2.0),
+        ("zz-outline-simple", w, h, Mode::Beginner, None, &[][..], 1.0),
+    ] {
+        if !want(name) {
+            continue;
+        }
+        let Some(ws) = project(name) else { continue };
+        render_then(out, name, width, height, scale, app(ws, mode, side), move |harness| {
+            settle(harness);
+            if zoom != 1.0 {
+                harness.ctx.set_zoom_factor(zoom);
+                settle(harness);
+            }
+            // In the smallest window the side panel opens over the feed.
+            if !craft_anything_ui_egui::panes::is_open(harness.state(), craft_anything_ui_egui::panes::Pane::Side) {
+                craft_anything_ui_egui::panes::set_open(harness.state_mut(), craft_anything_ui_egui::panes::Pane::Side, true);
+                settle(harness);
+            }
+            for chip in chips {
+                if let Some(button) = harness.query_by_role_and_label(egui::accesskit::Role::Button, chip) {
+                    button.click();
+                }
+                settle(harness);
+            }
+            // The starred message chosen in the outline: in view in the feed, with the keyboard.
+            if name == "zz-outline-starred"
+                && let Some(row) = harness.query_by_role(egui::accesskit::Role::ListItem)
+            {
+                row.click();
+                settle(harness);
+            }
+        });
+    }
 }
 
 /// Make with the estimate under Start: several earlier builds, one, ones that reported no price,
