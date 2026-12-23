@@ -712,6 +712,65 @@ fn main() {
             a
         });
     }
+    // "Tell me when it needs me" (R2.14): mixed choices; where notifications can't be shown; a
+    // failed test; and the smallest window, also at 200% (half the points, twice the pixels). Never
+    // the system's notifications: a stand-in or none.
+    for (name, width, height, zoom, available, fail) in [
+        ("zz-tell-me-mixed", w, h, 1.0, true, false),
+        ("zz-tell-me-unavailable", w, h, 1.0, false, false),
+        ("zz-tell-me-test-failed", w, h, 1.0, true, true),
+        ("zz-tell-me-smallest", 760.0, 520.0, 1.0, true, false),
+        ("zz-tell-me-smallest-200", 380.0, 260.0, 2.0, true, false),
+    ] {
+        if !want(name) {
+            continue;
+        }
+        render_then(
+            &out,
+            name,
+            width,
+            height,
+            scale * zoom,
+            move || {
+                use craft_anything_engine::settings::TellBy;
+                use craft_anything_ui_egui::tell::Notifier;
+                let mut a = demo::app(demo::engine(Mode::Beginner, true));
+                a.state.settings_open = true;
+                a.notifier = if !available { Notifier::default() } else { Notifier::stand_in(fail.then_some("refused")) };
+                a.settings.tell.finished = TellBy::Flash;
+                a.settings.tell.stuck = TellBy::Off;
+                a
+            },
+            move |harness| {
+                use egui_kittest::kittest::Queryable as _;
+                // The group's last control: the test button, or where there is none the last row.
+                let last =
+                    if available { "Send a test notification".to_string() } else { format!("Off, {}", craft_anything_ui_egui::tell::Event::Stuck.title()) };
+                for _ in 0..2 {
+                    harness.get_by_label(&last).scroll_to_me();
+                    for _ in 0..8 {
+                        harness.step();
+                    }
+                    if fail {
+                        harness.get_by_label(&last).hover();
+                        harness.step();
+                        harness.step();
+                        harness.get_by_label(&last).click();
+                        for _ in 0..8 {
+                            harness.step();
+                        }
+                    }
+                }
+                // What came of the test sits under the button.
+                if fail {
+                    harness.get_by(|n| n.value().is_some_and(|v| v.starts_with("The test notification"))).scroll_to_me();
+                    for _ in 0..8 {
+                        harness.step();
+                    }
+                }
+            },
+        );
+    }
     // Consistency (R2.14): every kind of notice together, and each kind of control's chosen,
     // hovered and focused looks side by side.
     if want("zz-notices") {

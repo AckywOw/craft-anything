@@ -837,7 +837,16 @@ pub fn segmented(ui: &mut Ui, options: &[&str], selected: usize, size: ControlSi
 pub fn segmented_scaled(ui: &mut Ui, options: &[&str], selected: usize, height: f32, text: f32, scale: f32) -> Option<usize> {
     let labels: Vec<String> = options.iter().map(|o| tr(o)).collect();
     let segments: Vec<Segment> = labels.iter().map(|label| Segment { icon: None, label }).collect();
-    segments_drawn(ui, &segments, selected, Look { height, text, scale, width: None, again: false })
+    segments_drawn(ui, &segments, selected, Look { height, text, scale, width: None, again: false, of: None })
+}
+
+/// [`segmented`] for one of several rows with the same choices: screen readers hear each segment
+/// as its words, then what it is the choice for (`of`, shown as given), so "Off" in one row is
+/// told apart from "Off" in the next.
+pub fn segmented_for(ui: &mut Ui, options: &[&str], selected: usize, size: ControlSize, of: &str) -> Option<usize> {
+    let labels: Vec<String> = options.iter().map(|o| tr(o)).collect();
+    let segments: Vec<Segment> = labels.iter().map(|label| Segment { icon: None, label }).collect();
+    segments_drawn(ui, &segments, selected, Look { height: size.height(), text: size.text(), scale: 1.0, width: None, again: false, of: Some(of) })
 }
 
 /// One segment of [`segmented_icons`]: its words, translated, and the icon before them.
@@ -850,17 +859,19 @@ pub struct Segment<'a> {
 /// Picking the segment already chosen returns it too: a choice that is also made by something
 /// else (the theme, which can follow the system) is then made explicitly.
 pub fn segmented_icons(ui: &mut Ui, segments: &[Segment], selected: usize, size: ControlSize, width: f32) -> Option<usize> {
-    segments_drawn(ui, segments, selected, Look { height: size.height(), text: size.text(), scale: 1.0, width: Some(width), again: true })
+    segments_drawn(ui, segments, selected, Look { height: size.height(), text: size.text(), scale: 1.0, width: Some(width), again: true, of: None })
 }
 
 /// How [`segments_drawn`] draws a switch: its height, label size and scale, the width its segments
-/// share (or each as wide as its label), and whether the chosen one can be picked again.
-struct Look {
+/// share (or each as wide as its label), whether the chosen one can be picked again, and what it
+/// is the choice for, said after each segment's words.
+struct Look<'a> {
     height: f32,
     text: f32,
     scale: f32,
     width: Option<f32>,
     again: bool,
+    of: Option<&'a str>,
 }
 
 /// The room between a segment's icon and its words.
@@ -890,7 +901,11 @@ fn segments_drawn(ui: &mut Ui, options: &[Segment], selected: usize, look: Look)
         let name = options.get(i).map_or("", |o| o.label);
         let resp = ui.interact(seg, ui.scope_id().with(("seg", name)), Sense::click());
         let on = i == selected;
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+        let said = match look.of {
+            Some(of) => format!("{name}, {of}"),
+            None => name.to_string(),
+        };
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &said));
         segments.push((seg, resp));
         x += w;
     }

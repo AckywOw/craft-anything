@@ -691,8 +691,7 @@ impl CraftApp {
             // The run saves its usage at each agent turn and when it ends; read it again then.
             if matches!(e, RunEvent::Ask(_)) {
                 self.asking.insert(root.clone());
-                self.attention = true;
-                self.notices.push(trf("{name}: the builder has a question for you.", &[("name", &folder_name(root))]));
+                self.notices.push(crate::tell::Told::project(crate::tell::Event::NeedsAnswer, root));
             }
             // A usage save beside the run doesn't belong to a feed item; a real run event means
             // the project has a run of its own, so a previous local start refusal is no longer
@@ -817,12 +816,8 @@ impl CraftApp {
             // Not one the person paused: they're here.
             let again = self.runs.get(&root).map(RebuildRun::started) != run;
             if !paused && !replaced && !again && self.runs.position(&root).is_none() {
-                let name = folder_name(&root);
-                self.notices.push(if ok {
-                    trf("{name}: the work is done.", &[("name", &name)])
-                } else {
-                    trf("{name}: the build stopped and needs you.", &[("name", &name)])
-                });
+                let event = if ok { crate::tell::Event::Finished } else { crate::tell::Event::Failed };
+                self.notices.push(crate::tell::Told::project(event, &root));
             }
         }
     }
@@ -1629,11 +1624,6 @@ fn status_at(step: Step) -> Status {
 }
 
 // ---- screen -----------------------------------------------------------------------------------
-
-/// A project's folder name, to say which one a notification is about.
-fn folder_name(root: &std::path::Path) -> String {
-    root.file_name().map_or_else(|| "Craft Anything".into(), |n| n.to_string_lossy().into_owned())
-}
 
 /// A page shorter than this has a slimmer bar over it: the smallest window's is 480 points under
 /// the title bar, 220 at 200%.
@@ -3862,6 +3852,47 @@ mod tests {
         runs.stopped(&ws.root);
         app.poll_run();
         assert_eq!(app.notices.len(), 1, "{:?}", app.notices);
+        app.runs.stop_all();
+    }
+
+    /// What a build that stopped says is the builder's, and never leaves the app in a notification:
+    /// only the app's own words and the project's name are told.
+    #[test]
+    fn a_build_that_stops_is_told_without_the_builders_words() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Alpha", "Make Alpha", TargetRef::None).unwrap();
+        let runs = rebuild::StandIns::new();
+        let mut app = app_with_runs(&runs);
+        app.runs.start(&app.hub, ws.clone(), RunOptions::default()).unwrap();
+        let builder = "The word sk-made-up in C:\\Users\\me\\secret.txt was wrong";
+        runs.send(&ws.root, RunEvent::Finished { ok: false, message: builder.into(), paused: false });
+        app.poll_run();
+        assert_eq!(app.notices.len(), 1, "{:?}", app.notices);
+        let told = &app.notices[0];
+        assert_eq!(told.event, crate::tell::Event::Failed);
+        assert!(!told.text.contains("sk-made-up") && !told.text.contains("secret") && !told.text.contains(&*d.path().to_string_lossy()), "{told:?}");
+        app.runs.stop_all();
+    }
+
+    /// A build that has said nothing for a while is told as stuck once, not every frame, and not
+    /// while it waits for the person's answer.
+    #[test]
+    fn a_quiet_build_is_told_as_stuck_once() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Alpha", "Make Alpha", TargetRef::None).unwrap();
+        let runs = rebuild::StandIns::new();
+        let mut app = app_with_runs(&runs);
+        app.stall_after = std::time::Duration::ZERO;
+        app.runs.start(&app.hub, ws.clone(), RunOptions::default()).unwrap();
+        app.asking.insert(ws.root.clone());
+        app.watch_stalls();
+        assert!(app.notices.is_empty(), "waiting for the person is not a stall: {:?}", app.notices);
+        app.asking.clear();
+        for _ in 0..3 {
+            app.watch_stalls();
+        }
+        let stuck = app.notices.iter().filter(|t| t.event == crate::tell::Event::Stuck).count();
+        assert_eq!(stuck, 1, "{:?}", app.notices);
         app.runs.stop_all();
     }
 

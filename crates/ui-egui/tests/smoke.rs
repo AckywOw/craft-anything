@@ -3582,6 +3582,121 @@ fn reduce_motion_is_chosen_by_keyboard_and_says_its_state() {
     assert!(h.ctx.global_style().animation_time > 0.0, "Off lets things move again");
 }
 
+/// Settings open on General, with `notifier` for showing notifications (never the system's).
+fn tell_settings(notifier: impl FnOnce() -> craft_anything_ui_egui::tell::Notifier + 'static) -> Harness<'static, CraftApp> {
+    let mut h = harness(move || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.notifier = notifier();
+        a.state.settings_open = true;
+        a
+    });
+    h.run_steps(3);
+    h
+}
+
+/// A segment of "Tell me when it needs me", by its words and its row's name.
+fn tell_choice(choice: &str, event: craft_anything_ui_egui::tell::Event) -> String {
+    format!("{choice}, {}", event.title())
+}
+
+fn chosen(h: &Harness<'static, CraftApp>, label: &str) -> bool {
+    h.get_by_role_and_label(egui::accesskit::Role::Button, label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+/// R2.14: "Tell me when it needs me" has a row for each thing it tells, each with its own choice
+/// named after its row; a choice reaches the settings the tools read (`settings_show`), and it is
+/// still the one chosen when Settings opens again.
+#[test]
+fn tell_me_when_has_a_row_per_event_and_a_choice_reaches_the_settings_tools() {
+    use craft_anything_ui_egui::tell::{Event, Notifier};
+    let mut h = tell_settings(|| Notifier::stand_in(None));
+    for event in Event::ALL {
+        for choice in ["Off", "Flash", "Notify"] {
+            h.get_by_role_and_label(egui::accesskit::Role::Button, &tell_choice(choice, event));
+        }
+    }
+    // The keyboard goes through them in the order they are shown: a row's choices, then the next row's.
+    let first = tell_choice("Off", Event::NeedsAnswer);
+    h.get_by_label(&first).scroll_to_me();
+    h.run_steps(2);
+    h.get_by_label(&first).focus();
+    h.run_steps(2);
+    for next in [tell_choice("Flash", Event::NeedsAnswer), tell_choice("Notify", Event::NeedsAnswer), tell_choice("Off", Event::Finished)] {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        assert!(h.get_by_label(&next).is_focused(), "Tab reaches {next}");
+    }
+    let before = h.state().settings.tell;
+    let off = tell_choice("Off", Event::Finished);
+    h.get_by_label(&off).scroll_to_me();
+    h.run_steps(2);
+    // Hover first, as a mouse does: a control in the dialog takes a click once the pointer was on it.
+    h.get_by_label(&off).hover();
+    h.run_steps(2);
+    h.get_by_label(&off).click();
+    h.run_steps(2);
+    assert!(wait(&mut h, |a| a.engine.try_session().is_some_and(|s| s.settings.tell.finished != before.finished)), "the choice reaches the session");
+    let engine = h.state().engine.clone();
+    let shown =
+        engine.call("settings_show", serde_json::json!({}), craft_anything_engine::CallOptions::new(craft_anything_engine::Caller::Cli)).unwrap().to_json();
+    assert_eq!(shown["result"]["settings"]["tell"]["finished"], serde_json::json!("off"), "settings_show reads it");
+    let others = |t: &craft_anything_engine::settings::TellSettings| (t.needs_answer, t.failed, t.stuck);
+    assert_eq!(others(&h.state().settings.tell), others(&before), "only that row changed");
+    h.state_mut().state.settings_open = false;
+    h.run_steps(2);
+    h.state_mut().state.settings_open = true;
+    h.run_steps(3);
+    assert!(chosen(&h, &off) && !chosen(&h, &tell_choice("Notify", Event::Finished)), "still chosen when Settings opens again");
+}
+
+/// R2.14: where the app can't show notifications, Notify isn't offered and the line under the
+/// group says so; there is no test to send.
+#[test]
+fn tell_me_when_says_when_notifications_cant_be_shown() {
+    use craft_anything_ui_egui::tell::{Event, Notifier};
+    let line = |h: &Harness<'static, CraftApp>| {
+        h.query_by(|n| n.role() == egui::accesskit::Role::Label && n.value().is_some_and(|v| v.contains("can't show notifications"))).is_some()
+    };
+    let away = tell_settings(Notifier::default);
+    assert!(line(&away), "the line says notifications can't be shown");
+    assert!(away.query_by_label(&tell_choice("Notify", Event::Finished)).is_none(), "Notify isn't offered");
+    assert!(chosen(&away, &tell_choice("Flash", Event::Finished)), "a notification chosen shows as the flash it is here");
+    assert!(away.query_by_label("Send a test notification").is_none());
+    let here = tell_settings(|| Notifier::stand_in(None));
+    assert!(!line(&here), "nothing said where they can be");
+    here.get_by_role_and_label(egui::accesskit::Role::Button, "Send a test notification");
+}
+
+/// R2.14: Send a test notification sends one, and a failure is said in a notice read out by
+/// screen readers; the line under the group then says the last one couldn't be shown.
+#[test]
+fn a_failed_test_notification_is_said_in_a_notice() {
+    use craft_anything_ui_egui::tell::Notifier;
+    let mut h = tell_settings(|| Notifier::stand_in(Some("refused")));
+    let failed = |h: &Harness<'static, CraftApp>| {
+        h.query_by(|n| {
+            n.role() == egui::accesskit::Role::Label
+                && n.value().is_some_and(|v| v.starts_with("The test notification couldn't be shown"))
+                && n.live() == egui::accesskit::Live::Polite
+        })
+        .is_some()
+    };
+    assert!(!failed(&h));
+    h.get_by_label("Send a test notification").scroll_to_me();
+    h.run_steps(2);
+    h.get_by_label("Send a test notification").hover();
+    h.run_steps(2);
+    h.get_by_label("Send a test notification").click();
+    h.run_steps(3);
+    assert_eq!(h.state().notifier.sent.len(), 1, "one notification was handed over");
+    assert!(failed(&h), "the failure is said, aloud");
+    assert!(
+        h.query_by(|n| n.role() == egui::accesskit::Role::Label && n.value().is_some_and(|v| v.starts_with("The last notification couldn't be shown")))
+            .is_some(),
+        "the line under the group says so too"
+    );
+}
+
 #[test]
 fn settings_window_tabs_draw() {
     let mut h = harness(|| {

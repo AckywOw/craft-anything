@@ -435,6 +435,65 @@ fn general(app: &mut CraftApp, ui: &mut Ui) {
             app.settings_changed();
         }
     });
+    tell_me(app, ui);
+}
+
+/// "Tell me when it needs me" (R2.14): one row per thing the app can tell while the person is
+/// away, each with its own way, and under them what Notify does on this system. Where the app
+/// can't show notifications, Notify isn't offered (one chosen elsewhere shows as Flash, which is
+/// what it does here); where the last one failed, that is said.
+fn tell_me(app: &mut CraftApp, ui: &mut Ui) {
+    use craft_anything_engine::settings::TellBy;
+    let t = Tokens::get(ui.ctx());
+    ui.add_space(theme::space::SM);
+    widgets::caption(ui, "Tell me when it needs me");
+    ui.add_space(theme::space::XS);
+    let available = app.notifier.available();
+    for event in crate::tell::Event::ALL {
+        // Translated already; the row looks it up again and finds no other words for it.
+        let title = event.title();
+        row_with_subtitle(ui, &title, "", |ui| {
+            let chosen = event.choice(&app.settings.tell);
+            let sel = TellBy::ALL.iter().position(|c| *c == chosen).unwrap_or(0).min(if available { 2 } else { 1 });
+            let picked =
+                widgets::segmented_for(ui, if available { &["Off", "Flash", "Notify"] } else { &["Off", "Flash"] }, sel, theme::ControlSize::Medium, &title);
+            if let Some(choice) = picked.and_then(|i| TellBy::ALL.get(i)) {
+                *event.slot(&mut app.settings.tell) = *choice;
+                app.settings_changed();
+            }
+        });
+    }
+    let what = if !available {
+        tr("This system can't show notifications from Craft Anything, so it only flashes its icon in the taskbar or dock.")
+    } else if app.notifier.last_failed {
+        tr(
+            "The last notification couldn't be shown, so Notify may only flash. Check that the system allows notifications from Windows PowerShell, which shows them, then send a test.",
+        )
+    } else {
+        tr(
+            "Only while the window is behind others. Flash makes its icon in the taskbar blink; Notify also shows a system notification that says what happened and the project's name, nothing else.",
+        )
+    };
+    ui.add(egui::Label::new(RichText::new(what).color(t.text_dim).size(theme::CAPTION).line_height(Some(theme::leading(theme::CAPTION)))).wrap());
+    if !available {
+        return;
+    }
+    ui.add_space(theme::space::SM);
+    if ui.add(widgets::Button::new(widgets::ButtonKind::Secondary, "Send a test notification").size(theme::ControlSize::Small)).clicked() {
+        app.send_test_notification();
+    }
+    let Some(ok) = app.notifier.test_outcome else { return };
+    let words = if ok {
+        tr("The test notification was sent. If it didn't appear, the system's settings may keep it quiet.")
+    } else {
+        tr("The test notification couldn't be shown. Check that the system allows notifications from Windows PowerShell, which shows them.")
+    };
+    let notice = if ok { crate::notice::Notice::success(&words) } else { crate::notice::Notice::danger(&words) };
+    // Its outcome comes a moment after the press, away from the keyboard: it is said aloud.
+    ui.add_space(theme::space::SM);
+    if notice.dismissable().announce().show(ui).dismissed {
+        app.notifier.test_outcome = None;
+    }
 }
 
 /// Reduce motion (R2.14): Auto follows the system; On and Off hold whatever it says. The help says what the
