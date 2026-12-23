@@ -5,6 +5,7 @@
 //! doesn't answer them (egui's text boxes take keys and egui events), so they'd stay greyed out.
 
 use crate::CraftApp;
+use crate::commands;
 use crate::i18n::{self, tr};
 use crate::palette::{self, AppCommand};
 use crate::state::Screen;
@@ -82,6 +83,36 @@ fn cmd(key: Code) -> Option<Accelerator> {
     Some(Accelerator::new(Modifiers::META, key))
 }
 
+/// A command's label and its one-step keys as the menu shows them, from the command table, so the
+/// menu and the keys the app answers to are the same.
+fn table(c: AppCommand) -> (&'static str, Option<Accelerator>) {
+    let row = commands::get(c);
+    let key = row.keys.iter().find_map(|k| match k {
+        commands::Shortcut::One(s) => Some(*s),
+        commands::Shortcut::Chord(_) => None,
+    });
+    let accel = key.and_then(|s| {
+        let code = match s.logical_key {
+            egui::Key::K => Code::KeyK,
+            egui::Key::O => Code::KeyO,
+            egui::Key::Comma => Code::Comma,
+            _ => return None,
+        };
+        let mut mods = Modifiers::empty();
+        if s.modifiers.command || s.modifiers.mac_cmd {
+            mods |= Modifiers::META;
+        }
+        if s.modifiers.shift {
+            mods |= Modifiers::SHIFT;
+        }
+        if s.modifiers.alt {
+            mods |= Modifiers::ALT;
+        }
+        Some(Accelerator::new(mods, code))
+    });
+    (row.label, accel)
+}
+
 impl MenuBar {
     /// Builds the menu bar and puts it in place of the system's default one. Call on the main
     /// thread once the window is open; `None` (logged) if the system refused it.
@@ -94,15 +125,18 @@ impl MenuBar {
             labels.push((Label::Item(i.clone()), label));
             i
         };
-        let settings = item("Settings", cmd(Code::Comma), Action::App(AppCommand::Settings));
+        let mut app_item = |c: AppCommand, action: Action| {
+            let (label, key) = table(c);
+            item(label, key, action)
+        };
+        let settings = app_item(AppCommand::Settings, Action::App(AppCommand::Settings));
+        let open_file = app_item(AppCommand::OpenFile, Action::App(AppCommand::OpenFile));
+        let open_folder = app_item(AppCommand::OpenFolder, Action::App(AppCommand::OpenFolder));
+        let export = app_item(AppCommand::ExportReport, Action::App(AppCommand::ExportReport));
+        let palette = app_item(AppCommand::Palette, Action::Palette);
+        let theme = app_item(AppCommand::ToggleTheme, Action::App(AppCommand::ToggleTheme));
         let quit = item("Quit Craft Anything", cmd(Code::KeyQ), Action::Quit);
         let new_project = item("New project", cmd(Code::KeyN), Action::NewProject);
-        let open_file = item("Open a file…", cmd(Code::KeyO), Action::App(AppCommand::OpenFile));
-        let open_folder =
-            item("Open a folder or app bundle…", Some(Accelerator::new(Modifiers::META | Modifiers::SHIFT, Code::KeyO)), Action::App(AppCommand::OpenFolder));
-        let export = item("Export a report (Markdown)", None, Action::App(AppCommand::ExportReport));
-        let palette = item("Command palette", cmd(Code::KeyK), Action::Palette);
-        let theme = item("Switch light / dark theme", None, Action::App(AppCommand::ToggleTheme));
         let website = item("Craft Anything on GitHub", None, Action::Url(REPO));
         let updates = item("Check for Updates…", None, Action::Updates);
         let report = item("Report a problem…", None, Action::Url(NEW_ISSUE));
@@ -279,9 +313,10 @@ pub fn update(app: &mut CraftApp, ctx: &egui::Context) {
             // Already in the frame's input (`feed`).
             Action::Edit(_) => {}
             _ if !ready => {}
-            Action::App(c) => palette::run_app_command(app, c),
+            Action::App(c) => palette::run_app_command(app, ctx, c),
             Action::NewProject => app.state.screen = Screen::Home,
-            Action::Palette => palette::toggle(app),
+            // The menu takes ⌘K before egui sees it: it starts a two-step shortcut all the same.
+            Action::Palette => crate::keys::start(app, ctx),
             Action::Mode(m) => app.set_mode(m),
             Action::Deep(on) => app.set_deep(on),
         }

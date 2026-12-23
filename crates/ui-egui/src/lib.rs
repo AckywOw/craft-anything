@@ -11,11 +11,13 @@ pub mod activity_box;
 pub mod approvals;
 pub mod builders;
 pub mod chat;
+pub mod commands;
 pub mod demo;
 pub mod detect_tabs;
 pub mod engine_ui;
 pub mod evidence_ui;
 pub mod feed_view;
+pub mod find;
 pub mod first_run;
 pub mod folders;
 pub mod game_files;
@@ -26,6 +28,7 @@ mod icon_data;
 pub mod icons;
 pub mod jobs;
 pub mod just_ask;
+pub mod keys;
 pub mod make;
 pub mod manage;
 #[cfg(target_os = "macos")]
@@ -2806,6 +2809,7 @@ impl CraftApp {
         palette::show(self, &ctx);
         settings_ui::show(self, &ctx);
         home::modals(self, &ctx);
+        keys::overlay(self, &ctx);
         activity_box::windows(self, &ctx);
         self.toasts(&ctx);
         widgets::text_focus_ring(&ctx);
@@ -2925,34 +2929,17 @@ impl CraftApp {
         painter.galley(inner.center() - g.size() / 2.0, g, t.text);
     }
 
-    /// Keys that work on every screen: Ctrl/⌘ K for the palette, and Esc to close what's on top
-    /// (the palette, a dialog, Settings, the update window) or go back home.
+    /// Every command's keys (`keys::dispatch`, from the command table), and Esc to close what's on
+    /// top (the palette, a dialog, Settings, the update window, the find bar) or go back home.
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let (palette, esc) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::COMMAND, egui::Key::K), i.key_pressed(egui::Key::Escape)));
-        if palette {
-            palette::toggle(self);
-        }
-        // Cmd/Ctrl + / − / 0. A zoom saved from outside the range comes back inside it.
+        keys::dispatch(self, ctx);
+        // After the dispatcher: a two-step shortcut's Esc is its own.
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        // A zoom saved from outside the range comes back inside it.
         let zoom = ctx.zoom_factor();
-        let asked = ctx.input_mut(|i| {
-            use egui::gui_zoom::kb_shortcuts::{ZOOM_IN, ZOOM_IN_SECONDARY, ZOOM_OUT, ZOOM_RESET};
-            if i.consume_shortcut(&ZOOM_RESET) {
-                Some(1.0)
-            } else if i.consume_shortcut(&ZOOM_IN) || i.consume_shortcut(&ZOOM_IN_SECONDARY) {
-                Some(zoom + 0.1)
-            } else if i.consume_shortcut(&ZOOM_OUT) {
-                Some(zoom - 0.1)
-            } else {
-                None
-            }
-        });
-        if let Some(scale) = asked {
-            self.set_ui_scale(ctx, scale);
-        } else {
-            let next = bounded_zoom(zoom);
-            if next != zoom {
-                ctx.set_zoom_factor(next);
-            }
+        let next = bounded_zoom(zoom);
+        if next != zoom {
+            ctx.set_zoom_factor(next);
         }
         if esc {
             if self.state.palette.open {
@@ -2966,6 +2953,9 @@ impl CraftApp {
             } else if egui::Popup::is_any_open(ctx) {
                 // A menu or list closes on this Esc by itself (and the project's More menu gives
                 // the keyboard back to its button); the screen under it stays.
+            } else if self.state.keys.find.is_some() && self.state.screen == Screen::Project {
+                // The find bar goes, and the keyboard goes back to what had it.
+                find::close(self, ctx);
             } else if panes::close_over(self) {
                 // A pane open over the page in a narrow window goes, and the keyboard goes back to
                 // its tab; the screen under it stays.

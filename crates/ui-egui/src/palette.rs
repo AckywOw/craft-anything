@@ -1,21 +1,30 @@
-//! Command palette (Ctrl/⌘ K): app commands plus every registry tool. Picking a tool opens a
-//! params form generated from its schema.
+//! Command palette (Ctrl/⌘ K): the app's commands (`crate::commands`, each with its keys) plus
+//! every registry tool. Picking a tool opens a params form generated from its schema.
 
+use crate::commands::{self, Command};
 use crate::i18n::tr;
 use crate::panes::{self, Pane};
-use crate::state::Screen;
+use crate::state::{Screen, SideTab};
 use crate::theme::{self, Tokens};
 use crate::{CraftApp, Pick, Route, icons, schema_form, widgets};
 use craft_anything_engine::{Consent, Mode};
 use egui::{RichText, Vec2};
 
+/// The app's own commands; each has its row in [`commands::COMMANDS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AppCommand {
+pub enum AppCommand {
+    /// Opens or closes the palette, and starts a two-step shortcut.
+    Palette,
+    /// The keyboard shortcuts list.
+    Shortcuts,
     OpenFile,
     OpenFolder,
     ToggleMode,
     ToggleDeep,
     ToggleTheme,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
     Settings,
     ExportReport,
     Home,
@@ -31,31 +40,20 @@ pub(crate) enum AppCommand {
     ShowSidebar,
     FoldSidePanel,
     ShowSidePanel,
+    /// The side panel's tabs.
+    SideOverview,
+    SideChecks,
+    /// The keyboard to the next or the previous pane of a project's page (`crate::keys`).
+    NextPane,
+    PreviousPane,
+    /// The find bar over a project's conversation (`crate::find`).
+    FindInFeed,
+    /// The keyboard to the project's prompt box.
+    FocusPrompt,
 }
 
-const APP_COMMANDS: &[(AppCommand, &str, &str)] = &[
-    (AppCommand::OpenFile, "Open a file…", "folder-open"),
-    (AppCommand::OpenFolder, "Open a folder or app bundle…", "folder"),
-    (AppCommand::ToggleMode, "Switch Beginner / Experienced", "graduation-cap"),
-    (AppCommand::ToggleDeep, "Switch Clean room / Deep", "microscope"),
-    (AppCommand::ToggleTheme, "Switch light / dark theme", "moon"),
-    (AppCommand::Settings, "Settings", "settings"),
-    (AppCommand::ExportReport, "Export a report (Markdown)", "download"),
-    (AppCommand::Home, "Go home", "house"),
-    (AppCommand::NeedsYou, "Go to what needs you", "shield"),
-    (AppCommand::RenameProject, "Rename this project…", "pencil"),
-    (AppCommand::DuplicateProject, "Duplicate this project", "copy"),
-    (AppCommand::ProjectLimits, "This project's build limits…", "gauge"),
-    (AppCommand::ExportBuildReport, "Export this project's build report", "download"),
-    (AppCommand::DeleteProject, "Delete this project…", "trash-2"),
-    (AppCommand::FoldSidebar, "Fold the sidebar", "chevron-left"),
-    (AppCommand::ShowSidebar, "Show the sidebar", "chevron-right"),
-    (AppCommand::FoldSidePanel, "Fold the side panel", "chevron-right"),
-    (AppCommand::ShowSidePanel, "Show the side panel", "chevron-left"),
-];
-
 enum Entry {
-    App(AppCommand, &'static str, &'static str),
+    App(&'static Command),
     Tool { id: &'static str, title: &'static str, summary: &'static str, toolset: &'static str },
 }
 
@@ -94,9 +92,10 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
         form(app, ctx, &tool);
         return;
     }
-    let entries: Vec<Entry> = APP_COMMANDS
+    let entries: Vec<Entry> = commands::COMMANDS
         .iter()
-        .map(|(c, title, icon)| Entry::App(*c, title, icon))
+        .filter(|c| c.palette)
+        .map(Entry::App)
         .chain(app.engine.registry().all().iter().map(|s| Entry::Tool { id: s.id, title: s.title, summary: s.summary, toolset: s.toolset.title() }))
         .collect();
     let q = app.state.palette.query.clone();
@@ -104,7 +103,7 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
         .iter()
         .filter_map(|e| {
             let hay = match e {
-                Entry::App(_, title, _) => tr(title),
+                Entry::App(c) => tr(c.label),
                 Entry::Tool { id, title, .. } => format!("{} {title} {id}", tr(title)),
             };
             score(&hay, &q).map(|s| (s, e))
@@ -173,11 +172,15 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
                         if on && follow {
                             r.scroll_to_me(None);
                         }
-                        let (icon, title, sub, tag) = match e {
-                            Entry::App(_, title, icon) => (*icon, tr(title), String::new(), tr("App")),
-                            Entry::Tool { id, title, summary, toolset } => ("wrench", tr(title), format!("{id} · {summary}"), tr(toolset)),
+                        let (icon, title, sub, tag, keys) = match e {
+                            Entry::App(c) => (c.icon, tr(c.label), String::new(), tr("App"), c.keys.first().copied()),
+                            Entry::Tool { id, title, summary, toolset } => ("wrench", tr(title), format!("{id} · {summary}"), tr(toolset), None),
                         };
                         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &title));
+                        if let Some(k) = keys {
+                            let said = k.format(ui.ctx());
+                            ui.ctx().accesskit_node_builder(r.id, |n| n.set_keyboard_shortcut(said));
+                        }
                         icons::paint(
                             ui,
                             egui::Rect::from_min_size(rect.min + Vec2::new(8.0, 12.0), Vec2::splat(16.0)),
@@ -193,6 +196,10 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
                             egui::Rect::from_min_size(egui::pos2(rect.right() - tag_g.size().x - 18.0, rect.top() + 6.0), tag_g.size() + Vec2::new(10.0, 4.0));
                         ui.painter().rect_filled(tr_, t.r_sm(), t.raised);
                         ui.painter().galley(tr_.min + Vec2::new(5.0, 2.0), tag_g, t.text_dim);
+                        // Its keys, right-aligned before the tag, on the tag's line.
+                        if let Some(k) = keys {
+                            crate::keys::keycaps(ui, k, egui::pos2(tr_.left() - theme::space::SM, tr_.center().y));
+                        }
                         if r.clicked() {
                             chosen = Some(i);
                         }
@@ -210,9 +217,9 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
     }
     let Some(i) = chosen else { return };
     match ranked.get(i).map(|(_, e)| *e) {
-        Some(Entry::App(c, _, _)) => {
+        Some(Entry::App(c)) => {
             app.state.palette.open = false;
-            run_app_command(app, *c);
+            run_app_command(app, ctx, c.run);
         }
         Some(Entry::Tool { id, .. }) => {
             let id = id.to_string();
@@ -241,9 +248,32 @@ pub(crate) fn toggle(app: &mut CraftApp) {
     }
 }
 
-/// Runs one of the app's own commands, from the palette or the macOS menu bar.
-pub(crate) fn run_app_command(app: &mut CraftApp, c: AppCommand) {
+/// Runs one of the app's own commands, from the palette, its keys, a menu or the macOS menu bar.
+pub(crate) fn run_app_command(app: &mut CraftApp, ctx: &egui::Context, c: AppCommand) {
+    // What only a project's page has says so anywhere else.
+    // Away from one, nothing needs the person there either, which is what Go to what needs you says.
+    if commands::get(c).scope == commands::Scope::Project && c != AppCommand::NeedsYou && !commands::on_project(app) {
+        return app.toast(tr("Open a project first."), true);
+    }
     match c {
+        AppCommand::Palette => toggle(app),
+        AppCommand::Shortcuts => app.state.modal = Some(crate::state::Modal::Shortcuts),
+        AppCommand::ZoomIn | AppCommand::ZoomOut | AppCommand::ZoomReset => {
+            let zoom = ctx.zoom_factor();
+            let to = match c {
+                AppCommand::ZoomIn => zoom + 0.1,
+                AppCommand::ZoomOut => zoom - 0.1,
+                _ => 1.0,
+            };
+            app.set_ui_scale(ctx, to);
+        }
+        AppCommand::SideOverview | AppCommand::SideChecks => {
+            app.state.side_tab = if c == AppCommand::SideOverview { SideTab::Overview } else { SideTab::Checks };
+            panes::set_open(app, Pane::Side, true);
+        }
+        AppCommand::NextPane | AppCommand::PreviousPane => crate::keys::move_pane(app, ctx, c == AppCommand::NextPane),
+        AppCommand::FindInFeed => crate::find::open(app, ctx),
+        AppCommand::FocusPrompt => crate::project::focus_prompt(ctx),
         AppCommand::OpenFile => app.pick(Pick::OpenFile),
         AppCommand::OpenFolder => app.pick(Pick::OpenFolder),
         AppCommand::ToggleMode => {
@@ -266,14 +296,13 @@ pub(crate) fn run_app_command(app: &mut CraftApp, c: AppCommand) {
         }
         // The project screen puts the keyboard on the first thing that needs the person, or says
         // there's nothing (see `needs_you::ask_focus`).
-        AppCommand::NeedsYou if app.state.screen == Screen::Project && app.workspace.is_some() => app.state.focus_needs_you = true,
+        AppCommand::NeedsYou if commands::on_project(app) => app.state.focus_needs_you = true,
         AppCommand::NeedsYou => app.toast(tr("Nothing needs you right now."), false),
         AppCommand::RenameProject | AppCommand::DuplicateProject | AppCommand::ProjectLimits | AppCommand::ExportBuildReport | AppCommand::DeleteProject => {
             project_command(app, c)
         }
         AppCommand::FoldSidebar | AppCommand::ShowSidebar => panes::set_open(app, Pane::Sidebar, c == AppCommand::ShowSidebar),
-        // The side panel is a project's: away from one there is nothing to show.
-        AppCommand::FoldSidePanel | AppCommand::ShowSidePanel if app.state.screen != Screen::Project => app.toast(tr("Open a project first."), true),
+        // The side panel is a project's: away from one there is nothing to show (said above).
         AppCommand::FoldSidePanel | AppCommand::ShowSidePanel => panes::set_open(app, Pane::Side, c == AppCommand::ShowSidePanel),
     }
 }

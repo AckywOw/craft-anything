@@ -392,3 +392,35 @@ this build
 Not confirmed by the files that changed.
 Round
 The round under way in this build. A build is the first version and up to {fixes} rounds of fixes (Settings, Builds); it stops sooner once it is good enough, and notes you send add rounds.
+A project's page
+Close find
+Conversation
+Delete this project…
+Duplicate this project
+Export this project's build report
+Find in the conversation
+Go to the prompt box
+Go to what needs you
+Keyboard shortcuts
+Look
+Move to the next pane
+Move to the previous pane
+Next match
+No shortcut
+Panes
+Previous match
+Prompt box
+Rename this project…
+Reset the zoom to 100%
+Shortcut cancelled.
+Show the side panel's Checks
+Show the side panel's Overview
+That shortcut works on a project's page.
+This project's build limits…
+Two-step shortcuts start with {starter}: keep holding {modifier} and press the second key.
+Waiting for a second key…
+Zoom in
+Zoom out
+or
+{keys} pressed. Waiting for a second key.
+{n} of {total}

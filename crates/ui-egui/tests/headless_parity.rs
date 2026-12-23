@@ -195,6 +195,13 @@ const ACTIONS: &[Action] = &[
     a("Side panel › its tab, and the palette's Fold or Show the side panel", "fold a project's side panel away or show it again (over the feed in a narrow window)", UiOnly("window layout kept in this app's own preferences; project_show gives what the panel shows")),
     a("Sidebar and side panel › their edges", "make a pane wider or narrower, or give it its usual width", UiOnly("window layout kept in this app's own preferences")),
     a("Sidebar › Light, Dark", "the light or the dark theme, from the sidebar",  UiOnly("the Theme setting Settings has (settings_set theme also works)")),
+    a("Project feed › Find in the conversation", "find words in a project's conversation and bring each match into view", UiOnly("a way of reading this window; project_show gives every item's whole text to search")),
+    a("Keyboard › a command's keys, and two-step shortcuts", "run an app command from the keyboard, as the palette and menus do", UiOnly("keys of this window; each command's action has its own row here")),
+    a("Keyboard › F6, Shift+F6", "move the keyboard between a project page's panes", UiOnly("keyboard focus in this window")),
+    a("Keyboard › Go to the prompt box, and typing with nothing focused", "put the keyboard in the project's prompt box", UiOnly("keyboard focus in this window; send_message sends a message")),
+    a("Palette › Zoom in, Zoom out, Reset the zoom", "make everything in the window bigger or smaller", UiOnly("the window's zoom, kept in this app's own preferences")),
+    a("Palette › Show the side panel's Overview, Checks", "open the side panel on one of its tabs", UiOnly("window layout; project_show gives what the panel shows")),
+    a("Keyboard shortcuts", "list every command's keys", UiOnly("a view of this window's keys; each command's action has its own row here")),
 ];
 
 /// `CraftApp` methods that aren't person-facing actions: callbacks, polling, drawing, helpers.

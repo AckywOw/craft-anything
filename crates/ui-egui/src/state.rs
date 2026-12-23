@@ -435,6 +435,8 @@ pub enum Modal {
     PinRename(PathBuf, u32),
     /// Remove a pin? (Its copy can't be brought back.)
     PinDelete(PathBuf, u32),
+    /// The keyboard shortcuts, from the command table (`crate::commands`).
+    Shortcuts,
 }
 
 /// The command palette.
@@ -534,6 +536,10 @@ pub struct UiState {
     /// "Go to what needs you" was asked for: the project screen puts the keyboard there next.
     #[serde(skip)]
     pub focus_needs_you: bool,
+    /// The keyboard's own state: a two-step shortcut half pressed, the panes the keyboard moves
+    /// between, the find bar, and what was last said about them (`crate::keys`).
+    #[serde(skip)]
+    pub keys: crate::keys::Live,
     /// What the Pin dialog is choosing.
     #[serde(skip)]
     pub pin_draft: crate::pins::PinDraft,
@@ -778,6 +784,7 @@ impl Default for UiState {
             just_ask: false,
             plan_height: None,
             focus_needs_you: false,
+            keys: Default::default(),
             pin_draft: Default::default(),
             answers: BTreeMap::new(),
             plugin_form: PluginForm::default(),

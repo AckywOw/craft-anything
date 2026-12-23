@@ -1643,11 +1643,21 @@ const FOCUS_PROMPT: &str = "project-focus-prompt";
 /// How far down the composer the prompt box ends, measured each frame.
 const PROMPT_BOX_BOTTOM: &str = "project-prompt-box-bottom";
 
+/// Gives the project's prompt box the keyboard. Asked before the box is drawn, it takes it in the
+/// same frame (and reads that frame's typing); asked after, on the next.
+pub(crate) fn focus_prompt(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FOCUS_PROMPT), true));
+}
+
+/// How far one press of an arrow key scrolls the conversation while it has the keyboard.
+const FEED_STEP: f32 = 48.0;
+
 pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     let Some(ws) = app.workspace.clone() else {
         app.state.screen = Screen::Home;
         return;
     };
+    crate::find::update(app);
     // What its builds took and used, saved in the project: loaded when it is first shown and
     // refreshed when it is reopened by `open_workspace_mode`. A run this app owns keeps the live
     // clock and tally; a stale saved read must not replace them.
@@ -1743,14 +1753,42 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // prompt box alone fills), the feed keeps their whole cards.
         let in_region: Vec<String> = if region_cap > 0.0 { pending.iter().map(|p| p.request.id.clone()).collect() } else { Vec::new() };
         ui.data_mut(|d| d.insert_temp(egui::Id::unique(("needs-you-in-region", &ws.root)), in_region));
-        let rest = Vec2::new(width, feed_h);
+        let mut rest = Vec2::new(width, feed_h);
+        // The find bar, while it's open, over the conversation: its own row, covering none of it.
+        if app.state.keys.find.is_some() {
+            let used = crate::find::bar(app, ui, egui::Rect::from_min_size(ui.cursor().min, rest));
+            let taken = (used + theme::space::XS).min(rest.y - MIN_FEED_HEIGHT).max(0.0);
+            ui.add_space(taken);
+            rest.y -= taken;
+        }
         // "Jump to latest" was used on the frame before: scroll to the end, where the feed
         // sticks again.
         let jump_id = egui::Id::unique(("feed-jump", &ws.root));
         let jump = ui.data_mut(|d| d.remove_temp::<bool>(jump_id)).unwrap_or(false);
+        // The conversation as a whole is a place for the keyboard (F6 lands on it): from there the
+        // arrow keys, Page Up and Page Down, Home and End scroll it, and Tab goes into it.
+        let feed_rect = egui::Rect::from_min_size(ui.cursor().min, rest);
+        let feed_pane = ui.interact(feed_rect, crate::keys::feed_id(), egui::Sense::focusable_noninteractive());
+        let conversation = tr("Conversation");
+        feed_pane.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, &conversation));
+        let scroll_by = if feed_pane.has_focus() {
+            ui.memory_mut(|m| m.set_focus_lock_filter(feed_pane.id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
+            ui.input(|i| {
+                let lines = f32::from(i8::from(i.key_pressed(egui::Key::ArrowUp)) - i8::from(i.key_pressed(egui::Key::ArrowDown)));
+                let pages = f32::from(i8::from(i.key_pressed(egui::Key::PageUp)) - i8::from(i.key_pressed(egui::Key::PageDown)));
+                let ends = f32::from(i8::from(i.key_pressed(egui::Key::Home)) - i8::from(i.key_pressed(egui::Key::End)));
+                // Home and End: further than any conversation is long; the scroll stops at its end.
+                lines * FEED_STEP + pages * rest.y * 0.9 + ends * 1.0e7
+            })
+        } else {
+            0.0
+        };
         let feed_area = ui.allocate_ui_with_layout(rest, egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_min_height(rest.y);
             egui::ScrollArea::vertical().min_scrolled_height(0.0).max_height(rest.y).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+                if scroll_by != 0.0 {
+                    ui.scroll_with_delta(Vec2::new(0.0, scroll_by));
+                }
                 ui.horizontal(|ui| {
                     ui.add_space(pad);
                     ui.vertical(|ui| {
@@ -1764,6 +1802,8 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             })
         });
         let view = feed_area.inner.inner_rect;
+        crate::widgets::focus_ring(ui, &feed_pane, view.shrink(1.0));
+        crate::keys::region(app, crate::keys::Region::Feed, view);
         let below = feed_area.inner.content_size.y - feed_area.inner.state.clamped_offset().y - view.height();
         if below > view.height() * feed_view::JUMP_AWAY {
             let used = feed_view::jump_button(ui, view, jump_id.with("button"));
@@ -1798,28 +1838,28 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             let registry = app.engine.registry();
             let effects = |id: &str| registry.get(id).map(|s| s.effects);
             let drafts = &mut app.state.answers;
-            let out = ui
-                .horizontal_top(|ui| {
-                    ui.add_space(pad);
-                    ui.vertical(|ui| {
-                        ui.set_width(max_w);
-                        crate::needs_you::region(
-                            ui,
-                            crate::needs_you::Region {
-                                root: &ws.root,
-                                pending: &pending,
-                                open_questions: &unknowns,
-                                plan: steps.as_deref().map(|steps| crate::needs_you::Plan { steps, running }),
-                                max_height: region_cap,
-                                sending: &sending,
-                                effects: &effects,
-                                drafts,
-                            },
-                        )
-                    })
-                    .inner
+            let region_drawn = ui.horizontal_top(|ui| {
+                ui.add_space(pad);
+                ui.vertical(|ui| {
+                    ui.set_width(max_w);
+                    crate::needs_you::region(
+                        ui,
+                        crate::needs_you::Region {
+                            root: &ws.root,
+                            pending: &pending,
+                            open_questions: &unknowns,
+                            plan: steps.as_deref().map(|steps| crate::needs_you::Plan { steps, running }),
+                            max_height: region_cap,
+                            sending: &sending,
+                            effects: &effects,
+                            drafts,
+                        },
+                    )
                 })
-                .inner;
+                .inner
+            });
+            crate::keys::region(app, crate::keys::Region::NeedsYou, region_drawn.response.rect);
+            let out = region_drawn.inner;
             let before = ui.data(|d| d.get_temp::<f32>(region_id));
             if before.is_none_or(|h| (h - out.height).abs() > 0.5) {
                 ui.ctx().request_discard("what needs the person changed height");
@@ -1850,6 +1890,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             ui.ctx().request_discard("the project draft changed height");
         }
         chat::remember_composer_height(ui, comp_id, comp_h, r.content_size.y);
+        crate::keys::region(app, crate::keys::Region::Prompt, r.inner_rect);
         // The layout regressions check the composer's own viewport, not only the window.
         ui.data_mut(|d| {
             d.insert_temp(text_id, r.inner);
@@ -2296,7 +2337,13 @@ fn draw_items(
     let mut arrivals = ctx.data_mut(|d| d.remove_temp::<feed_view::Arrivals>(arrivals_id)).unwrap_or_default();
     arrivals.begin(ctx, items);
     let in_region = ctx.data(|d| d.get_temp::<Vec<String>>(egui::Id::unique(("needs-you-in-region", &ws.root)))).unwrap_or_default();
+    let (find, found, reveal) = crate::find::targets(app);
     let mut pass = Pass {
+        find,
+        found,
+        reveal,
+        revealed: false,
+        moving_run: false,
         in_region,
         t: Tokens::get(ctx),
         advanced,
@@ -2325,6 +2372,11 @@ fn draw_items(
     }
     heights.heights = pass.kept;
     app.feed_heights = heights;
+    if pass.revealed
+        && let Some(f) = app.state.keys.find.as_mut()
+    {
+        f.reveal = false;
+    }
     ctx.data_mut(|d| d.insert_temp(arrivals_id, pass.arrivals));
     questions_up_to(app, ui, usize::MAX);
 }
@@ -2337,6 +2389,14 @@ thread_local! {
 
 /// One frame's drawing of the feed.
 struct Pass<'a> {
+    /// The item of the find bar's match shown (`crate::find`), every item with a match (sorted),
+    /// and whether the match shown is still to be brought into view; it was, this frame.
+    find: Option<usize>,
+    found: Vec<usize>,
+    reveal: bool,
+    revealed: bool,
+    /// The items being drawn are in a run of work still opening or folding.
+    moving_run: bool,
     /// The waiting requests "Needs you" shows (by request id): each is one compact row here.
     in_region: Vec<String>,
     t: Tokens,
@@ -2386,6 +2446,10 @@ impl Pass<'_> {
         let ctx = ui.ctx().clone();
         // Keyed on the run's first item, so it stays with the run when items before it go.
         let fold = egui::Id::unique(("feed-work", &ws.root, &first));
+        // The find bar's match is in it: it opens to show it.
+        if self.reveal && self.find.is_some_and(|i| run.contains(&i)) {
+            ctx.data_mut(|d| d.insert_temp(fold, true));
+        }
         let open = ctx.data(|d| d.get_temp::<bool>(fold)).unwrap_or(false);
         let summary = feed_view::summary(items, &run, self.advanced);
         let key = (first.clone(), true);
@@ -2440,9 +2504,11 @@ impl Pass<'_> {
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         body.set_clip_rect(ui.clip_rect().intersect(egui::Rect::from_min_size(top, Vec2::new(self.width, reached))));
+        self.moving_run = true;
         for i in run {
             self.item(app, &mut body, ws, items, i);
         }
+        self.moving_run = false;
         ctx.data_mut(|d| d.insert_temp(full, body.min_rect().height()));
         if reached > 0.0 {
             ui.advance_cursor_after_rect(egui::Rect::from_min_size(top, Vec2::new(self.width, reached)));
@@ -2467,13 +2533,20 @@ impl Pass<'_> {
             _ => false,
         };
         let prose = egui::Id::unique(("feed-prose", &ws.root, &id));
+        let target = self.find == Some(i);
+        // The find bar's match may be past where a long message is cut: it is shown whole.
+        if target && self.reveal && matches!(item, FeedItem::Agent { .. }) {
+            ui.data_mut(|d| d.insert_temp(prose.with("open"), true));
+        }
         let open = ui.data(|d| d.get_temp::<bool>(prose.with("open"))).unwrap_or(false);
         let shown = u8::from(open) | (u8::from(named) << 1);
         let key = (id.clone(), false);
-        // The last item may still be growing.
-        if self.skip(ui, &key, size_mark(item, shown).filter(|_| i + 1 < items.len())) {
+        // The last item may still be growing; the match to bring into view is drawn.
+        if !(target && self.reveal) && self.skip(ui, &key, size_mark(item, shown).filter(|_| i + 1 < items.len())) {
             return;
         }
+        // Behind the item: a mark on one holding a find match, stronger on the match shown.
+        let backdrop = self.found.binary_search(&i).is_ok().then(|| ui.painter().add(egui::Shape::Noop));
         #[cfg(test)]
         ITEMS_LAID_OUT.with(|n| n.set(n.get() + 1));
         let t = self.t;
@@ -2573,6 +2646,20 @@ impl Pass<'_> {
         // A message folding or unfolding is between heights: neither is the one to remember.
         if !moving && let Some(m) = size_mark(item, shown) {
             self.kept.insert(key, (m, drawn.response.rect.height()));
+        }
+        if let Some(idx) = backdrop {
+            let rect = drawn.response.rect.expand2(Vec2::new(theme::space::XS, theme::space::XXS));
+            let shape = if target {
+                egui::epaint::RectShape::new(rect, t.radius_sm, t.accent_soft, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Outside)
+            } else {
+                egui::epaint::RectShape::filled(rect, t.radius_sm, t.accent_soft.gamma_multiply(0.45))
+            };
+            ui.painter().set(idx, shape);
+        }
+        // Brought into view once it is drawn at its full height.
+        if target && self.reveal && !moving && !self.moving_run {
+            ui.scroll_to_rect(drawn.response.rect, Some(egui::Align::Center));
+            self.revealed = true;
         }
         ui.add_space(chat::MESSAGE_GAP);
     }

@@ -15,6 +15,7 @@ pub static ICONS: &[(&str, &[u8])] = &[
     ("cable", include_bytes!("../../../assets/icons/cable.svg")),
     ("check", include_bytes!("../../../assets/icons/check.svg")),
     ("chevron-down", include_bytes!("../../../assets/icons/chevron-down.svg")),
+    ("chevron-left", include_bytes!("../../../assets/icons/chevron-left.svg")),
     ("chevron-right", include_bytes!("../../../assets/icons/chevron-right.svg")),
     ("chevron-up", include_bytes!("../../../assets/icons/chevron-up.svg")),
     ("circle-help", include_bytes!("../../../assets/icons/circle-help.svg")),
@@ -47,6 +48,7 @@ pub static ICONS: &[(&str, &[u8])] = &[
     ("house", include_bytes!("../../../assets/icons/house.svg")),
     ("info", include_bytes!("../../../assets/icons/info.svg")),
     ("key-round", include_bytes!("../../../assets/icons/key-round.svg")),
+    ("keyboard", include_bytes!("../../../assets/icons/keyboard.svg")),
     ("layers", include_bytes!("../../../assets/icons/layers.svg")),
     ("link", include_bytes!("../../../assets/icons/link.svg")),
     ("list-checks", include_bytes!("../../../assets/icons/list-checks.svg")),
@@ -93,4 +95,6 @@ pub static ICONS: &[(&str, &[u8])] = &[
     ("wrench", include_bytes!("../../../assets/icons/wrench.svg")),
     ("x", include_bytes!("../../../assets/icons/x.svg")),
     ("zap", include_bytes!("../../../assets/icons/zap.svg")),
+    ("zoom-in", include_bytes!("../../../assets/icons/zoom-in.svg")),
+    ("zoom-out", include_bytes!("../../../assets/icons/zoom-out.svg")),
 ];
