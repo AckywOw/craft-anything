@@ -20,6 +20,7 @@ pub mod feed_view;
 pub mod find;
 pub mod first_run;
 pub mod folders;
+pub mod follow_ups;
 pub mod game_files;
 pub mod glossary;
 pub mod home;
@@ -133,6 +134,7 @@ pub const USED_ICONS: &[&str] = &[
     "lightbulb",
     "link",
     "list-checks",
+    "list-end",
     "list-todo",
     "list-tree",
     "lock",
@@ -691,6 +693,9 @@ pub struct CraftApp {
     /// why they couldn't be read: read when the project is first shown, and again when it is
     /// reopened or one of its rounds ends (`project_side`).
     pub rounds: std::collections::HashMap<PathBuf, Result<Vec<craft_anything_engine::workspace::rounds::RoundRecord>, String>>,
+    /// The requests lined up to run after each project's build, as read, why they wait, and the
+    /// changes on their way (`follow_ups`).
+    pub follow_ups: follow_ups::FollowUps,
     /// Make's estimate of a build's time and cost (`make_estimate`), asked of
     /// `project_build_estimate` on a worker for the kind and builder chosen.
     pub make_estimate: make_estimate::MakeEstimate,
@@ -933,6 +938,7 @@ impl CraftApp {
             start_after_pictures: None,
             usage: Default::default(),
             rounds: Default::default(),
+            follow_ups: Default::default(),
             make_estimate: Default::default(),
             stall_after: project_side::STALL_AFTER,
             session_usage: Default::default(),
@@ -1543,6 +1549,12 @@ impl CraftApp {
             ("project_rename" | "project_duplicate" | "project_delete", r) => self.managed(tool, r),
             (craft_anything_engine::tools::project_rounds::REPORT_TOOL, r) => self.build_report_done(r),
             (craft_anything_engine::tools::project_rounds::ESTIMATE_TOOL, r) => self.make_estimate.done(job, r),
+            (
+                craft_anything_engine::tools::follow_up_tools::ADD_TOOL
+                | craft_anything_engine::tools::follow_up_tools::REMOVE_TOOL
+                | craft_anything_engine::tools::follow_up_tools::LIST_TOOL,
+                r,
+            ) => self.follow_up_done(job, params, r),
             // The tool changed the session's plugin list; take it, so saving settings keeps it.
             ("plugins_add" | "plugins_remove", Ok(_)) => {
                 if let Some(s) = self.engine.try_session() {

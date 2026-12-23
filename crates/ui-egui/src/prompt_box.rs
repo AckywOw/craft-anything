@@ -41,6 +41,9 @@ pub struct PromptBox<'a> {
     pub stopping: bool,
     /// Show the send button (the Make screen has its own big Start button).
     pub send: bool,
+    /// "Queue for after" beside Send, while a build runs (`crate::follow_ups`): `None` when it
+    /// can take what is in the box, else why not (the button is then off, and says why).
+    pub queue: Option<Option<String>>,
     /// A sent message is still waiting and can be taken back: Up at the start of the box asks for it.
     pub recall: bool,
     /// Earlier prompts, oldest first, for Up and Down; read only when a key asks for them.
@@ -137,6 +140,8 @@ pub struct PromptOut {
     /// Ctrl+V with something other than text on the clipboard, where the box takes pictures.
     pub paste: bool,
     pub stop: bool,
+    /// "Queue for after" was pressed, with something it can take.
+    pub queue: bool,
     /// Up was pressed at the start of the box while a message could be taken back.
     pub recall: bool,
     /// The attachment to remove.
@@ -299,35 +304,55 @@ pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBo
                 {
                     out.attach = true;
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if b.send {
-                        let ready = !text.trim().is_empty();
-                        if send_button(ui, ready).clicked() && ready {
-                            out.send = true;
-                        }
-                    }
-                    // Named, not a bare icon: the hint says "press Pause", so the button says Pause.
-                    // A build's Pause keeps its work for Continue (the engine's `rebuild_stop`), so it
-                    // shows a pause sign and says so; an answer's Stop ends it, with a stop sign.
-                    if let Some(name) = b.stop_button {
-                        let pause = name == "Pause";
-                        // Only a build waits to stop (`stopping`); an answer stops at once.
-                        let label = if b.stopping { "Pausing…" } else { name };
-                        let icon = if pause { Meaning::Pause } else { Meaning::Stop };
-                        let button = widgets::secondary(ui, Some(icon.icon()), label);
-                        let button =
-                            if pause { button.on_hover_text(tr("Pauses the build. Its work so far is kept, and Continue carries it on.")) } else { button };
-                        if button.clicked() && !b.stopping {
-                            out.stop = true;
-                        }
-                    }
-                    // The hint takes the room the buttons leave, and is cut short in a narrow box
-                    // rather than pushing Send out of it.
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let hint = RichText::new(tr("Enter to send · Shift+Enter for a new line")).size(theme::CAPTION).color(t.text_faint);
-                        ui.add(egui::Label::new(hint).truncate());
-                    });
+                // The buttons at the end are measured first and drawn left to right after the
+                // hint, so the keyboard meets them in the order they are seen. The hint takes the
+                // room they leave and is cut short in a narrow box, then "Queue for after" keeps
+                // only its icon, rather than pushing Send out of it.
+                let gap = ui.spacing().item_spacing.x;
+                // Named, not a bare icon: the hint says "press Pause", so the button says Pause.
+                // A build's Pause keeps its work for Continue (the engine's `rebuild_stop`), so it
+                // shows a pause sign and says so; an answer's Stop ends it, with a stop sign.
+                // Only a build waits to stop (`stopping`); an answer stops at once.
+                let stop = b.stop_button.map(|name| {
+                    let icon = if name == "Pause" { Meaning::Pause } else { Meaning::Stop };
+                    (name == "Pause", if b.stopping { "Pausing…" } else { name }, icon)
                 });
+                let stop_w =
+                    stop.map_or(0.0, |(_, label, icon)| widgets::Button::new(widgets::ButtonKind::Secondary, label).icon(Some(icon.icon())).width(ui) + gap);
+                let send_w = if b.send { SEND_SIZE + gap } else { 0.0 };
+                let queue_full = b
+                    .queue
+                    .as_ref()
+                    .map_or(0.0, |_| widgets::Button::new(widgets::ButtonKind::Secondary, QUEUE).icon(Some(Meaning::Queue.icon())).width(ui) + gap);
+                let room = ui.available_width();
+                let queue_icon_only = b.queue.is_some() && room < stop_w + queue_full + send_w + MIN_HINT;
+                let queue_w = if queue_icon_only { theme::ControlSize::Medium.height() + gap } else { queue_full };
+                let hint_w = (room - stop_w - queue_w - send_w - gap).max(0.0);
+                ui.allocate_ui_with_layout(egui::vec2(hint_w, 0.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_width(hint_w);
+                    let hint = RichText::new(tr("Enter to send · Shift+Enter for a new line")).size(theme::CAPTION).color(t.text_faint);
+                    ui.add(egui::Label::new(hint).truncate());
+                });
+                if let Some((pause, label, icon)) = stop {
+                    let button = widgets::secondary(ui, Some(icon.icon()), label);
+                    let button =
+                        if pause { button.on_hover_text(tr("Pauses the build. Its work so far is kept, and Continue carries it on.")) } else { button };
+                    if button.clicked() && !b.stopping {
+                        out.stop = true;
+                    }
+                }
+                if let Some(why_not) = &b.queue
+                    && queue_button(ui, queue_icon_only, why_not.as_deref()).clicked()
+                    && why_not.is_none()
+                {
+                    out.queue = true;
+                }
+                if b.send {
+                    let ready = !text.trim().is_empty();
+                    if send_button(ui, ready).clicked() && ready {
+                        out.send = true;
+                    }
+                }
             });
         })
     });
@@ -414,9 +439,40 @@ fn cursor_to_end(ctx: &egui::Context, id: egui::Id, text: &str) {
 }
 
 /// Send: an app-colour square once there's something to send, a quiet one before.
+/// The send button's side.
+const SEND_SIZE: f32 = 32.0;
+/// The least room the hint keeps before "Queue for after" gives up its words.
+const MIN_HINT: f32 = 48.0;
+/// The queue button's label: its words, and the start of its name.
+pub const QUEUE: &str = "Queue for after";
+
+/// "Queue for after", with its words or, in a narrow box, only its icon; off, with why not as its
+/// tooltip and description, when `why_not` is given.
+fn queue_button(ui: &mut Ui, icon_only: bool, why_not: Option<&str>) -> egui::Response {
+    let enabled = why_not.is_none();
+    let tip = match why_not {
+        Some(why) => why.to_string(),
+        None => tr("Runs as your next request when this build finishes."),
+    };
+    let resp = if icon_only {
+        let named = format!("{}: {}", tr(QUEUE), tip);
+        ui.add_enabled_ui(enabled, |ui| icons::button(ui, Meaning::Queue.icon(), theme::ControlSize::Medium, false, &named)).inner
+    } else {
+        ui.add(widgets::Button::new(widgets::ButtonKind::Secondary, QUEUE).icon(Some(Meaning::Queue.icon())).enabled(enabled)).on_hover_text(&tip)
+    };
+    let described = tip.clone();
+    ui.ctx().accesskit_node_builder(resp.id, |n| {
+        n.set_description(described);
+        if !enabled {
+            n.set_disabled();
+        }
+    });
+    if enabled { resp } else { resp.on_disabled_hover_text(tip) }
+}
+
 fn send_button(ui: &mut Ui, ready: bool) -> egui::Response {
     let t = Tokens::get(ui.ctx());
-    let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(32.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(SEND_SIZE), egui::Sense::click());
     let fill = if ready { crate::theme::mix(t.accent, t.accent_hover, widgets::hover_t(ui, &resp)) } else { t.raised };
     ui.painter().rect_filled(rect, t.radius, fill);
     icons::paint(ui, rect, crate::icons::Meaning::Send.icon(), theme::icon::MD, if ready { t.on_accent } else { t.text_faint });
@@ -498,6 +554,7 @@ mod tests {
                             stop_button: None,
                             stopping: false,
                             send: true,
+                            queue: None,
                             recall: false,
                             history: None,
                             font_size: 14.0,
@@ -570,6 +627,7 @@ mod tests {
                     stop_button: None,
                     stopping: false,
                     send: true,
+                    queue: None,
                     recall: false,
                     history: None,
                     font_size: 14.0,
@@ -604,6 +662,7 @@ mod tests {
                         stop_button: None,
                         stopping: false,
                         send: true,
+                        queue: None,
                         recall: false,
                         history: None,
                         font_size: 14.0,
@@ -688,6 +747,7 @@ mod tests {
                         stop_button: Some("Pause"),
                         stopping: self.stopping,
                         send: true,
+                        queue: None,
                         recall: false,
                         history: None,
                         font_size: 14.0,

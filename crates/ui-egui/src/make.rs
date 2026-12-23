@@ -291,6 +291,7 @@ fn request_box(app: &mut CraftApp, ui: &mut Ui, hint: &str, attach: Option<&str>
             stop_button: None,
             stopping: false,
             send: false,
+            queue: None,
             recall: false,
             history: None,
             font_size: theme::LEAD,

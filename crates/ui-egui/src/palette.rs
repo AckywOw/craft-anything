@@ -32,6 +32,8 @@ pub enum AppCommand {
     /// Make, with the sample requests in view (`crate::samples`).
     TrySample,
     NeedsYou,
+    /// Line up what is in the prompt box to run after the build (`crate::follow_ups`).
+    QueueFollowUp,
     /// The open project's rare actions, as its page's More menu has them.
     RenameProject,
     DuplicateProject,
@@ -307,6 +309,7 @@ pub(crate) fn run_app_command(app: &mut CraftApp, ctx: &egui::Context, c: AppCom
         // there's nothing (see `needs_you::ask_focus`).
         AppCommand::NeedsYou if commands::on_project(app) => app.state.focus_needs_you = true,
         AppCommand::NeedsYou => app.toast(tr("Nothing needs you right now."), false),
+        AppCommand::QueueFollowUp => app.queue_follow_up(),
         AppCommand::RenameProject | AppCommand::DuplicateProject | AppCommand::ProjectLimits | AppCommand::ExportBuildReport | AppCommand::DeleteProject => {
             project_command(app, c)
         }

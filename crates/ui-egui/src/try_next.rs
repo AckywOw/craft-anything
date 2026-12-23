@@ -6,7 +6,8 @@
 //! They are one line in "Needs you" (`crate::needs_you`): "Try next", a chip for each, and a
 //! button that puts them away. They show only while no build runs, nothing waits on the person
 //! and the prompt box is empty. A chip writes its request into the prompt box and gives it the
-//! keyboard; nothing is sent. Sending anything, typing in the box or the close button puts them
+//! keyboard; nothing is sent. Nor do they show while requests are queued for after the build: the
+//! person has already said what comes next. Sending anything, typing in the box or the close button puts them
 //! away until a newer round, kept per project in [`crate::state::UiState::try_next_put_away`].
 
 use crate::CraftApp;
@@ -27,11 +28,12 @@ fn latest_round(app: &mut CraftApp, root: &Path) -> u32 {
 }
 
 /// The suggestions to show in the open project now: none while a build runs, while something
-/// waits on the person (`waiting`), while the prompt box holds anything or asks questions, and
-/// once they were put away for the newest round.
+/// waits on the person (`waiting`), while the prompt box holds anything or asks questions, while
+/// the person has lined up what comes next (`crate::follow_ups`), and once they were put away for
+/// the newest round.
 pub fn shown(app: &mut CraftApp, ws: &Workspace, waiting: bool) -> Vec<Suggestion> {
     let typed = !app.state.project_input.trim().is_empty() || !app.state.project_attachments.is_empty();
-    if waiting || typed || app.state.just_ask || app.running() {
+    if waiting || typed || app.state.just_ask || app.running() || !crate::follow_ups::items(app, &ws.root).is_empty() {
         return Vec::new();
     }
     let round = latest_round(app, &ws.root);

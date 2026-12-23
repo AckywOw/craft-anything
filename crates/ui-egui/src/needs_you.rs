@@ -2,10 +2,11 @@
 //! scrolls away. It holds what waits on the person, the most urgent first: each approval the build
 //! is held on, with what exactly is asked, one plain sentence on what it does, a risk level and the
 //! same three choices as its card in the feed; each question in the feed, with the way to its card;
-//! then the builder's open questions, each with "Answer" and "You decide". A plan above them folds
-//! to one line. With nothing waiting, once a build has finished, it holds the suggested next
-//! requests instead (`crate::try_next`). With none of these it takes no space, and the plan is
-//! drawn above the prompt box as before.
+//! then the builder's open questions, each with "Answer" and "You decide"; then the requests the
+//! person queued for after the build (`crate::follow_ups`), one line that opens to the list. A plan
+//! above them folds to one line. With nothing waiting or queued, once a build has finished, it
+//! holds the suggested next requests instead (`crate::try_next`). With none of these it takes no
+//! space, and the plan is drawn above the prompt box as before.
 //!
 //! Its height is capped at [`SHARE`] of the centre pane; past that its own content scrolls, so the
 //! prompt box is never pushed out of the window. Nothing in it takes the keyboard by itself: what
@@ -268,19 +269,23 @@ enum Focus {
     Entry(FeedId),
     /// The open questions' line.
     Unknowns,
+    /// The queued requests' line.
+    Queued,
     /// The first suggested next request.
     TryNext,
 }
 
 /// Asks the region to put the keyboard on its first entry on its next frame ("Go to what needs
-/// you"): the most urgent request, else the open questions' line, else the first suggested next
-/// request (`try_next`: some are shown). Answers whether there was anything to go to.
-pub fn ask_focus(ctx: &egui::Context, root: &std::path::Path, feed: &Feed, open_questions: &[String], try_next: bool) -> bool {
+/// you"): the most urgent request, else the open questions' line, else the queued requests' line
+/// (`queued`: some wait), else the first suggested next request (`try_next`: some are shown).
+/// Answers whether there was anything to go to.
+pub fn ask_focus(ctx: &egui::Context, root: &std::path::Path, feed: &Feed, open_questions: &[String], queued: bool, try_next: bool) -> bool {
     let to = pending(feed)
         .into_iter()
         .next()
         .map(|p| Focus::Entry(p.id))
         .or_else(|| (!open_questions.is_empty()).then_some(Focus::Unknowns))
+        .or_else(|| queued.then_some(Focus::Queued))
         .or_else(|| try_next.then_some(Focus::TryNext));
     let any = to.is_some();
     if any {
@@ -354,8 +359,35 @@ pub struct Out {
     pub put_away: bool,
     /// The plan's fold control was pressed (between builds).
     pub fold_plan: bool,
+    /// What was pressed on the queued requests.
+    pub queued: QueuedOut,
     /// The height the region took, frame and all.
     pub height: f32,
+}
+
+/// The requests lined up for after the build (`crate::follow_ups`), as the region shows them.
+pub struct Queued<'a> {
+    /// The next first.
+    pub items: &'a [craft_anything_engine::workspace::follow_ups::FollowUp],
+    /// Why they wait, in a few words, when no build runs; `None` while one does.
+    pub held: Option<String>,
+    /// The prompt box holds something, which Edit would mix them with.
+    pub box_full: bool,
+    /// A change is on its way: the buttons wait for it.
+    pub changing: bool,
+    /// Why the list couldn't be read, if it couldn't.
+    pub error: Option<&'a str>,
+}
+
+/// What the person pressed on the queued requests this frame.
+#[derive(Default)]
+pub struct QueuedOut {
+    /// Edit: this one's words go back into the prompt box.
+    pub edit: Option<u32>,
+    /// Remove this one.
+    pub remove: Option<u32>,
+    /// Send now: the first one starts.
+    pub send_now: bool,
 }
 
 /// What the region is drawn from.
@@ -367,6 +399,8 @@ pub struct Region<'a> {
     pub open_questions: &'a [String],
     /// The suggested next requests, shown only when nothing is pending (`crate::try_next::shown`).
     pub suggestions: &'a [craft_anything_engine::workspace::rounds::Suggestion],
+    /// The requests lined up for after the build, when there are any (or the list is unreadable).
+    pub queued: Option<Queued<'a>>,
     /// Shown as one line while a request waits; without one the plan stays pinned as before.
     pub plan: Option<Plan<'a>>,
     /// The most it may take, frame and all.
@@ -383,7 +417,7 @@ pub struct Region<'a> {
 /// framed box whose content slides up once when it arrives ([`Motion::Tray`]); with only open
 /// questions it is one quiet line, which opens in place.
 pub fn region(ui: &mut Ui, r: Region) -> Out {
-    let Region { root, pending, open_questions, suggestions, plan, max_height, sending, effects, drafts } = r;
+    let Region { root, pending, open_questions, suggestions, queued, plan, max_height, sending, effects, drafts } = r;
     let ctx = ui.ctx().clone();
     let t = Tokens::get(&ctx);
     let mut out = Out::default();
@@ -419,8 +453,16 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
                 if !open_questions.is_empty() {
                     out.draft = unknowns(ui, root, open_questions, focus == Some(Focus::Unknowns), &mut Vec::new(), &t);
                 }
-                if !suggestions.is_empty() {
+                if let Some(q) = &queued {
                     if !open_questions.is_empty() {
+                        ui.add_space(theme::space::XS);
+                        widgets::divider(ui);
+                        ui.add_space(theme::space::XS);
+                    }
+                    out.queued = queued_requests(ui, root, q, focus == Some(Focus::Queued), &mut Vec::new(), &t);
+                }
+                if !suggestions.is_empty() {
+                    if !open_questions.is_empty() || queued.is_some() {
                         ui.add_space(theme::space::XS);
                         widgets::divider(ui);
                         ui.add_space(theme::space::XS);
@@ -497,6 +539,13 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
                 ui.add_space(theme::space::SM);
                 widgets::divider(ui);
                 out.draft = unknowns(ui, root, open_questions, focus == Some(Focus::Unknowns), &mut cuts, &t);
+                cuts.push(ui.min_rect().bottom());
+            }
+            // What the person already asked to come next, under what needs them now.
+            if let Some(q) = &queued {
+                ui.add_space(theme::space::SM);
+                widgets::divider(ui);
+                out.queued = queued_requests(ui, root, q, focus == Some(Focus::Queued), &mut cuts, &t);
                 cuts.push(ui.min_rect().bottom());
             }
             bring_focus_into_view(ui);
@@ -576,7 +625,7 @@ fn entry(ui: &mut Ui, root: &std::path::Path, p: &Pending, asked: Asked, e: Entr
     }
     let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(first);
     let title = if approval { title(r, asked) } else { r.title.clone() };
-    let head = disclosure(ui, &title, open, false, t);
+    let head = disclosure(ui, &title, open, None, t);
     cuts.push(head.rect.bottom());
     // The exact command, file or address, once: under the title, unless the title says it.
     let what = subject(r).filter(|what| approval && !title.contains(what.as_str()));
@@ -706,7 +755,7 @@ fn unknowns(ui: &mut Ui, root: &std::path::Path, questions: &[String], focus: bo
     let open_id = key(root, "unknowns-open");
     let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
     let words = if questions.len() == 1 { tr("1 open question") } else { trf("{n} open questions", &[("n", &questions.len().to_string())]) };
-    let head = disclosure(ui, &words, open, true, t);
+    let head = disclosure(ui, &words, open, Some(Meaning::Question.icon()), t);
     if focus {
         head.request_focus();
         head.scroll_to_me(None);
@@ -800,6 +849,115 @@ fn unknown_list(ui: &mut Ui, root: &std::path::Path, questions: &[String], cuts:
     out
 }
 
+/// The requests lined up for after the build as one quiet line, "Queued (n)", that opens in place
+/// to the list: each one's first line (the whole request in its tooltip and its name), with Edit
+/// and Remove. When they wait for the person, why, and "Send now", stay under the line, open or
+/// not. `focus`: the keyboard was asked to come to the line.
+fn queued_requests(ui: &mut Ui, root: &std::path::Path, q: &Queued, focus: bool, cuts: &mut Vec<f32>, t: &Tokens) -> QueuedOut {
+    let mut out = QueuedOut::default();
+    let open_id = key(root, "queued-open");
+    let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    let words = trf("Queued ({n})", &[("n", &q.items.len().to_string())]);
+    let head = disclosure(ui, &words, open, Some(Meaning::Queue.icon()), t);
+    if focus {
+        head.request_focus();
+        head.scroll_to_me(None);
+    }
+    if head.clicked() {
+        ui.data_mut(|d| d.insert_temp(open_id, !open));
+        if !open {
+            head.scroll_to_me(Some(egui::Align::TOP));
+        }
+    }
+    cuts.push(head.rect.bottom());
+    if let Some(why) = q.error {
+        ui.add(egui::Label::new(RichText::new(trf("The queued requests couldn't be read: {why}", &[("why", why)])).size(theme::SMALL).color(t.text)).wrap());
+        cuts.push(ui.min_rect().bottom());
+    }
+    if let (Some(why), Some(first)) = (&q.held, q.items.first()) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(why).size(theme::SMALL).color(t.text_dim));
+            let send = ui.add_enabled(
+                !q.changing,
+                widgets::Button::new(widgets::ButtonKind::Secondary, "Send now").icon(Some(Meaning::Continue.icon())).size(theme::ControlSize::Small),
+            );
+            let what = crate::follow_ups::first_line(&first.text).to_string();
+            let hint = trf("Starts “{request}” now, as your next request.", &[("request", &what)]);
+            ui.ctx().accesskit_node_builder(send.id, |n| n.set_description(hint.clone()));
+            if send.on_hover_text(&hint).clicked() {
+                out.send_now = true;
+            }
+        });
+        cuts.push(ui.min_rect().bottom());
+    }
+    let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), open_id.with("fold"), open);
+    state.set_open(open);
+    state.show_body_unindented(ui, |ui| {
+        ui.add_space(theme::space::XS);
+        if q.held.is_none() {
+            ui.add(
+                egui::Label::new(RichText::new(tr("They run one at a time, the first when this build finishes.")).size(theme::SMALL).color(t.text_dim)).wrap(),
+            );
+            ui.add_space(theme::space::XS);
+        }
+        for item in q.items {
+            ui.push_id(("queued request", item.id), |ui| queued_row(ui, item, q, &mut out, t));
+            cuts.push(ui.min_rect().bottom());
+        }
+    });
+    out
+}
+
+/// One queued request: its first line, cut to the room left of its buttons, then Edit and Remove.
+fn queued_row(ui: &mut Ui, item: &craft_anything_engine::workspace::follow_ups::FollowUp, q: &Queued, out: &mut QueuedOut, t: &Tokens) {
+    let size = theme::ControlSize::Small;
+    let button = |label: &'static str| widgets::Button::new(widgets::ButtonKind::Secondary, label).size(size);
+    let edit_ready = !q.box_full && !q.changing;
+    let edit = button("Edit").icon(Some(Meaning::TakeBack.icon())).enabled(edit_ready);
+    let remove = button("Remove").icon(Some(Meaning::Delete.icon())).enabled(!q.changing);
+    let gap = ui.spacing().item_spacing.x;
+    let first = crate::follow_ups::first_line(&item.text);
+    let more = first.len() < item.text.trim().len();
+    ui.horizontal(|ui| {
+        let room = (ui.available_width() - edit.width(ui) - remove.width(ui) - gap * 3.0).max(0.0);
+        let words = ui
+            .allocate_ui_with_layout(Vec2::new(room, size.height()), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_width(room);
+                ui.add(
+                    egui::Label::new(RichText::new(if more { format!("{first} …") } else { first.to_string() }).color(t.text)).truncate().sense(Sense::hover()),
+                )
+            })
+            .inner;
+        // The whole request, as written: in the tooltip and in its name.
+        let whole = item.text.clone();
+        ui.ctx().accesskit_node_builder(words.id, |n| n.set_label(whole.clone()));
+        words.on_hover_text(&item.text);
+        let edit = ui.add(edit);
+        let name = trf("Edit: {request}", &[("request", first)]);
+        let hint = if q.box_full {
+            tr("Empty the prompt box first, so nothing in it is lost.")
+        } else {
+            tr("Puts it back in the prompt box to change, and takes it off the queue.")
+        };
+        let described = hint.clone();
+        ui.ctx().accesskit_node_builder(edit.id, |n| {
+            n.set_label(name);
+            n.set_description(described);
+        });
+        let edit = edit.on_hover_text(hint);
+        if edit.clicked() && edit_ready {
+            out.edit = Some(item.id);
+        }
+        let remove = ui.add(remove);
+        let name = trf("Remove: {request}", &[("request", first)]);
+        ui.ctx().accesskit_node_builder(remove.id, |n| n.set_label(name));
+        if remove.on_hover_text(tr("Takes it off the queue; it won't run.")).clicked() && !q.changing {
+            out.remove = Some(item.id);
+        }
+    });
+}
+
 /// The risk as an icon and its words, or that there is none to give.
 fn risk_line(ui: &mut Ui, risk: Option<Risk>, t: &Tokens) {
     ui.horizontal_wrapped(|ui| match risk {
@@ -820,14 +978,14 @@ fn risk_line(ui: &mut Ui, risk: Option<Risk>, t: &Tokens) {
 }
 
 /// A wrapping disclosure: a chevron and the words, the whole row one control that says whether
-/// it is open (egui's own header never wraps its title). `quiet`: smaller, dimmer words after a
-/// question's icon, for the open questions, which aren't urgent.
-fn disclosure(ui: &mut Ui, text: &str, open: bool, quiet: bool, t: &Tokens) -> egui::Response {
+/// it is open (egui's own header never wraps its title). `quiet`: smaller, dimmer words after this
+/// icon, for what isn't urgent (the open questions, the queued requests).
+fn disclosure(ui: &mut Ui, text: &str, open: bool, quiet: Option<&str>, t: &Tokens) -> egui::Response {
     let icon = theme::icon::SM;
     let gap = theme::space::SM;
-    let lead = if quiet { icon + gap } else { 0.0 };
+    let lead = if quiet.is_some() { icon + gap } else { 0.0 };
     let wrap = (ui.available_width() - icon - gap - lead).max(0.0);
-    let (font, colour) = if quiet { (egui::FontId::proportional(theme::SMALL), t.text_dim) } else { (theme::semibold(theme::BODY), t.text) };
+    let (font, colour) = if quiet.is_some() { (egui::FontId::proportional(theme::SMALL), t.text_dim) } else { (theme::semibold(theme::BODY), t.text) };
     let galley = egui::WidgetText::from(RichText::new(text).font(font)).into_galley(ui, Some(egui::TextWrapMode::Wrap), wrap, egui::TextStyle::Body);
     let height = galley.size().y.max(icon) + theme::space::XS * 2.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
@@ -840,8 +998,8 @@ fn disclosure(ui: &mut Ui, text: &str, open: bool, quiet: bool, t: &Tokens) -> e
         Vec2::splat(icon),
     );
     icons::paint(ui, chevron, if open { "chevron-down" } else { "chevron-right" }, icon, t.text_dim);
-    if quiet {
-        icons::paint(ui, chevron.translate(Vec2::new(icon + gap, 0.0)), Meaning::Question.icon(), icon, t.text_dim);
+    if let Some(lead) = quiet {
+        icons::paint(ui, chevron.translate(Vec2::new(icon + gap, 0.0)), lead, icon, t.text_dim);
     }
     ui.painter().galley(egui::pos2(rect.left() + icon + gap + lead, rect.top() + theme::space::XS), galley, colour);
     widgets::focus_ring(ui, &resp, rect);
