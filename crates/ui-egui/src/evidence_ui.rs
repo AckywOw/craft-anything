@@ -70,7 +70,7 @@ fn details(ui: &mut Ui, e: &Evidence, t: &Tokens) {
         widgets::caption(ui, "What we couldn't check");
         for l in &e.limitations {
             ui.horizontal(|ui| {
-                icons::show(ui, "info", theme::icon::SM, t.warning);
+                icons::show(ui, icons::Meaning::Warning.icon(), theme::icon::SM, t.warning);
                 ui.add(egui::Label::new(RichText::new(&l.message).color(t.text_dim)).wrap());
             });
         }
@@ -204,8 +204,9 @@ pub fn truncate(s: &str, max: usize) -> String {
 pub fn ledger_row(ui: &mut Ui, e: &Evidence, selected: bool) -> bool {
     let t = Tokens::get(ui.ctx());
     let col = t.confidence(Some(e.confidence));
+    // A card, with the look every chosen or hovered row has laid on it once its size is known.
+    let back = ui.painter().add(egui::Shape::Noop);
     let resp = egui::Frame::new()
-        .fill(if selected { t.accent_soft } else { t.card })
         .corner_radius(t.r_sm())
         .inner_margin(theme::pad::FIELD_COMPACT)
         .show(ui, |ui| {
@@ -229,9 +230,9 @@ pub fn ledger_row(ui: &mut Ui, e: &Evidence, selected: bool) -> bool {
     let resp = resp.interact(egui::Sense::click());
     // A row you can pick, named by the operation it starts with (#2813).
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, nice_operation(&e.operation)));
-    if resp.hovered() && !selected {
-        ui.painter().rect_stroke(resp.rect, t.radius_sm, egui::Stroke::new(1.0, t.field_border), egui::StrokeKind::Inside);
-    }
+    let (look, _) = widgets::list_row_back(ui, &resp, resp.rect, selected);
+    ui.painter().set(back, egui::Shape::Vec(vec![egui::Shape::rect_filled(resp.rect, t.r_sm(), t.card), look]));
+    widgets::focus_ring(ui, &resp, resp.rect);
     resp.clicked()
 }
 

@@ -26,6 +26,149 @@ pub fn exists(name: &str) -> bool {
     white_icons().contains_key(name)
 }
 
+/// What an icon says. Each meaning has one icon, and no icon in this table says two things: a
+/// place that means one of these names the meaning, never the icon, so a second picture for the
+/// same meaning (or a second meaning for the same picture) can't creep in. A test refuses these
+/// icons' names written out anywhere else in the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Meaning {
+    /// Close something, or take it out of view or off a list; nothing is lost (a dialog, the find
+    /// bar, a notice, an attachment, a listed folder).
+    Close,
+    /// Delete something for good.
+    Delete,
+    /// Fold a card away to a line.
+    Fold,
+    /// Take back something sent: it goes back into the box to be edited.
+    TakeBack,
+    /// Look again, or load again (projects, model lists, a plugin's tools, a view).
+    Reload,
+    /// Back to how it was at the start (the zoom, the UI size, a setting).
+    Reset,
+    /// Do again what didn't work.
+    Retry,
+    /// A round of building and checking.
+    Round,
+    /// Stop something that is running; it doesn't carry on.
+    Stop,
+    /// Stop a build for now, keeping its work; Continue carries on from there.
+    Pause,
+    /// Start, run or carry on.
+    Continue,
+    /// Send what was typed.
+    Send,
+    /// Try a connection (an AI, a server) and say whether it answers.
+    Test,
+    Settings,
+    /// More actions, in a menu.
+    More,
+    /// Information: a note to read.
+    Info,
+    /// Something to be careful about.
+    Warning,
+    /// Something went wrong.
+    Problem,
+    /// A check passed, or something worked.
+    Passed,
+    /// A check didn't pass, or a requirement isn't met.
+    Failed,
+    /// A tick: the chosen one, or a step that is done.
+    Chosen,
+    /// A question: one asked of the person, or one nobody could answer yet.
+    Question,
+    /// Help with the app.
+    Help,
+    /// Something needs the person.
+    NeedsYou,
+    /// Waiting for something else to finish first.
+    Waiting,
+    /// How long something took.
+    Time,
+    /// Make a copy of a whole project.
+    Duplicate,
+    /// Copy to the clipboard.
+    Copy,
+    /// A video.
+    Video,
+    /// Without one: nothing chosen on purpose.
+    Without,
+    /// Make a window smaller again after it filled the screen.
+    Restore,
+}
+
+impl Meaning {
+    pub const ALL: [Meaning; 31] = [
+        Meaning::Close,
+        Meaning::Delete,
+        Meaning::Fold,
+        Meaning::TakeBack,
+        Meaning::Reload,
+        Meaning::Reset,
+        Meaning::Retry,
+        Meaning::Round,
+        Meaning::Stop,
+        Meaning::Pause,
+        Meaning::Continue,
+        Meaning::Send,
+        Meaning::Test,
+        Meaning::Settings,
+        Meaning::More,
+        Meaning::Info,
+        Meaning::Warning,
+        Meaning::Problem,
+        Meaning::Passed,
+        Meaning::Failed,
+        Meaning::Chosen,
+        Meaning::Question,
+        Meaning::Help,
+        Meaning::NeedsYou,
+        Meaning::Waiting,
+        Meaning::Time,
+        Meaning::Duplicate,
+        Meaning::Copy,
+        Meaning::Video,
+        Meaning::Without,
+        Meaning::Restore,
+    ];
+
+    /// The one icon for this meaning.
+    pub const fn icon(self) -> &'static str {
+        match self {
+            Meaning::Close => "x",
+            Meaning::Delete => "trash-2",
+            Meaning::Fold => "chevrons-down-up",
+            Meaning::TakeBack => "undo-2",
+            Meaning::Reload => "refresh-cw",
+            Meaning::Reset => "rotate-ccw",
+            Meaning::Retry => "rotate-cw",
+            Meaning::Round => "repeat",
+            Meaning::Stop => "circle-stop",
+            Meaning::Pause => "pause",
+            Meaning::Continue => "play",
+            Meaning::Send => "send",
+            Meaning::Test => "cable",
+            Meaning::Settings => "settings",
+            Meaning::More => "ellipsis",
+            Meaning::Info => "info",
+            Meaning::Warning => "triangle-alert",
+            Meaning::Problem => "circle-alert",
+            Meaning::Passed => "circle-check",
+            Meaning::Failed => "circle-x",
+            Meaning::Chosen => "check",
+            Meaning::Question => "circle-help",
+            Meaning::Help => "life-buoy",
+            Meaning::NeedsYou => "hand",
+            Meaning::Waiting => "hourglass",
+            Meaning::Time => "clock",
+            Meaning::Duplicate => "copy-plus",
+            Meaning::Copy => "copy",
+            Meaning::Video => "film",
+            Meaning::Without => "circle-off",
+            Meaning::Restore => "minimize-2",
+        }
+    }
+}
+
 /// An egui image for an icon, tinted. Unknown names fall back to a square.
 pub fn image(name: &str, size: f32, tint: Color32) -> egui::Image<'static> {
     let (name, bytes) = match white_icons().get(name) {
@@ -98,6 +241,77 @@ mod tests {
         for name in crate::USED_ICONS {
             assert!(exists(name), "{name} is used but not embedded");
         }
+    }
+
+    #[test]
+    fn each_meaning_has_its_own_embedded_icon() {
+        let mut seen = std::collections::HashMap::new();
+        for m in Meaning::ALL {
+            let name = m.icon();
+            assert!(exists(name) && crate::USED_ICONS.contains(&name), "{m:?} uses {name}, which is not embedded and listed");
+            if let Some(other) = seen.insert(name, m) {
+                panic!("{m:?} and {other:?} both use {name}: one icon, one meaning");
+            }
+        }
+    }
+
+    /// The code outside `#[cfg(test)]` items, so tests' own strings don't count.
+    fn without_tests(src: &str) -> String {
+        let mut out = String::new();
+        let mut lines = src.lines();
+        while let Some(line) = lines.next() {
+            if line.trim() != "#[cfg(test)]" {
+                out.push_str(line);
+                out.push('\n');
+                continue;
+            }
+            let mut depth = 0i32;
+            let mut opened = false;
+            for l in lines.by_ref() {
+                depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
+                opened |= l.contains('{');
+                if (opened && depth <= 0) || (!opened && l.trim_end().ends_with(';')) {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// Where an icon's name is drawn by name: the icon helpers, and the lists and matches that
+    /// hand a name to them.
+    fn icon_place(line: &str, quoted: &str) -> bool {
+        const CALLS: [&str; 8] = ["icons::", "empty_state(", "note(ui", "row(ui", "option_row(", "window_button(", "cmd!(", "add("];
+        // A command's id comes first in `cmd!`; its icon comes later.
+        let ids = line.matches(&format!("cmd!({quoted}")).count();
+        (line.matches(quoted).count() > ids && CALLS.iter().any(|c| line.contains(c)))
+            || [format!("Some({quoted})"), format!("icon: {quoted}"), format!("=> {quoted}"), format!("({quoted}, t."), format!("({quoted}, \"")]
+                .iter()
+                .any(|p| line.contains(p.as_str()))
+    }
+
+    #[test]
+    fn icons_with_a_meaning_are_named_by_it() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect();
+        files.retain(|p| p.extension().is_some_and(|e| e == "rs") && !["icons.rs", "icon_data.rs"].iter().any(|n| p.ends_with(n)));
+        assert!(files.len() > 20, "the sources weren't found");
+        for path in files {
+            let code = without_tests(&std::fs::read_to_string(&path).unwrap());
+            for (n, line) in code.lines().enumerate() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                for m in Meaning::ALL {
+                    let quoted = format!("\"{}\"", m.icon());
+                    if line.contains(&quoted) && icon_place(line, &quoted) {
+                        found.push(format!("{}:{}: {quoted} is Meaning::{m:?}.icon()", path.display(), n + 1));
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "an icon with a meaning, written by its name:\n{}", found.join("\n"));
     }
 
     #[test]

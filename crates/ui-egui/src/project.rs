@@ -4,7 +4,9 @@
 //! stays folded away in Simple mode.
 
 use crate::i18n::{tr, trf};
+use crate::icons::Meaning;
 use crate::make::{self, resolve_target};
+use crate::notice::Notice;
 use crate::state::{Feed, FeedItem, MakeDraft, Modal, PlanStatus, PlanStep, Screen, UserItem};
 use crate::theme::{self, Tokens};
 use crate::{CraftApp, Done, chat, feed_view, icons, prompt_box, widgets};
@@ -1159,7 +1161,7 @@ fn checklist(ui: &mut Ui, steps: &[PlanStep], t: &Tokens, began: Option<std::tim
         ui.horizontal(|ui| {
             widgets::caption(ui, "Plan");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if fold && icons::button(ui, "x", theme::ControlSize::Small, false, &tr("Fold the plan")).clicked() {
+                if fold && icons::button(ui, Meaning::Fold.icon(), theme::ControlSize::Small, false, &tr("Fold the plan")).clicked() {
                     folded = true;
                 }
                 if let Some(b) = began {
@@ -1196,7 +1198,7 @@ pub(crate) fn plan_steps(ui: &mut Ui, steps: &[PlanStep], t: &Tokens, working: b
             match status {
                 PlanStatus::Done => {
                     ui.painter().circle_filled(r.center(), 7.0, t.success);
-                    icons::paint(ui, r.shrink(4.0), "check", theme::icon::XS, t.canvas);
+                    icons::paint(ui, r.shrink(4.0), crate::icons::Meaning::Chosen.icon(), theme::icon::XS, t.canvas);
                 }
                 PlanStatus::Doing => {
                     ui.painter().circle_stroke(r.center(), 6.5, egui::Stroke::new(1.5, t.accent));
@@ -2003,10 +2005,12 @@ fn outcome_words(kinds: &KindRegistry, ws: &Workspace) -> KindWords {
     kinds.detect(&m.request, &m.target, &m.stack).map_or_else(|| AppKind.words(), |k| k.words())
 }
 
-/// The button that shows the result ("Play the game"); a program starts only on this click.
-pub(crate) fn outcome_button(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, size: theme::ControlSize) {
+/// The button that shows the result ("Play the game"); a program starts only on this click. The
+/// project bar's is the primary one; the feed's "ready" card keeps a secondary one as its record,
+/// so only one primary action shows on screen.
+pub(crate) fn outcome_button(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, size: theme::ControlSize, kind: widgets::ButtonKind) {
     let Some(o) = outcome(app) else { return };
-    if ui.add(outcome_widget(app, ws, size)).clicked() {
+    if ui.add(outcome_widget(app, ws, size, kind)).clicked() {
         match o {
             Outcome::Site => app.open_preview(&ui.ctx().clone()),
             Outcome::Program => app.play(ws),
@@ -2014,14 +2018,14 @@ pub(crate) fn outcome_button(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, si
     }
 }
 
-fn outcome_widget(app: &CraftApp, ws: &Workspace, size: theme::ControlSize) -> widgets::Button<'static> {
+fn outcome_widget(app: &CraftApp, ws: &Workspace, size: theme::ControlSize, kind: widgets::ButtonKind) -> widgets::Button<'static> {
     let w = outcome_words(&app.kinds, ws);
-    widgets::Button::new(widgets::ButtonKind::Primary, w.button).icon(Some(w.icon)).size(size)
+    widgets::Button::new(kind, w.button).icon(Some(w.icon)).size(size)
 }
 
 /// How wide [`outcome_button`] is drawn, or nothing when there is nothing to show yet.
 pub(crate) fn outcome_width(app: &CraftApp, ui: &Ui, ws: &Workspace, size: theme::ControlSize) -> f32 {
-    outcome(app).map_or(0.0, |_| outcome_widget(app, ws, size).width(ui))
+    outcome(app).map_or(0.0, |_| outcome_widget(app, ws, size, widgets::ButtonKind::Primary).width(ui))
 }
 
 /// Show a folder in the system file manager (a `file://` URL would open the browser instead).
@@ -2092,7 +2096,7 @@ fn feed(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, waiting: &[Note]) {
     let drawn = crate::guard("feed", || draw_items(app, ui, ws, &items, &ctx, &mut answers, &mut retry));
     app.state.feed = items;
     if drawn.is_none() {
-        ui.colored_label(t.danger, tr("Part of this screen hit a bug and was skipped. Your work is safe."));
+        Notice::danger(&tr("Part of this screen hit a bug and was skipped. Your work is safe.")).show(ui);
     }
     if can_continue(app, ws) {
         continue_card(app, ui, ws);
@@ -2110,7 +2114,9 @@ fn feed(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, waiting: &[Note]) {
                     ui.label(theme::heading(tr(w.ready), theme::CARD));
                     ui.label(RichText::new(tr("Try it out, then ask below for any changes.")).color(t.text_dim));
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| outcome_button(app, ui, ws, theme::ControlSize::Large));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    outcome_button(app, ui, ws, theme::ControlSize::Large, widgets::ButtonKind::Secondary);
+                });
             });
         });
         ui.add_space(theme::space::MD);
@@ -2600,46 +2606,33 @@ impl Pass<'_> {
                     check_card(app, ui, &ctx, ws, c);
                 }
                 FeedItem::Error { message, remediation, log } => {
-                    egui::Frame::new()
-                        .fill(t.card)
-                        .stroke(egui::Stroke::new(1.0, t.danger.gamma_multiply(0.6)))
-                        .corner_radius(t.r_lg())
-                        .inner_margin(theme::pad::CARD)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                icons::show(ui, "triangle-alert", theme::icon::MD, t.danger);
-                                ui.add(egui::Label::new(RichText::new(message).color(t.text)).wrap());
-                            });
-                            if let Some(r) = remediation {
-                                ui.add(egui::Label::new(RichText::new(r).color(t.text_dim)).wrap());
-                            }
-                            if let Some(l) = log
-                                && widgets::open_log_button(ui, l)
-                            {
-                                app.open_log(l);
-                            }
-                            let last = i + 1 == items.len();
-                            // A pause or a stop part-way gets the Continue card below instead.
-                            if last && !app.running() && !can_continue(app, ws) {
-                                ui.add_space(theme::space::SM);
-                                ui.horizontal(|ui| {
-                                    if widgets::primary_icon(ui, Some("refresh-cw"), "Try again", true).clicked() {
-                                        *self.retry = true;
-                                    }
-                                    done_button(app, ui, ws);
-                                    // A fix that names a command to run (sign in, install…) offers to copy it.
-                                    if let Some(cmd) = remediation.as_deref().and_then(command_in)
-                                        && widgets::secondary(ui, Some("copy"), "Copy the command").on_hover_text(cmd).clicked()
-                                    {
-                                        ui.ctx().copy_text(cmd.to_string());
-                                    }
-                                });
-                                if let Some(words) = last_run_words(app, &ws.root) {
-                                    ui.add(egui::Label::new(RichText::new(words).color(t.text_dim).size(theme::SMALL)).wrap());
+                    let last = i + 1 == items.len();
+                    let shown = crate::notice::failure(ui, message, remediation.as_deref(), log.as_deref(), |ui| {
+                        // A pause or a stop part-way gets the Continue card below instead.
+                        if last && !app.running() && !can_continue(app, ws) {
+                            ui.add_space(theme::space::SM);
+                            ui.horizontal_wrapped(|ui| {
+                                if widgets::primary_icon(ui, Some(Meaning::Retry.icon()), "Try again", true).clicked() {
+                                    *self.retry = true;
                                 }
+                                done_button(app, ui, ws);
+                                // A fix that names a command to run (sign in, install…) offers to copy it.
+                                if let Some(cmd) = remediation.as_deref().and_then(command_in)
+                                    && widgets::secondary(ui, Some(Meaning::Copy.icon()), "Copy the command").on_hover_text(cmd).clicked()
+                                {
+                                    ui.ctx().copy_text(cmd.to_string());
+                                }
+                            });
+                            if let Some(words) = last_run_words(app, &ws.root) {
+                                ui.add(egui::Label::new(RichText::new(words).color(t.text_dim).size(theme::SMALL)).wrap());
                             }
-                        });
+                        }
+                    });
+                    if shown.action
+                        && let Some(l) = log
+                    {
+                        app.open_log(l);
+                    }
                 }
             }
         });
@@ -2684,8 +2677,8 @@ fn work(ui: &mut Ui, tools: &[(String, Option<bool>)], notes: &[String], advance
                 ui.horizontal(|ui| {
                     let (icon, col) = match done {
                         None => ("loader", t.text_faint),
-                        Some(true) => ("check", t.success),
-                        Some(false) => ("triangle-alert", t.warning),
+                        Some(true) => (crate::icons::Meaning::Passed.icon(), t.success),
+                        Some(false) => (crate::icons::Meaning::Failed.icon(), t.warning),
                     };
                     icons::show(ui, icon, theme::icon::XS, col);
                     ui.label(RichText::new(tool.replace('_', " ")).font(theme::mono(theme::CODE)).color(t.text_dim));
@@ -2751,7 +2744,7 @@ fn continue_card(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
         ui.add(egui::Label::new(RichText::new(tr(body)).color(t.text_dim)).wrap());
         ui.add_space(theme::space::SM);
         ui.horizontal(|ui| {
-            go = widgets::primary_icon(ui, Some("play"), "Continue", true).clicked();
+            go = widgets::primary_icon(ui, Some(crate::icons::Meaning::Continue.icon()), "Continue", true).clicked();
             done_button(app, ui, ws);
         });
     });
@@ -2764,7 +2757,10 @@ fn continue_card(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
 /// "It's done": the person is happy with the build as it is, so it stops offering to carry on
 /// (#210). Shown only when nothing is running.
 fn done_button(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
-    if widgets::secondary(ui, Some("check"), "It's done").on_hover_text(tr("Keep the build as it is and stop offering to carry on.")).clicked() {
+    if widgets::secondary(ui, Some(crate::icons::Meaning::Chosen.icon()), "It's done")
+        .on_hover_text(tr("Keep the build as it is and stop offering to carry on."))
+        .clicked()
+    {
         app.act("project_build_finish", serde_json::json!({"project": ws.root}), tr("Call the build done"));
     }
 }
@@ -2777,7 +2773,7 @@ fn ask_card(app: &mut CraftApp, ui: &mut Ui, r: &Request, answered: Option<&str>
     egui::Frame::new().fill(t.card).stroke(egui::Stroke::new(1.5, border)).corner_radius(t.r_lg()).inner_margin(theme::pad::CARD).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            icons::show(ui, if approval { "shield" } else { "circle-help" }, theme::icon::LG, border);
+            icons::show(ui, if approval { "shield" } else { crate::icons::Meaning::Question.icon() }, theme::icon::LG, border);
             ui.add(egui::Label::new(RichText::new(crate::needs_you::heading(r)).font(theme::semibold(theme::BODY))).wrap());
         });
         if !r.detail.is_empty() {
@@ -2848,17 +2844,20 @@ fn claims_list(ui: &mut Ui, c: &CheckResult, t: &Tokens) {
     };
     for claim in c.claims.iter().filter(|x| !x.passed) {
         let text = if claim.detail.is_empty() { claim.title.clone() } else { format!("{}: {}", claim.title, claim.detail) };
-        row(ui, "triangle-alert", t.warning, text);
+        row(ui, crate::icons::Meaning::Warning.icon(), t.warning, text);
     }
     for u in &c.unknowns {
-        row(ui, "info", t.text_dim, trf("Not compared yet: {what}", &[("what", u)]));
+        row(ui, crate::icons::Meaning::Info.icon(), t.text_dim, trf("Not compared yet: {what}", &[("what", u)]));
     }
     if c.claims.iter().any(|x| x.passed) {
-        egui::CollapsingHeader::new(RichText::new(tr("Show the ones that are met")).size(theme::SMALL)).id_salt(("claims", c.round)).show(ui, |ui| {
-            for claim in c.claims.iter().filter(|x| x.passed) {
-                row(ui, "check", t.text_dim, claim.title.clone());
-            }
-        });
+        egui::CollapsingHeader::new(RichText::new(tr("Show the ones that are met")).size(theme::SMALL))
+            .id_salt(("claims", c.round))
+            .icon(widgets::disclosure_icon)
+            .show(ui, |ui| {
+                for claim in c.claims.iter().filter(|x| x.passed) {
+                    row(ui, crate::icons::Meaning::Passed.icon(), t.text_dim, claim.title.clone());
+                }
+            });
     }
 }
 
@@ -2939,7 +2938,7 @@ fn waiting_notes(app: &mut CraftApp, ui: &mut Ui, waiting: &[Note], t: &Tokens) 
         ui.push_id(("waiting-note", note.id), |ui| {
             chat::user_bubble(ui, &note.shown, false);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icons::button(ui, "x", theme::ControlSize::Small, false, "Take back: puts it in the box again").clicked() {
+                if icons::button(ui, Meaning::TakeBack.icon(), theme::ControlSize::Small, false, "Take back: puts it in the box again").clicked() {
                     take_back = Some(note.id);
                 }
                 // Said once, under the last note.
@@ -2996,29 +2995,25 @@ fn composer(app: &mut CraftApp, ui: &mut Ui, width: f32, t: &Tokens, last_waitin
         ui.add_space(theme::space::SM);
     }
     if let Some(n) = app.queue_position() {
-        ui.horizontal(|ui| {
-            icons::show(ui, "history", theme::icon::MD, t.accent_ink);
-            let line = if n == 1 {
-                tr("Waiting for another build to finish: this one starts next.")
-            } else {
-                trf("Waiting for other builds to finish: {n} in line.", &[("n", &n.to_string())])
-            };
-            ui.label(RichText::new(line).color(t.text_dim).size(theme::SMALL));
-        });
+        let line = if n == 1 {
+            tr("Waiting for another build to finish: this one starts next.")
+        } else {
+            trf("Waiting for other builds to finish: {n} in line.", &[("n", &n.to_string())])
+        };
+        ui.allocate_ui(Vec2::new(width, 0.0), |ui| Notice::info(&line).show(ui));
         ui.add_space(theme::space::XS);
     }
     // Ghidra's analysis goes on after Pause, so nothing is lost: this is the way to stop it (#948).
     if let Some(root) = app.workspace.as_ref().map(|w| w.root.clone()).filter(|r| craft_anything_engine::tools::deep::analysing_for(r)) {
-        ui.horizontal_wrapped(|ui| {
-            icons::show(ui, "activity", theme::icon::MD, t.accent_ink);
-            ui.label(RichText::new(tr("Ghidra is analysing the original. Pausing doesn't stop it, so nothing is lost.")).color(t.text_dim).size(theme::SMALL));
-            if widgets::link(ui, "Stop the analysis")
-                .on_hover_text(tr("Ghidra stays off for this project until your next request, which starts it again from the beginning. Until then, decompiling uses the built-in engine."))
-                .clicked()
-            {
-                app.act("engines_analysis_stop", serde_json::json!({"project": root}), tr("Stop the analysis"));
-            }
-        });
+        let words = tr("Ghidra is analysing the original. Pausing doesn't stop it, so nothing is lost.");
+        let tip = tr(
+            "Ghidra stays off for this project until your next request, which starts it again from the beginning. Until then, decompiling uses the built-in engine.",
+        );
+        let shown =
+            ui.allocate_ui(Vec2::new(width, 0.0), |ui| Notice::info(&words).action(Some(Meaning::Stop.icon()), "Stop the analysis").tip(&tip).show(ui)).inner;
+        if shown.action {
+            app.act("engines_analysis_stop", serde_json::json!({"project": root}), tr("Stop the analysis"));
+        }
         ui.add_space(theme::space::XS);
     }
     // Pause was pressed and the build hasn't stopped yet: the button says so until it does.

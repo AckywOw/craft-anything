@@ -149,10 +149,10 @@ pub fn parts(s: &Summary) -> Vec<Part> {
         add("message-square", if s.notes == 1 { tr("1 note") } else { trf("{n} notes", &[("n", &s.notes.to_string())]) }, false);
     }
     if s.failed > 0 {
-        add("triangle-alert", trf("{n} didn't work", &[("n", &s.failed.to_string())]), true);
+        add(crate::icons::Meaning::Failed.icon(), trf("{n} didn't work", &[("n", &s.failed.to_string())]), true);
     }
     if let Some(span) = s.span.filter(|d| d.as_secs() >= 1) {
-        add("history", crate::usage::duration_words(span), false);
+        add(crate::icons::Meaning::Time.icon(), crate::usage::duration_words(span), false);
     }
     out
 }
@@ -467,8 +467,8 @@ mod tests {
         let unknown = feed_at(vec![(words("a"), Some(1_000)), (step("x"), Some(2_000)), (step("y"), Some(5_000)), (words("b"), None)]);
         assert_eq!(summary(&unknown, &(1..3), true).span, None);
         // A time shows in the words only when there is one.
-        assert!(parts(&summary(&feed, &run, true)).iter().any(|p| p.icon == "history"));
-        assert!(!parts(&summary(&unknown, &(1..3), true)).iter().any(|p| p.icon == "history"));
+        assert!(parts(&summary(&feed, &run, true)).iter().any(|p| p.icon == crate::icons::Meaning::Time.icon()));
+        assert!(!parts(&summary(&unknown, &(1..3), true)).iter().any(|p| p.icon == crate::icons::Meaning::Time.icon()));
     }
 
     /// Work runs between messages; cards, questions and the person's messages are never inside

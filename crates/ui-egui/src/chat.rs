@@ -391,7 +391,7 @@ fn attachment_chip(app: &mut CraftApp, ui: &mut Ui, a: &crate::state::ChatAttach
         crate::icons::show(ui, "paperclip", crate::theme::icon::SM, t.text_dim);
         let text = crate::i18n::trf("Attached: {what}", &[("what", &a.label)]);
         ui.add(egui::Label::new(RichText::new(text).color(t.text_dim).size(crate::theme::CAPTION)).truncate());
-        if crate::icons::button(ui, "x", crate::theme::ControlSize::Small, false, "Remove the attachment").clicked() {
+        if crate::icons::button(ui, crate::icons::Meaning::Close.icon(), crate::theme::ControlSize::Small, false, "Remove the attachment").clicked() {
             app.state.chat_attachment = None;
         }
     });
@@ -465,7 +465,7 @@ pub(crate) fn copy_button(ui: &mut Ui, over: egui::Rect, at: egui::Pos2, text: &
     if !(ui.rect_contains_pointer(over.union(at)) || ui.memory(|m| m.has_focus(slot.next_auto_id()))) {
         slot.set_opacity(0.0);
     }
-    if icons::button(&mut slot, "copy", theme::ControlSize::Small, false, "Copy the message").clicked() {
+    if icons::button(&mut slot, crate::icons::Meaning::Copy.icon(), theme::ControlSize::Small, false, "Copy the message").clicked() {
         ui.ctx().copy_text(text.to_owned());
     }
 }
@@ -531,8 +531,8 @@ fn item_ui(ui: &mut Ui, item: &ChatItem, beginner: bool, dense: bool, open: bool
             ui.horizontal_wrapped(|ui| {
                 let (icon, col) = match ok {
                     None => ("loader", t.text_faint),
-                    Some(true) => ("check", t.success),
-                    Some(false) => ("triangle-alert", t.danger),
+                    Some(true) => (crate::icons::Meaning::Passed.icon(), t.success),
+                    Some(false) => (crate::icons::Meaning::Failed.icon(), t.danger),
                 };
                 egui::Frame::new().fill(t.raised).corner_radius(t.r_sm()).inner_margin(theme::pad::CHIP).show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -596,26 +596,11 @@ fn item_ui(ui: &mut Ui, item: &ChatItem, beginner: bool, dense: bool, open: bool
             });
         }
         ChatItem::Error { message, remediation, log } => {
-            egui::Frame::new()
-                .fill(t.card)
-                .stroke(egui::Stroke::new(1.0, t.danger.gamma_multiply(0.6)))
-                .corner_radius(t.r_lg())
-                .inner_margin(theme::pad::PANEL)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        icons::show(ui, "triangle-alert", theme::icon::MD, t.danger);
-                        ui.add(egui::Label::new(RichText::new(message).color(t.text)).wrap());
-                    });
-                    if let Some(r) = remediation {
-                        ui.add(egui::Label::new(RichText::new(r).color(t.text_dim)).wrap());
-                    }
-                    if let Some(l) = log
-                        && widgets::open_log_button(ui, l)
-                    {
-                        actions.push(ChatAction::OpenLog(l.clone()));
-                    }
-                });
+            if crate::notice::failure(ui, message, remediation.as_deref(), log.as_deref(), |_| {}).action
+                && let Some(l) = log
+            {
+                actions.push(ChatAction::OpenLog(l.clone()));
+            }
         }
         ChatItem::AddBrain => {
             egui::Frame::new().fill(t.accent_soft).corner_radius(t.r_lg()).inner_margin(theme::pad::CARD).show(ui, |ui| {

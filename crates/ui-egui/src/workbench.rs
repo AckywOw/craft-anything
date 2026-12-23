@@ -204,7 +204,7 @@ fn rail_list(app: &mut CraftApp, ui: &mut Ui, kind: RailKind, fill: &Fill) {
     ui.horizontal(|ui| {
         panel_title(ui, kind.title(), matches!(fill, Fill::Ready(_) | Fill::Value(_)).then_some(all.len()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if icons::button(ui, "refresh-cw", theme::ControlSize::Small, false, "Reload").clicked() {
+            if icons::button(ui, crate::icons::Meaning::Reload.icon(), theme::ControlSize::Small, false, "Reload").clicked() {
                 app.load_rail(kind);
             }
         });
@@ -248,7 +248,7 @@ fn rail_list(app: &mut CraftApp, ui: &mut Ui, kind: RailKind, fill: &Fill) {
         }
         Fill::DeepNeeded => crate::engine_ui::deep_needed(app, ui),
         Fill::Error(msg, rem) => {
-            widgets::empty_state(ui, "triangle-alert", msg, rem.as_deref().unwrap_or(""));
+            widgets::empty_state(ui, crate::icons::Meaning::Problem.icon(), msg, rem.as_deref().unwrap_or(""));
         }
         Fill::Ready(_) | Fill::Value(_) => {
             let filter = app.state.rail_filter.trim().to_lowercase();
@@ -291,7 +291,7 @@ fn saved_list(app: &mut CraftApp, ui: &mut Ui, fill: &Fill) {
     ui.horizontal(|ui| {
         panel_title(ui, RailKind::Saved.title(), v.and_then(|v| v.get("total")).and_then(Value::as_u64).map(|n| n as usize));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if icons::button(ui, "refresh-cw", theme::ControlSize::Small, false, "Reload").clicked() {
+            if icons::button(ui, crate::icons::Meaning::Reload.icon(), theme::ControlSize::Small, false, "Reload").clicked() {
                 app.load_saved();
             }
         });
@@ -322,7 +322,9 @@ fn saved_list(app: &mut CraftApp, ui: &mut Ui, fill: &Fill) {
         Fill::Idle | Fill::Loading => {
             ui.add(crate::widgets::Spinner::new().color(t.accent));
         }
-        Fill::Blocked(reason, rem) | Fill::Error(reason, rem) => widgets::empty_state(ui, "triangle-alert", reason, rem.as_deref().unwrap_or("")),
+        Fill::Blocked(reason, rem) | Fill::Error(reason, rem) => {
+            widgets::empty_state(ui, crate::icons::Meaning::Problem.icon(), reason, rem.as_deref().unwrap_or(""))
+        }
         Fill::Unavailable(reason) => widgets::empty_state(ui, "hammer", "Not available yet", reason),
         Fill::DeepNeeded => crate::engine_ui::deep_needed(app, ui),
         Fill::Ready(_) | Fill::Value(_) => {
@@ -360,17 +362,12 @@ fn saved_row(ui: &mut Ui, r: &Value, selected: bool) -> bool {
     let summary = Some(s("summary")).filter(|x| !x.is_empty()).unwrap_or_else(|| s("operation"));
     let detail = format!("{} · {}", s("operation"), s("engine"));
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), egui::Sense::click());
-    if selected {
-        ui.painter().rect_filled(rect, t.radius_sm, t.accent_soft);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(rect, t.radius_sm, t.hover);
-    }
+    let ink = widgets::list_row_look(ui, &resp, rect, selected);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &summary));
-    widgets::focus_ring(ui, &resp, rect);
     let clip = rect.shrink2(Vec2::new(6.0, 0.0));
     let x = rect.left() + 8.0;
-    let g = ui.painter().layout_no_wrap(truncate(&summary, 120), egui::FontId::proportional(theme::SMALL), t.text);
-    ui.painter().with_clip_rect(clip).galley(egui::pos2(x, rect.top() + 4.0), g, t.text);
+    let g = ui.painter().layout_no_wrap(truncate(&summary, 120), egui::FontId::proportional(theme::SMALL), ink.text);
+    ui.painter().with_clip_rect(clip).galley(egui::pos2(x, rect.top() + 4.0), g, ink.text);
     let g = ui.painter().layout_no_wrap(detail, theme::mono(theme::TINY), t.text_faint);
     ui.painter().with_clip_rect(clip).galley(egui::pos2(x, rect.top() + 23.0), g, t.text_faint);
     resp.clicked()
@@ -402,11 +399,7 @@ pub fn saved_attachment(sel: &Value) -> Option<crate::state::ChatAttachment> {
 fn list_row(ui: &mut Ui, r: &Value, selected: bool, h: f32) -> bool {
     let t = Tokens::get(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), egui::Sense::click());
-    if selected {
-        ui.painter().rect_filled(rect, t.radius_sm, t.accent_soft);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(rect, t.radius_sm, t.hover);
-    }
+    let ink = widgets::list_row_look(ui, &resp, rect, selected);
     let name = row_name(r).unwrap_or_else(|| truncate(&r.to_string(), 80));
     let addr = row_address(r);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name));
@@ -416,9 +409,9 @@ fn list_row(ui: &mut Ui, r: &Value, selected: bool, h: f32) -> bool {
         ui.painter().galley(egui::pos2(x, rect.top() + 3.0), g, t.text_faint);
     }
     let name_y = if addr.is_some() { rect.top() + 17.0 } else { rect.center().y - 8.0 };
-    let name_g = ui.painter().layout_no_wrap(truncate(&name, 120), theme::mono(theme::CODE), t.text);
+    let name_g = ui.painter().layout_no_wrap(truncate(&name, 120), theme::mono(theme::CODE), ink.text);
     let clip = rect.shrink2(Vec2::new(6.0, 0.0));
-    ui.painter().with_clip_rect(clip).galley(egui::pos2(x, name_y), name_g, t.text);
+    ui.painter().with_clip_rect(clip).galley(egui::pos2(x, name_y), name_g, ink.text);
     if let Some(d) = row_detail(r) {
         let g = ui.painter().layout_no_wrap(d, egui::FontId::proportional(theme::TINY), t.text_faint);
         let pos = egui::pos2(rect.right() - g.size().x - 8.0, rect.top() + 4.0);
@@ -456,15 +449,12 @@ fn targets_list(app: &mut CraftApp, ui: &mut Ui) {
     for tgt in &app.view.targets {
         let active = app.view.active.as_ref() == Some(&tgt.id);
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 50.0), egui::Sense::click());
-        if active {
-            ui.painter().rect_filled(rect, t.radius, t.accent_soft);
-        } else if resp.hovered() {
-            ui.painter().rect_filled(rect, t.radius, t.hover);
-        }
+        let ink = widgets::list_row_look(ui, &resp, rect, active);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, &tgt.name));
         let ir = egui::Rect::from_min_size(rect.min + Vec2::new(8.0, 10.0), Vec2::splat(30.0));
         ui.painter().rect_filled(ir, t.radius_sm, t.raised);
-        icons::paint(ui, ir, crate::kind_icon(tgt.kind), theme::icon::MD, if active { t.accent_ink } else { t.icon });
-        ui.painter().text(egui::pos2(ir.right() + 10.0, rect.top() + 8.0), egui::Align2::LEFT_TOP, &tgt.name, theme::medium(theme::SMALL), t.text);
+        icons::paint(ui, ir, crate::kind_icon(tgt.kind), theme::icon::MD, ink.icon);
+        ui.painter().text(egui::pos2(ir.right() + 10.0, rect.top() + 8.0), egui::Align2::LEFT_TOP, &tgt.name, theme::medium(theme::SMALL), ink.text);
         ui.painter().text(
             egui::pos2(ir.right() + 10.0, rect.top() + 27.0),
             egui::Align2::LEFT_TOP,
@@ -484,6 +474,9 @@ fn targets_list(app: &mut CraftApp, ui: &mut Ui) {
     }
 }
 
+/// The room between a tab strip's track and the chosen tab's card.
+const TAB_INSET: f32 = 3.0;
+
 /// A tab strip; returns the clicked tab index.
 fn tab_strip(ui: &mut Ui, tabs: &[(&str, &str)], selected: usize) -> Option<usize> {
     let t = Tokens::get(ui.ctx());
@@ -499,6 +492,10 @@ fn tab_strip(ui: &mut Ui, tabs: &[(&str, &str)], selected: usize) -> Option<usiz
     let mut row = |ui: &mut Ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::space::XXS;
+            // The track and the chosen tab's card go under the tabs, once their places are known:
+            // the same look as the side panel's tabs and the app's switches.
+            let (track, card) = (ui.painter().add(egui::Shape::Noop), ui.painter().add(egui::Shape::Noop));
+            let (mut all, mut chosen) = (egui::Rect::NOTHING, None);
             for (i, (icon, title)) in tabs.iter().enumerate() {
                 let on = i == selected;
                 let g = widgets::label_galley(ui, &tr(title), theme::CAPTION, t.text);
@@ -518,32 +515,29 @@ fn tab_strip(ui: &mut Ui, tabs: &[(&str, &str)], selected: usize) -> Option<usiz
                 } else {
                     resp
                 };
-                if !on {
-                    let h = widgets::hover_t(ui, &resp);
-                    ui.painter().rect_filled(rect.shrink2(Vec2::new(0.0, 3.0)), t.radius_sm, theme::mix(egui::Color32::TRANSPARENT, t.hover, h));
+                all = all.union(rect);
+                if on {
+                    chosen = Some(rect.shrink(TAB_INSET));
                 }
-                widgets::focus_ring(ui, &resp, rect.shrink2(Vec2::new(0.0, 3.0)));
-                let col = if on { t.text } else { t.text_dim };
+                widgets::focus_ring(ui, &resp, rect.shrink(TAB_INSET));
+                let col = widgets::segment_ink(ui, &resp, on);
                 let mut x = rect.left() + 10.0;
                 if !icon.is_empty() {
-                    icons::paint(
-                        ui,
-                        egui::Rect::from_min_size(egui::pos2(x, rect.center().y - 7.0), Vec2::splat(14.0)),
-                        icon,
-                        14.0,
-                        if on { t.accent } else { t.text_faint },
-                    );
+                    icons::paint(ui, egui::Rect::from_min_size(egui::pos2(x, rect.center().y - 7.0), Vec2::splat(14.0)), icon, 14.0, col);
                     x += 20.0;
                 }
                 if !icons_only {
                     ui.painter().galley_with_override_text_color(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, col);
                 }
-                if on {
-                    ui.painter().hline(rect.x_range().shrink(6.0), rect.bottom() - 1.0, egui::Stroke::new(2.0, t.accent));
-                }
                 if resp.clicked() && !on {
                     picked = Some(i);
                 }
+            }
+            if all.is_positive() {
+                ui.painter().set(track, widgets::segment_track(ui, all.expand2(Vec2::new(TAB_INSET, 0.0)), 1.0));
+            }
+            if let Some(c) = chosen {
+                ui.painter().set(card, widgets::segment_card(ui, c, 1.0));
             }
         });
     };
@@ -636,7 +630,7 @@ fn tool_view(app: &mut CraftApp, ui: &mut Ui, tab: CenterTab) {
         Fill::Unavailable(reason) => widgets::empty_state(ui, tab.icon(), "Not available yet", &reason),
         Fill::Blocked(reason, rem) => widgets::empty_state(ui, "lock", &reason, rem.as_deref().unwrap_or("")),
         Fill::DeepNeeded => crate::engine_ui::deep_needed(app, ui),
-        Fill::Error(msg, rem) => widgets::empty_state(ui, "triangle-alert", &msg, rem.as_deref().unwrap_or("")),
+        Fill::Error(msg, rem) => widgets::empty_state(ui, crate::icons::Meaning::Problem.icon(), &msg, rem.as_deref().unwrap_or("")),
         Fill::Ready(e) => {
             // The summary wraps beside its badge rather than running off the panel's edge.
             ui.horizontal_top(|ui| {
@@ -861,7 +855,7 @@ fn result_view(app: &mut CraftApp, ui: &mut Ui) {
                 ui.label(tr("Working…"));
             });
         }
-        (Some(Fill::Error(m, r)), _) => widgets::empty_state(ui, "triangle-alert", &m, r.as_deref().unwrap_or("")),
+        (Some(Fill::Error(m, r)), _) => widgets::empty_state(ui, crate::icons::Meaning::Problem.icon(), &m, r.as_deref().unwrap_or("")),
         (Some(Fill::Blocked(m, r)), _) => widgets::empty_state(ui, "lock", &m, r.as_deref().unwrap_or("")),
         (Some(Fill::DeepNeeded), _) => crate::engine_ui::deep_needed(app, ui),
         (Some(Fill::Value(v)), None) => {
@@ -891,7 +885,7 @@ fn evidence_view(ui: &mut Ui, e: &craft_anything_engine::evidence::Evidence, t: 
 }
 
 fn right(app: &mut CraftApp, ui: &mut Ui) {
-    let tabs = [("search", "Inspector"), ("shield-check", "Evidence"), ("circle-help", "Unknowns")];
+    let tabs = [("search", "Inspector"), ("shield-check", "Evidence"), (crate::icons::Meaning::Question.icon(), "Unknowns")];
     let sel = match app.state.right {
         RightTab::Inspector => 0,
         RightTab::Evidence => 1,
@@ -1024,7 +1018,12 @@ fn unknowns(app: &mut CraftApp, ui: &mut Ui) {
     panel_title(ui, "Open questions", Some(app.view.unknowns.len()));
     ui.add_space(theme::space::XS);
     if app.view.unknowns.is_empty() {
-        widgets::empty_state(ui, "circle-help", "No open questions", "Things we couldn't establish yet are listed here, with what would settle them.");
+        widgets::empty_state(
+            ui,
+            crate::icons::Meaning::Question.icon(),
+            "No open questions",
+            "Things we couldn't establish yet are listed here, with what would settle them.",
+        );
         return;
     }
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -1112,8 +1111,8 @@ fn jobs(app: &mut CraftApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 let (icon, col) = match &j.outcome {
                     None => ("loader", t.accent),
-                    Some(Ok(())) => ("check", t.success),
-                    Some(Err(_)) => ("triangle-alert", t.danger),
+                    Some(Ok(())) => (crate::icons::Meaning::Passed.icon(), t.success),
+                    Some(Err(_)) => (crate::icons::Meaning::Problem.icon(), t.danger),
                 };
                 icons::show(ui, icon, theme::icon::SM, col);
                 ui.add_sized(Vec2::new(220.0, 18.0), egui::Label::new(RichText::new(tr(&j.title)).font(theme::medium(theme::CAPTION))).truncate());
@@ -1126,7 +1125,7 @@ fn jobs(app: &mut CraftApp, ui: &mut Ui) {
                         if let Some(p) = p {
                             ui.label(RichText::new(p.message).color(t.text_dim).size(theme::CAPTION));
                         }
-                        if icons::button(ui, "x", theme::ControlSize::Small, false, "Cancel").clicked() {
+                        if icons::button(ui, crate::icons::Meaning::Stop.icon(), theme::ControlSize::Small, false, "Cancel").clicked() {
                             cancel = Some(j.id);
                         }
                     }
@@ -1246,7 +1245,7 @@ mod tests {
     #[test]
     fn an_icon_only_tab_shows_its_title_while_it_has_focus() {
         use egui_kittest::{Harness, kittest::Queryable};
-        let tabs = [("search", "Inspector"), ("shield-check", "Evidence"), ("circle-help", "Unknowns")];
+        let tabs = [("search", "Inspector"), ("shield-check", "Evidence"), (crate::icons::Meaning::Question.icon(), "Unknowns")];
         // Fonts installed in a pass bind from the next one: draw from the second pass.
         let mut fonts = false;
         let mut h = Harness::builder().with_size(egui::vec2(120.0, 80.0)).build_ui(move |ui| {
@@ -1269,7 +1268,7 @@ mod tests {
         let tabs = [
             ("search", "Inspector"),
             ("shield-check", "Evidence"),
-            ("circle-help", "Unknowns"),
+            (crate::icons::Meaning::Question.icon(), "Unknowns"),
             ("search", "One"),
             ("search", "Two"),
             ("search", "Three"),

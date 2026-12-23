@@ -7,6 +7,7 @@
 //! typed. Anywhere else they move the cursor as usual.
 
 use crate::i18n::{tr, trf};
+use crate::icons::Meaning;
 use crate::theme::{self, Tokens};
 use crate::{icons, widgets};
 use egui::{Margin, RichText, Ui};
@@ -183,15 +184,21 @@ pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBo
                                 let x = egui::Rect::from_min_size(rect.right_top() + egui::vec2(-26.0, 4.0), egui::Vec2::splat(22.0));
                                 ui.painter().circle_filled(x.center(), 10.0, t.card);
                                 // A child of its own, so the row's next tile isn't placed after it.
-                                if icons::button(&mut ui.new_child(egui::UiBuilder::new().max_rect(x)), "x", theme::ControlSize::Small, false, &remove)
-                                    .clicked()
+                                if icons::button(
+                                    &mut ui.new_child(egui::UiBuilder::new().max_rect(x)),
+                                    crate::icons::Meaning::Close.icon(),
+                                    theme::ControlSize::Small,
+                                    false,
+                                    &remove,
+                                )
+                                .clicked()
                                 {
                                     out.remove = Some(i);
                                 }
                             }
                             // Not decoded yet, not readable, or a video: its name.
                             None => {
-                                let icon = if craft_anything_engine::workspace::is_video(p) { "play" } else { "paperclip" };
+                                let icon = if craft_anything_engine::workspace::is_video(p) { crate::icons::Meaning::Video.icon() } else { "paperclip" };
                                 egui::Frame::new()
                                     .fill(t.raised)
                                     .stroke(egui::Stroke::new(1.0, t.card_border))
@@ -201,7 +208,7 @@ pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBo
                                         ui.horizontal(|ui| {
                                             icons::show(ui, icon, theme::icon::SM, t.icon);
                                             ui.add(egui::Label::new(RichText::new(&name).size(theme::SMALL)).truncate()).on_hover_text(p.display().to_string());
-                                            if icons::button(ui, "x", theme::ControlSize::Small, false, &remove).clicked() {
+                                            if icons::button(ui, crate::icons::Meaning::Close.icon(), theme::ControlSize::Small, false, &remove).clicked() {
                                                 out.remove = Some(i);
                                             }
                                         });
@@ -300,9 +307,17 @@ pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBo
                         }
                     }
                     // Named, not a bare icon: the hint says "press Pause", so the button says Pause.
+                    // A build's Pause keeps its work for Continue (the engine's `rebuild_stop`), so it
+                    // shows a pause sign and says so; an answer's Stop ends it, with a stop sign.
                     if let Some(name) = b.stop_button {
+                        let pause = name == "Pause";
+                        // Only a build waits to stop (`stopping`); an answer stops at once.
                         let label = if b.stopping { "Pausing…" } else { name };
-                        if widgets::secondary(ui, Some("circle-stop"), label).clicked() && !b.stopping {
+                        let icon = if pause { Meaning::Pause } else { Meaning::Stop };
+                        let button = widgets::secondary(ui, Some(icon.icon()), label);
+                        let button =
+                            if pause { button.on_hover_text(tr("Pauses the build. Its work so far is kept, and Continue carries it on.")) } else { button };
+                        if button.clicked() && !b.stopping {
                             out.stop = true;
                         }
                     }
@@ -404,7 +419,7 @@ fn send_button(ui: &mut Ui, ready: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(32.0), egui::Sense::click());
     let fill = if ready { crate::theme::mix(t.accent, t.accent_hover, widgets::hover_t(ui, &resp)) } else { t.raised };
     ui.painter().rect_filled(rect, t.radius, fill);
-    icons::paint(ui, rect, "send", theme::icon::MD, if ready { t.on_accent } else { t.text_faint });
+    icons::paint(ui, rect, crate::icons::Meaning::Send.icon(), theme::icon::MD, if ready { t.on_accent } else { t.text_faint });
     widgets::focus_ring(ui, &resp, rect);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Send (Enter)")));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Send (Enter)"))

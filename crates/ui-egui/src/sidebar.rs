@@ -37,7 +37,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
     ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top() + 1.0, egui::Stroke::new(1.0, t.separator));
     ui.add_space(theme::space::MD);
     theme_switch(app, ui, fold);
-    if row(ui, "settings", "Settings", None, app.state.settings_open).clicked() {
+    if row(ui, crate::icons::Meaning::Settings.icon(), "Settings", None, app.state.settings_open).clicked() {
         app.state.settings_open = !app.state.settings_open;
     }
 }
@@ -63,7 +63,7 @@ fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
     crate::pins::section(app, ui, fold);
     // Folded, the heading's words don't fit: the rule and the icon stay, on the same line, so
     // nothing moves when the sidebar folds.
-    let refresh = |ui: &mut Ui| icons::button(ui, "refresh-cw", theme::ControlSize::Small, false, "Look for projects again").clicked();
+    let refresh = |ui: &mut Ui| icons::button(ui, crate::icons::Meaning::Reload.icon(), theme::ControlSize::Small, false, "Look for projects again").clicked();
     let again = if fold {
         centred_row(ui, 22.0, refresh)
     } else {
@@ -162,20 +162,12 @@ pub(crate) fn row(ui: &mut Ui, icon: &str, label: &str, status: Option<(egui::Co
     let t = Tokens::get(ui.ctx());
     let fold = ui.data(|d| d.get_temp::<bool>(egui::Id::unique("sidebar-folded")).unwrap_or(false));
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
-    let h = widgets::hover_t(ui, &resp);
-    let fill = if on { t.pressed } else { theme::mix(egui::Color32::TRANSPARENT, t.hover, h) };
-    ui.painter().rect_filled(rect, t.radius, fill);
-    let ink = if on { t.text } else { theme::mix(t.text_dim, t.text, h) };
+    let look = widgets::list_row_look(ui, &resp, rect, on);
+    let ink = look.text;
     // Project names are shown as written; the app's own rows are translated.
     let text = if status.is_some() { label.to_string() } else { tr(label) };
     let icon_x = if fold { rect.center().x } else { rect.left() + 22.0 };
-    icons::paint(
-        ui,
-        egui::Rect::from_center_size(egui::pos2(icon_x, rect.center().y), Vec2::splat(16.0)),
-        icon,
-        theme::icon::MD,
-        if on { t.text } else { t.icon },
-    );
+    icons::paint(ui, egui::Rect::from_center_size(egui::pos2(icon_x, rect.center().y), Vec2::splat(16.0)), icon, theme::icon::MD, look.icon);
     let name = match status {
         Some((_, s, _)) => format!("{text}, {}", tr(s)),
         None => text.clone(),
@@ -187,7 +179,6 @@ pub(crate) fn row(ui: &mut Ui, icon: &str, label: &str, status: Option<(egui::Co
         {
             ui.painter().circle_filled(egui::pos2(rect.right() - 10.0, rect.top() + 9.0), 4.0, color);
         }
-        widgets::focus_ring(ui, &resp, rect);
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &name));
         return resp.on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
     }
@@ -215,7 +206,6 @@ pub(crate) fn row(ui: &mut Ui, icon: &str, label: &str, status: Option<(egui::Co
         }
         (None, None) => {}
     }
-    widgets::focus_ring(ui, &resp, rect);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &name));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

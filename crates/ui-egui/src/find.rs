@@ -214,7 +214,7 @@ pub fn bar(app: &mut CraftApp, ui: &mut Ui, room: Rect) -> f32 {
                 if ui.add_enabled_ui(any, |ui| icons::button(ui, "chevron-down", ControlSize::Small, false, "Next match")).inner.clicked() {
                     step(f, true);
                 }
-                if icons::button(ui, "x", ControlSize::Small, false, "Close find").clicked() {
+                if icons::button(ui, crate::icons::Meaning::Close.icon(), ControlSize::Small, false, "Close find").clicked() {
                     close_it = true;
                 }
             });

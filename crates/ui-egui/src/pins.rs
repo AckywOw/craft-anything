@@ -390,11 +390,11 @@ pub fn delete_modal(app: &mut CraftApp, ui: &mut Ui, project: &Path, id: u32, cl
     ui.add(egui::Label::new(RichText::new(what).color(t.text_dim)).wrap());
     if row.pin.mode.keeps_copy() {
         ui.add_space(theme::space::XS);
-        ui.label(RichText::new(tr("This can't be undone.")).color(t.danger).size(theme::SMALL));
+        crate::notice::Notice::warning(&tr("This can't be undone.")).show(ui);
     }
     ui.add_space(theme::space::MD);
     ui.horizontal(|ui| {
-        if widgets::danger(ui, Some("trash-2"), "Remove it").clicked() {
+        if widgets::danger(ui, Some(crate::icons::Meaning::Delete.icon()), "Remove it").clicked() {
             app.act("project_pin_delete", json!({"project": project, "pin": id, "confirm": true}), tr("Remove a pin"));
             *close = true;
         }

@@ -96,13 +96,13 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, size: ControlSize) 
         if rest > 0.0 {
             ui.add_space(rest);
         }
-        crate::project::outcome_button(app, ui, ws, size);
+        crate::project::outcome_button(app, ui, ws, size, widgets::ButtonKind::Primary);
         more(app, ui, ws, f.more_words, size);
     });
 }
 
 fn more_widget(size: ControlSize) -> widgets::Button<'static> {
-    widgets::Button::new(widgets::ButtonKind::Secondary, "More").icon(Some("ellipsis")).size(size)
+    widgets::Button::new(widgets::ButtonKind::Secondary, "More").icon(Some(crate::icons::Meaning::More.icon())).size(size)
 }
 
 /// The More button and its menu. The keyboard opens it with Enter or Space and lands on its first
@@ -110,7 +110,7 @@ fn more_widget(size: ControlSize) -> widgets::Button<'static> {
 fn more(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, words: bool, size: ControlSize) {
     let id = egui::Id::unique(MORE_MENU);
     let was_open = egui::Popup::is_id_open(ui.ctx(), id);
-    let button = if words { ui.add(more_widget(size)) } else { icons::button_box(ui, "ellipsis", size.height(), was_open, "More") };
+    let button = if words { ui.add(more_widget(size)) } else { icons::button_box(ui, crate::icons::Meaning::More.icon(), size.height(), was_open, "More") };
     let button = button.on_hover_text(tr("Rename, duplicate, build limits, build report or delete"));
     let by_keys = button.clicked() && !button.clicked_by(egui::PointerButton::Primary);
     let busy = app.runs.is_busy(&ws.root);
@@ -210,10 +210,10 @@ fn status_pill(ui: &mut Ui, label: &str, look: Status, with_words: bool) -> Resp
 /// The icon beside a status's words (`make::status_of`'s label and look).
 fn status_icon(label: &str, look: Status) -> &'static str {
     match (label, look) {
-        ("Waiting", _) => "history",
-        (_, Status::NeedsYou) => "triangle-alert",
-        (_, Status::Ready) => "check",
-        (_, Status::Stopped) => "circle-stop",
+        ("Waiting", _) => crate::icons::Meaning::Waiting.icon(),
+        (_, Status::NeedsYou) => crate::icons::Meaning::NeedsYou.icon(),
+        (_, Status::Ready) => crate::icons::Meaning::Passed.icon(),
+        (_, Status::Stopped) => crate::icons::Meaning::Stop.icon(),
         (_, Status::New) => "sparkles",
         (_, Status::Inspecting) => "scan-search",
         (_, Status::Building) => "hammer",

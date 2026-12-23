@@ -140,10 +140,10 @@ const CMD: Modifiers = Modifiers::COMMAND;
 const CMD_SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::COMMAND };
 
 macro_rules! cmd {
-    ($id:literal, $run:ident, $label:literal, $menu:expr, $icon:literal, $keys:expr, $scope:ident, $area:ident) => {
+    ($id:literal, $run:ident, $label:literal, $menu:expr, $icon:expr, $keys:expr, $scope:ident, $area:ident) => {
         cmd!($id, $run, $label, $menu, $icon, $keys, $scope, $area, true)
     };
-    ($id:literal, $run:ident, $label:literal, $menu:expr, $icon:literal, $keys:expr, $scope:ident, $area:ident, $palette:expr) => {
+    ($id:literal, $run:ident, $label:literal, $menu:expr, $icon:expr, $keys:expr, $scope:ident, $area:ident, $palette:expr) => {
         Command {
             id: $id,
             run: AppCommand::$run,
@@ -166,13 +166,13 @@ pub static COMMANDS: &[Command] = &[
     cmd!("open_folder", OpenFolder, "Open a folder or app bundle…", None, "folder", &[one(CMD_SHIFT, Key::O)], App, General),
     cmd!("toggle_mode", ToggleMode, "Switch Beginner / Experienced", None, "graduation-cap", &[], App, General),
     cmd!("toggle_deep", ToggleDeep, "Switch Clean room / Deep", None, "microscope", &[], App, General),
-    cmd!("settings", Settings, "Settings", None, "settings", &[one(CMD, Key::Comma)], App, General),
+    cmd!("settings", Settings, "Settings", None, crate::icons::Meaning::Settings.icon(), &[one(CMD, Key::Comma)], App, General),
     cmd!("export_report", ExportReport, "Export a report (Markdown)", None, "download", &[], App, General),
     cmd!("home", Home, "Go home", None, "house", &[], App, General),
     cmd!("toggle_theme", ToggleTheme, "Switch light / dark theme", None, "moon", &[Shortcut::Chord(Key::T)], App, Look),
     cmd!("zoom_in", ZoomIn, "Zoom in", None, "zoom-in", &[one(CMD, Key::Plus), one(CMD, Key::Equals)], Always, Look),
     cmd!("zoom_out", ZoomOut, "Zoom out", None, "zoom-out", &[one(CMD, Key::Minus)], Always, Look),
-    cmd!("zoom_reset", ZoomReset, "Reset the zoom to 100%", None, "search", &[one(CMD, Key::Num0)], Always, Look),
+    cmd!("zoom_reset", ZoomReset, "Reset the zoom to 100%", None, crate::icons::Meaning::Reset.icon(), &[one(CMD, Key::Num0)], Always, Look),
     cmd!("fold_sidebar", FoldSidebar, "Fold the sidebar", None, "chevron-left", &[Shortcut::Chord(Key::B)], App, Panes),
     cmd!("show_sidebar", ShowSidebar, "Show the sidebar", None, "chevron-right", &[Shortcut::Chord(Key::B)], App, Panes),
     cmd!("fold_side_panel", FoldSidePanel, "Fold the side panel", None, "chevron-right", &[Shortcut::Chord(Key::P)], Project, Panes),
@@ -183,12 +183,12 @@ pub static COMMANDS: &[Command] = &[
     cmd!("previous_pane", PreviousPane, "Move to the previous pane", None, "arrow-up", &[one(Modifiers::SHIFT, Key::F6)], Project, Panes),
     cmd!("find_in_feed", FindInFeed, "Find in the conversation", None, "search", &[one(CMD, Key::F)], Project, Project),
     cmd!("focus_prompt", FocusPrompt, "Go to the prompt box", None, "message-square", &[one(CMD, Key::L)], Project, Project),
-    cmd!("needs_you", NeedsYou, "Go to what needs you", None, "shield", &[Shortcut::Chord(Key::J)], Project, Project),
+    cmd!("needs_you", NeedsYou, "Go to what needs you", None, crate::icons::Meaning::NeedsYou.icon(), &[Shortcut::Chord(Key::J)], Project, Project),
     cmd!("rename_project", RenameProject, "Rename this project…", Some("Rename…"), "pencil", &[], Project, Project),
-    cmd!("duplicate_project", DuplicateProject, "Duplicate this project", Some("Duplicate"), "copy", &[], Project, Project),
+    cmd!("duplicate_project", DuplicateProject, "Duplicate this project", Some("Duplicate"), crate::icons::Meaning::Duplicate.icon(), &[], Project, Project),
     cmd!("project_limits", ProjectLimits, "This project's build limits…", Some("Build limits…"), "gauge", &[], Project, Project),
     cmd!("export_build_report", ExportBuildReport, "Export this project's build report", Some("Export a build report"), "download", &[], Project, Project),
-    cmd!("delete_project", DeleteProject, "Delete this project…", Some("Delete…"), "trash-2", &[], Project, Project),
+    cmd!("delete_project", DeleteProject, "Delete this project…", Some("Delete…"), crate::icons::Meaning::Delete.icon(), &[], Project, Project),
 ];
 
 /// Commands that share their keys: the keys run whichever of the two can run now (a pane's fold

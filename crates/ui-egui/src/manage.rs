@@ -163,7 +163,7 @@ pub fn delete_modal(app: &mut CraftApp, ui: &mut Ui, root: &Path, close: &mut bo
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), egui::Sense::hover());
         ui.painter().rect_filled(rect, t.radius, t.raised);
-        icons::paint(ui, rect, "trash-2", theme::icon::LG, t.danger);
+        icons::paint(ui, rect, crate::icons::Meaning::Delete.icon(), theme::icon::LG, t.danger);
         ui.label(theme::heading(trf("Delete {name}?", &[("name", &ws.manifest.name)]), theme::SECTION));
     });
     ui.add_space(theme::space::SM);
@@ -177,10 +177,10 @@ pub fn delete_modal(app: &mut CraftApp, ui: &mut Ui, root: &Path, close: &mut bo
     ui.add(egui::Label::new(RichText::new(what).color(t.text_dim)).wrap());
     ui.add(egui::Label::new(RichText::new(crate::short_path(&ws.root)).font(theme::mono(theme::CODE)).color(t.text_faint)).truncate());
     ui.add_space(theme::space::XS);
-    ui.label(RichText::new(tr("This can't be undone.")).color(t.danger).size(theme::SMALL));
+    crate::notice::Notice::warning(&tr("This can't be undone.")).show(ui);
     ui.add_space(theme::space::MD);
     ui.horizontal(|ui| {
-        if widgets::danger(ui, Some("trash-2"), "Delete it").clicked() {
+        if widgets::danger(ui, Some(crate::icons::Meaning::Delete.icon()), "Delete it").clicked() {
             app.delete_project(root);
             *close = true;
         }

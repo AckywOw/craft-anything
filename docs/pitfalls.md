@@ -87,6 +87,12 @@ names (`git merge-base --is-ancestor <fix> <release tag>`), and check the messag
 
 ## Tests
 
+**A click a test read too late.** A harness whose state is what a widget returned this frame
+(`*state = notice.show(ui)`) loses a click: `run()` keeps stepping after the frame with the click
+until the UI settles, and each later frame writes `false` back. Keep what was pressed (`|=`) and
+clear it between checks; and set up fonts and image loaders once, in the first frame, since
+installing them every frame asks for another and `run()` never settles.
+
 **A double-click a kittest harness could never make.** Two clicks on a pane's edge, a step
 apart, should have reset its width; with kittest's 0.25 s step they were 0.5 s apart (each click
 takes a frame to press and one to let go), past egui's 0.3 s double-click limit, so the reset

@@ -13,6 +13,7 @@
 //! choice itself has focus. No key typed in a text field grants an approval.
 
 use crate::i18n::{tr, trf};
+use crate::icons::Meaning;
 use crate::motion::{self, Motion};
 use crate::state::{Feed, FeedItem, PlanStatus, PlanStep};
 use crate::theme::{self, Tokens};
@@ -58,7 +59,7 @@ impl Risk {
         match self {
             Risk::Low => "shield-check",
             Risk::Medium => "shield",
-            Risk::High => "triangle-alert",
+            Risk::High => Meaning::Warning.icon(),
         }
     }
 
@@ -386,13 +387,25 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
     let scroll =
         |max: f32| egui::ScrollArea::vertical().id_salt(key(root, "scroll")).min_scrolled_height(0.0).max_height(max.max(0.0)).auto_shrink([false, true]);
     if pending.is_empty() {
-        // Only open questions: nothing is urgent, so no box, no slide and no plan.
+        // Only open questions: nothing is urgent, so no slide, no plan and no accent; but the same
+        // box as when something waits, so the line reads as part of this region and not of the
+        // plan under it.
         let mut inner = ui.new_child(group(0.0));
         inner.set_clip_rect(ui.clip_rect().intersect(Rect::from_min_size(top, Vec2::new(width, max_height))));
-        scroll(max_height).show(&mut inner, |ui| {
+        let quiet = egui::Frame::new()
+            .fill(t.raised)
+            .stroke(egui::Stroke::new(1.0, t.card_border))
+            .corner_radius(t.r_lg())
+            // Slim: still about one row tall.
+            .inner_margin(egui::Margin::symmetric(theme::space::SM as i8, theme::space::XXS as i8));
+        let room = (max_height - quiet.total_margin().sum().y).max(0.0);
+        quiet.show(&mut inner, |ui| {
             ui.set_width(ui.available_width());
-            out.draft = unknowns(ui, root, open_questions, focus == Some(Focus::Unknowns), &mut Vec::new(), &t);
-            bring_focus_into_view(ui);
+            scroll(room).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                out.draft = unknowns(ui, root, open_questions, focus == Some(Focus::Unknowns), &mut Vec::new(), &t);
+                bring_focus_into_view(ui);
+            });
         });
         out.height = place(ui, &inner, top, width, max_height, root);
         return out;
@@ -438,7 +451,7 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
             for (i, p) in pending.iter().enumerate() {
                 if i > 0 {
                     ui.add_space(theme::space::SM);
-                    ui.separator();
+                    widgets::divider(ui);
                 }
                 ui.push_id(("needs-you entry", &p.id), |ui| {
                     let asked = Asked::of(&p.request, effects);
@@ -457,7 +470,7 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
             // Less urgent: one line under the requests, which opens in place.
             if !open_questions.is_empty() {
                 ui.add_space(theme::space::SM);
-                ui.separator();
+                widgets::divider(ui);
                 out.draft = unknowns(ui, root, open_questions, focus == Some(Focus::Unknowns), &mut cuts, &t);
                 cuts.push(ui.min_rect().bottom());
             }
@@ -617,7 +630,7 @@ pub fn question_controls(ui: &mut Ui, r: &Request, text: &mut String) -> Option<
             let resp = ui.add(widgets::field(ui, text, "Or type your answer…").desired_width(w));
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let ready = !text.trim().is_empty();
-            if (widgets::primary_icon(ui, Some("send"), "Send", ready).clicked() || enter) && ready {
+            if (widgets::primary_icon(ui, Some(crate::icons::Meaning::Send.icon()), "Send", ready).clicked() || enter) && ready {
                 let v = text.trim().to_string();
                 out = Some((r.id.clone(), Answer { text: Some(v.clone()), ..Default::default() }, v));
             }
@@ -652,7 +665,7 @@ pub fn feed_row(ui: &mut Ui, title: &str, approval: bool) -> egui::Response {
     ui.painter().rect_stroke(rect, t.r_lg(), egui::Stroke::new(1.0, colour), egui::StrokeKind::Inside);
     let first_row = galley.rows.first().map_or(icon, |r| r.height());
     let at = egui::pos2(rect.left() + pad, rect.top() + pad + (first_row - icon).max(0.0) / 2.0);
-    icons::paint(ui, Rect::from_min_size(at, Vec2::splat(icon)), if approval { "shield" } else { "circle-help" }, icon, colour);
+    icons::paint(ui, Rect::from_min_size(at, Vec2::splat(icon)), if approval { "shield" } else { Meaning::Question.icon() }, icon, colour);
     ui.painter().galley(egui::pos2(rect.left() + pad + icon + gap, rect.top() + pad), galley, t.text);
     widgets::focus_ring(ui, &resp, rect);
     let name = format!("{title}: {waiting}");
@@ -699,7 +712,7 @@ fn unknown_list(ui: &mut Ui, root: &std::path::Path, questions: &[String], cuts:
     let mut row = |ui: &mut Ui, i: usize, q: &String| {
         ui.push_id(("open question", i), |ui| {
             ui.horizontal_top(|ui| {
-                icons::show(ui, "info", theme::icon::SM, t.text_dim);
+                icons::show(ui, Meaning::Question.icon(), theme::icon::SM, t.text_dim);
                 ui.add(egui::Label::new(RichText::new(q).line_height(Some(theme::leading(theme::BODY))).color(t.text)).wrap());
             });
             ui.horizontal_wrapped(|ui| {
@@ -770,7 +783,7 @@ fn risk_line(ui: &mut Ui, risk: Option<Risk>, t: &Tokens) {
             ui.label(RichText::new(r.words()).font(theme::semibold(theme::SMALL)).color(t.text));
         }
         None => {
-            icons::show(ui, "circle-help", theme::icon::MD, t.text_dim);
+            icons::show(ui, Meaning::Question.icon(), theme::icon::MD, t.text_dim);
             ui.add(
                 egui::Label::new(
                     RichText::new(tr("No risk level: Craft Anything has no rule to judge this kind of request by.")).size(theme::SMALL).color(t.text_dim),
@@ -782,8 +795,8 @@ fn risk_line(ui: &mut Ui, risk: Option<Risk>, t: &Tokens) {
 }
 
 /// A wrapping disclosure: a chevron and the words, the whole row one control that says whether
-/// it is open (egui's own header never wraps its title). `quiet`: smaller, dimmer words after an
-/// info icon, for what isn't urgent.
+/// it is open (egui's own header never wraps its title). `quiet`: smaller, dimmer words after a
+/// question's icon, for the open questions, which aren't urgent.
 fn disclosure(ui: &mut Ui, text: &str, open: bool, quiet: bool, t: &Tokens) -> egui::Response {
     let icon = theme::icon::SM;
     let gap = theme::space::SM;
@@ -803,7 +816,7 @@ fn disclosure(ui: &mut Ui, text: &str, open: bool, quiet: bool, t: &Tokens) -> e
     );
     icons::paint(ui, chevron, if open { "chevron-down" } else { "chevron-right" }, icon, t.text_dim);
     if quiet {
-        icons::paint(ui, chevron.translate(Vec2::new(icon + gap, 0.0)), "info", icon, t.text_dim);
+        icons::paint(ui, chevron.translate(Vec2::new(icon + gap, 0.0)), Meaning::Question.icon(), icon, t.text_dim);
     }
     ui.painter().galley(egui::pos2(rect.left() + icon + gap + lead, rect.top() + theme::space::XS), galley, colour);
     widgets::focus_ring(ui, &resp, rect);
@@ -830,7 +843,7 @@ fn plan_line(ui: &mut Ui, root: &std::path::Path, p: &Plan, t: &Tokens) -> bool 
         let fold_w = if p.running { 0.0 } else { theme::ControlSize::Small.height() + ui.spacing().item_spacing.x };
         let width = (ui.available_width() - fold_w).max(0.0);
         let resp = plan_row(ui, width, open, p, t);
-        if !p.running && icons::button(ui, "x", theme::ControlSize::Small, false, &tr("Fold the plan")).clicked() {
+        if !p.running && icons::button(ui, Meaning::Fold.icon(), theme::ControlSize::Small, false, &tr("Fold the plan")).clicked() {
             fold = true;
         }
         resp
@@ -1529,8 +1542,8 @@ mod page_tests {
     }
 
     /// Open questions are one quiet line: under an approval, and alone. It opens in place by
-    /// keyboard and says so. Alone, it is about one row tall, with no box, and the plan stays the
-    /// pinned card.
+    /// keyboard and says so. Alone, it is about one row tall, in a slim box of the region's, and
+    /// the plan stays the pinned card.
     #[test]
     fn open_questions_are_one_line_that_opens_in_place() {
         // Under an approval.

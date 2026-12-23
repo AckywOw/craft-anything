@@ -156,7 +156,7 @@ pub fn card(ui: &mut Ui, a: &mut Asked, glossary: bool) {
             let name = if a.collapsed { "Show the answer" } else { "Hide the answer" };
             toggle |= icons::button(ui, if a.collapsed { "chevron-right" } else { "chevron-down" }, theme::ControlSize::Small, false, name).clicked();
             let (icon, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-            icons::paint(ui, icon, "circle-help", theme::icon::MD, t.icon);
+            icons::paint(ui, icon, crate::icons::Meaning::Question.icon(), theme::icon::MD, t.icon);
             let line = egui::Label::new(RichText::new(&a.question).font(theme::semibold(theme::BODY))).sense(egui::Sense::click()).selectable(false);
             let line = if a.collapsed { line.truncate() } else { line.wrap() };
             toggle |= ui.add(line).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
@@ -182,7 +182,7 @@ pub fn card(ui: &mut Ui, a: &mut Asked, glossary: bool) {
                 );
             }
             Some(Err(why)) => {
-                ui.add(egui::Label::new(RichText::new(format!("{} {why}", tr("Couldn't answer:"))).color(t.danger)).wrap());
+                crate::notice::Notice::danger(&format!("{} {why}", tr("Couldn't answer:"))).show(ui);
             }
         }
     });

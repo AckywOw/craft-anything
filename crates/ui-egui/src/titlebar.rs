@@ -184,11 +184,13 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             if !NATIVE_FRAME {
-                if window_button(ui, "x", "Close", true).clicked() {
+                if window_button(ui, crate::icons::Meaning::Close.icon(), "Close", true).clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 let max = maximized(&ctx);
-                if window_button(ui, if max { "layers" } else { "square" }, if max { "Restore" } else { "Maximise" }, false).clicked() {
+                if window_button(ui, if max { crate::icons::Meaning::Restore.icon() } else { "square" }, if max { "Restore" } else { "Maximise" }, false)
+                    .clicked()
+                {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
                 }
                 if window_button(ui, "minus", "Minimise", false).clicked() {
@@ -202,7 +204,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             // Help sits at the end of the bar, apart from what changes how the app works.
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let help = icons::button_box(ui, "circle-help", CONTROL * s, false, "Help");
+                let help = icons::button_box(ui, crate::icons::Meaning::Help.icon(), CONTROL * s, false, "Help");
                 egui::Popup::from_toggle_button_response(&help).show(|ui| {
                     if widgets::menu_item(ui, false, tr("Check for Updates…")).clicked() {
                         app.updates.check(ui.ctx());
@@ -232,7 +234,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                 crate::requests_ui::label(app, ui, CONTROL, s);
                 return;
             }
-            if icons::button_box(ui, "settings", CONTROL * s, app.state.settings_open, "Settings").clicked() {
+            if icons::button_box(ui, crate::icons::Meaning::Settings.icon(), CONTROL * s, app.state.settings_open, "Settings").clicked() {
                 app.state.settings_open = !app.state.settings_open;
             }
             rule(ui);
@@ -327,7 +329,7 @@ fn deep_toggle(app: &mut CraftApp, ui: &mut Ui) {
         ));
         ui.label(tr("Deep: we read its code, files and page source with every tool we have, and with Ghidra when it's installed. Click to switch."));
         if missing {
-            ui.label(RichText::new(tr("Ghidra isn't installed, so the built-in decompiler stands in. Get it in Settings → Engines.")).color(t.warning));
+            crate::notice::Notice::warning(&tr("Ghidra isn't installed, so the built-in decompiler stands in. Get it in Settings → Engines.")).show(ui);
         }
     });
     if resp.clicked() {

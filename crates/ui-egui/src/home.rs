@@ -73,20 +73,13 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
 #[cfg(not(target_arch = "wasm32"))]
 fn update_notice(app: &mut CraftApp, ui: &mut Ui) {
     let Some(new) = app.updates.offered().map(craft_update::Release::version_label) else { return };
-    let t = Tokens::get(ui.ctx());
-    widgets::card(&t).inner_margin(theme::pad::BAR).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            icons::show(ui, "download", 20.0, t.accent);
-            ui.add_space(theme::space::SM);
-            let said = crate::i18n::trf("Craft Anything {new} is available (you have {now}).", &[("new", &new), ("now", crate::updates::VERSION)]);
-            ui.add(egui::Label::new(RichText::new(said).color(t.text)).wrap());
-        });
-        ui.add_space(theme::space::SM);
+    let said = crate::i18n::trf("Craft Anything {new} is available (you have {now}).", &[("new", &new), ("now", crate::updates::VERSION)]);
+    crate::notice::Notice::info(&said).show_with(ui, |ui| {
+        ui.add_space(theme::space::XS);
         ui.horizontal(|ui| {
             // The window Help ▸ Check for Updates opens: it installs the release where this
             // installation can, and links to Releases where it can't.
-            if widgets::primary_icon(ui, Some("download"), "Get it", true).clicked() {
+            if widgets::secondary(ui, Some("download"), "Get it").clicked() {
                 app.updates.open();
             }
             if widgets::secondary(ui, None, "Later").clicked() {

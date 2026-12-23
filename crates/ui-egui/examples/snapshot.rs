@@ -69,6 +69,50 @@ fn render_then(
     }
 }
 
+/// One part of the UI on the page's colour, drawn by `draw`, in the theme the scenes are in.
+fn render_ui(out: &std::path::Path, name: &str, w: f32, h: f32, scale: f32, draw: impl FnMut(&mut egui::Ui) + 'static) {
+    render_ui_then(out, name, w, h, scale, draw, |_| {});
+}
+
+/// [`render_ui`], after `act` has used the settled screen (the pointer moved onto a row).
+fn render_ui_then(
+    out: &std::path::Path,
+    name: &str,
+    w: f32,
+    h: f32,
+    scale: f32,
+    mut draw: impl FnMut(&mut egui::Ui) + 'static,
+    act: impl FnOnce(&mut egui_kittest::Harness<'static>),
+) {
+    use craft_anything_ui_egui::theme::{self, ThemeKind, Tokens};
+    let mut ready = false;
+    let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(w, h)).with_pixels_per_point(scale).with_max_steps(64).wgpu().build_ui(move |ui| {
+        if !ready {
+            CraftApp::setup_context(ui.ctx());
+            let light = LIGHT.load(std::sync::atomic::Ordering::Relaxed);
+            theme::apply(ui.ctx(), if light { ThemeKind::StudioLight } else { ThemeKind::Studio });
+            ready = true;
+        }
+        let t = Tokens::get(ui.ctx());
+        ui.painter().rect_filled(ui.max_rect().expand(16.0), 0.0, t.canvas);
+        egui::Frame::new().inner_margin(24).show(ui, |ui| draw(ui));
+    });
+    for _ in 0..24 {
+        harness.step();
+    }
+    act(&mut harness);
+    match harness.render() {
+        Ok(img) => {
+            let path = out.join(format!("{name}.png"));
+            match img.save(&path) {
+                Ok(()) => println!("wrote {} ({}×{})", path.display(), img.width(), img.height()),
+                Err(e) => eprintln!("{name}: {e}"),
+            }
+        }
+        Err(e) => eprintln!("{name}: render failed: {e}"),
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let out = PathBuf::from(arg(&args, "--out-dir").unwrap_or_else(|| "target/snapshots".into()));
@@ -667,6 +711,85 @@ fn main() {
             a.state.modal = Some(craft_anything_ui_egui::state::Modal::Shortcuts);
             a
         });
+    }
+    // Consistency (R2.14): every kind of notice together, and each kind of control's chosen,
+    // hovered and focused looks side by side.
+    if want("zz-notices") {
+        render_ui(&out, "zz-notices", 760.0, 620.0, scale, |ui| {
+            use craft_anything_ui_egui::notice::{self, Notice};
+            use craft_anything_ui_egui::theme;
+            ui.set_max_width(560.0);
+            let gap = |ui: &mut egui::Ui| ui.add_space(theme::space::SM);
+            let _ = Notice::info("What changed in each round is recorded from the next build.").show(ui);
+            gap(ui);
+            let _ = Notice::success("Claude Code builds what you make.").show(ui);
+            gap(ui);
+            let _ = Notice::warning("Ghidra isn't on this computer yet, so the built-in decompiler stands in.").action(Some("download"), "Get Ghidra").show(ui);
+            gap(ui);
+            let _ = Notice::danger("Couldn't save the settings: the disk is full.").dismissable().show(ui);
+            gap(ui);
+            let _ = notice::failure(
+                ui,
+                "The build stopped with a problem: cargo exited with code 101.",
+                Some("Sign in to the builder again, then try once more."),
+                Some(std::path::Path::new("~/Documents/Craft Anything/logs/build.log")),
+                |_| {},
+            );
+        });
+    }
+    if want("zz-selection") {
+        render_ui_then(
+            &out,
+            "zz-selection",
+            760.0,
+            560.0,
+            scale,
+            |ui| {
+                use craft_anything_ui_egui::{theme, widgets};
+                ui.set_max_width(420.0);
+                widgets::caption(ui, "List rows: chosen, hovered, focused, plain");
+                for (i, label) in ["Chosen row", "Hovered row", "Focused row", "Plain row"].into_iter().enumerate() {
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, i == 0, label));
+                    if i == 2 && !resp.has_focus() {
+                        resp.request_focus();
+                    }
+                    let ink = widgets::list_row_look(ui, &resp, rect, i == 0);
+                    craft_anything_ui_egui::icons::paint(
+                        ui,
+                        egui::Rect::from_center_size(egui::pos2(rect.left() + 20.0, rect.center().y), egui::Vec2::splat(16.0)),
+                        "folder",
+                        16.0,
+                        ink.icon,
+                    );
+                    ui.painter().text(
+                        egui::pos2(rect.left() + 38.0, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        label,
+                        egui::FontId::proportional(theme::SMALL),
+                        ink.text,
+                    );
+                }
+                ui.add_space(theme::space::LG);
+                widgets::caption(ui, "Tabs and switches");
+                let segments = [widgets::Segment { icon: Some("gauge"), label: "Overview" }, widgets::Segment { icon: Some("list-checks"), label: "Checks" }];
+                let _ = widgets::segmented_icons(ui, &segments, 0, theme::ControlSize::Medium, 300.0);
+                ui.add_space(theme::space::LG);
+                widgets::caption(ui, "Choices");
+                let tiles = [
+                    widgets::Tile { icon: "globe", label: "A website", blurb: "Chosen", on: true },
+                    widgets::Tile { icon: "app-window", label: "An app", blurb: "Not chosen", on: false },
+                ];
+                let _ = widgets::choice_tiles(ui, &tiles, 2, 64.0);
+            },
+            |harness| {
+                use egui_kittest::kittest::Queryable as _;
+                harness.get_by_label("Hovered row").hover();
+                for _ in 0..12 {
+                    harness.step();
+                }
+            },
+        );
     }
     // The smallest window with a long name: the name is cut short before the buttons lose words.
     if want("zz-narrow-title-bar") {

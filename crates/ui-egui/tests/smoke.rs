@@ -3654,6 +3654,38 @@ fn a_note_waiting_for_the_builder_can_be_taken_back_into_the_prompt_box() {
     h.run_steps(2);
 }
 
+/// R2.14: a failed build is the one notice: its kind named apart from its colour, what to do under
+/// the message, its log a button, and Try again inside it, under the words.
+#[test]
+fn a_failed_build_is_a_problem_notice_with_its_way_out() {
+    use craft_anything_ai::AgentEvent;
+    use craft_anything_ai::rebuild::{RunEvent, StandIns};
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    let d = tempfile::tempdir().unwrap();
+    let a = Workspace::create(d.path(), "Alpha", "A notes app", TargetRef::None).unwrap();
+    let runs = StandIns::new();
+    let (dir, r) = (d.path().to_path_buf(), runs.clone());
+    let mut h = harness(move || stand_in_app(dir, &r));
+    h.run_steps(2);
+    h.state_mut().open_workspace(a.clone());
+    h.state_mut().follow_up(Some("Add tags".into()));
+    assert!(wait_for_user(&mut h, "A notes app"));
+    h.run_steps(2);
+    let (message, remediation) = ("The builder stopped.", "Sign in to the builder again.");
+    let log = d.path().join("build.log");
+    assert!(runs.send(&a.root, RunEvent::Agent(AgentEvent::Error { message: message.into(), remediation: Some(remediation.into()), log: Some(log.clone()) })));
+    assert!(runs.send(&a.root, RunEvent::Finished { ok: false, message: message.into(), paused: false }));
+    h.run_steps(3);
+    let icon = h.get_by_role_and_label(egui::accesskit::Role::Image, "Problem").rect();
+    let words = h.get_all_by_label(message).map(|n| n.rect()).find(|r| r.top() >= icon.top() - 4.0).expect("the message beside its icon");
+    let fix = h.get_by_label(remediation).rect();
+    let open_log = h.get_by_role_and_label(egui::accesskit::Role::Button, "Open log").rect();
+    let again = h.get_by_label("Try again").rect();
+    assert!(icon.right() <= words.left() && (icon.top() - words.top()).abs() < words.height(), "the icon leads the message's first line");
+    assert!(words.bottom() <= fix.top() && fix.bottom() <= open_log.top() && open_log.bottom() <= again.top(), "what to do, the log, then Try again");
+    assert!(again.left() >= words.left() - 1.0, "Try again is inside the notice, under its words");
+}
+
 /// R5.3: a failed run says beside Try again what it used, its cost only when every turn reported
 /// one, and the next run counts only its own turns.
 #[test]
