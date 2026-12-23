@@ -115,12 +115,26 @@ fn tab_command(tab: SideTab) -> crate::palette::AppCommand {
     }
 }
 
-/// Whether every tab's name fits beside its icon in a segment `seg_w` wide; if one doesn't, all
-/// of them show their icon only (each keeps its name for screen readers and in its tooltip).
-fn names_fit(ui: &Ui, tabs: &[(SideTab, &str)], seg_w: f32, size: ControlSize) -> bool {
-    let room = seg_w - 2.0 * theme::space::SM - theme::icon::SM - theme::space::XS;
-    let ink = Tokens::get(ui.ctx()).text;
-    tabs.iter().all(|(which, _)| widgets::label_galley(ui, &tab_name(*which), size.text(), ink).size().x <= room)
+/// How every tab is shown: all of them the same way, never mixed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TabForm {
+    IconAndWord,
+    Word,
+    /// The last resort: each tab keeps its name for screen readers and in its tooltip.
+    Icon,
+}
+
+/// The form the tabs take in segments `seg_w` wide, given the widest name: words are kept over
+/// icons, so the icon goes first and the word only when even it alone doesn't fit.
+pub(crate) fn tab_form(widest: f32, seg_w: f32) -> TabForm {
+    // A word alone keeps a small margin each side; beside its icon, a wider one.
+    if widest <= seg_w - 2.0 * theme::space::SM - theme::icon::SM - theme::space::XS {
+        TabForm::IconAndWord
+    } else if widest <= seg_w - 2.0 * theme::space::XS {
+        TabForm::Word
+    } else {
+        TabForm::Icon
+    }
 }
 
 /// The tabs on a sunken track, the chosen one a lighter card on it, as the app's switches look.
@@ -135,7 +149,10 @@ fn tab_row(ui: &mut Ui, tabs: &[(SideTab, &'static str)], tab: &mut SideTab) {
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         ui.painter().add(widgets::segment_track(ui, rect, 1.0));
         let seg_w = (rect.width() - 2.0 * pad) / tabs.len() as f32;
-        let named = names_fit(ui, tabs, seg_w, size);
+        let ink = Tokens::get(ui.ctx()).text;
+        let widest = tabs.iter().map(|(which, _)| widgets::label_galley(ui, &tab_name(*which), size.text(), ink).size().x).fold(0.0, f32::max);
+        // Simple mode's two tabs keep the one form they always had.
+        let form = if tabs.len() < TABS.len() { TabForm::IconAndWord } else { tab_form(widest, seg_w) };
         let slid = ui.ctx().animate_value_with_time(Id::unique("side-tab-card"), at as f32 * seg_w, motion::duration(ui.ctx(), Motion::Segment));
         let card = Rect::from_min_size(pos2(rect.left() + pad + slid, rect.top() + pad), vec2(seg_w, height - 2.0 * pad));
         ui.painter().add(widgets::segment_card(ui, card, 1.0));
@@ -148,15 +165,19 @@ fn tab_row(ui: &mut Ui, tabs: &[(SideTab, &'static str)], tab: &mut SideTab) {
             // A tab is selected, not pressed: screen readers say "selected" for it.
             ui.ctx().accesskit_node_builder(resp.id, |n| n.set_selected(on));
             let ink = widgets::segment_ink(ui, &resp, on);
-            if named {
-                let g = widgets::label_galley(ui, &name, size.text(), ink);
-                let content = icon + theme::space::XS + g.size().x;
-                let left = seg.center().x - content.min(seg.width()) / 2.0;
-                icons::paint(ui, Rect::from_min_size(pos2(left, seg.center().y - icon / 2.0), Vec2::splat(icon)), glyph, icon, ink);
-                let text_at = pos2(left + icon + theme::space::XS, seg.center().y - g.size().y / 2.0);
-                ui.painter().with_clip_rect(seg.intersect(ui.clip_rect())).galley_with_override_text_color(text_at, g, ink);
-            } else {
-                icons::paint(ui, Rect::from_center_size(seg.center(), Vec2::splat(icon)), glyph, icon, ink);
+            match form {
+                TabForm::IconAndWord | TabForm::Word => {
+                    let g = widgets::label_galley(ui, &name, size.text(), ink);
+                    let lead = if form == TabForm::IconAndWord { icon + theme::space::XS } else { 0.0 };
+                    let content = lead + g.size().x;
+                    let left = seg.center().x - content.min(seg.width()) / 2.0;
+                    if form == TabForm::IconAndWord {
+                        icons::paint(ui, Rect::from_min_size(pos2(left, seg.center().y - icon / 2.0), Vec2::splat(icon)), glyph, icon, ink);
+                    }
+                    let text_at = pos2(left + lead, seg.center().y - g.size().y / 2.0);
+                    ui.painter().with_clip_rect(seg.intersect(ui.clip_rect())).galley_with_override_text_color(text_at, g, ink);
+                }
+                TabForm::Icon => icons::paint(ui, Rect::from_center_size(seg.center(), Vec2::splat(icon)), glyph, icon, ink),
             }
             widgets::focus_ring(ui, &resp, seg);
             if let Some(keys) = crate::commands::keys(ui.ctx(), tab_command(*which)) {

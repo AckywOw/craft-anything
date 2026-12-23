@@ -9312,6 +9312,7 @@ mod outline_and_stars {
         let mut h = open(&ws, Mode::Beginner, egui::vec2(1280.0, 820.0));
         assert!(h.query_by_role_and_label(Role::Tab, "Overview").is_some(), "the side panel is there");
         assert!(h.query_by_role_and_label(Role::Tab, "Outline").is_none(), "no Outline tab");
+        assert!(tab_words(&h, &["Overview", "Checks"]).iter().all(Option::is_some), "the two tabs keep their words");
         assert!(h.query_by_role_and_label(Role::Button, "Star").is_none(), "no star buttons");
         // Ctrl+K, Ctrl+3.
         let m = Modifiers::COMMAND;
@@ -9331,22 +9332,55 @@ mod outline_and_stars {
         );
     }
 
+    /// Where `word` is painted inside `rect`, if it is.
+    fn painted_in(h: &Harness<'static, CraftApp>, word: &str, rect: egui::Rect) -> Option<egui::Rect> {
+        h.output().shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == word => Some(text.galley.rect.translate(text.pos.to_vec2())).filter(|r| rect.contains(r.center())),
+            _ => None,
+        })
+    }
+
+    /// The tabs' words, each where it is painted inside its tab, or `None` where none is.
+    fn tab_words(h: &Harness<'static, CraftApp>, names: &[&str]) -> Vec<Option<(egui::Rect, egui::Rect)>> {
+        names
+            .iter()
+            .map(|name| {
+                let tab = h.get_by_role_and_label(Role::Tab, name).rect();
+                painted_in(h, name, tab).map(|word| (word, tab))
+            })
+            .collect()
+    }
+
     /// Advanced mode has a third tab, which fits beside the other two at the panel's narrowest and
-    /// at 200%, and the outline's filters fit in the panel too.
+    /// at 200%, and the outline's filters fit in the panel too. At the panel's usual width the
+    /// tabs keep their words; however narrow, all three take the same form and nothing spills.
     #[test]
     fn the_outline_tab_fits_the_narrowest_panel() {
         use craft_anything_ui_egui::panes::{self, Pane};
         let (_d, ws) = project();
-        for (size, zoom) in [((1280.0, 820.0), 1.0), ((760.0, 520.0), 1.0), ((1280.0, 820.0), 2.0)] {
+        let names = ["Overview", "Checks", "Outline"];
+        for (size, zoom, width) in
+            [((1280.0, 820.0), 1.0, None), ((1280.0, 820.0), 1.0, Some(260.0)), ((760.0, 520.0), 1.0, Some(260.0)), ((1280.0, 820.0), 2.0, Some(260.0))]
+        {
             let mut h = open(&ws, Mode::Experienced, egui::vec2(size.0, size.1));
-            h.state_mut().state.side_width = 260.0;
+            if let Some(width) = width {
+                h.state_mut().state.side_width = width;
+            }
             h.ctx.set_zoom_factor(zoom);
             h.run_steps(SETTLE);
             if h.state().state.panes.narrow(Pane::Side) {
                 panes::set_open(h.state_mut(), Pane::Side, true);
                 h.run_steps(SETTLE);
             }
-            let case = format!("{size:?} at {zoom}x");
+            let case = format!("{size:?} at {zoom}x, panel {width:?}");
+            let words = tab_words(&h, &names);
+            assert!(words.iter().all(Option::is_some) || words.iter().all(Option::is_none), "the tabs mix forms, {case}: {words:?}");
+            for (word, tab) in words.iter().flatten() {
+                assert!(word.left() >= tab.left() - 0.5 && word.right() <= tab.right() + 0.5, "a word at {word:?} spills out of its tab {tab:?}, {case}");
+            }
+            if width.is_none() {
+                assert!(words.iter().all(Option::is_some), "at the panel's usual width the tabs show their words, {case}");
+            }
             let list = h.get_by_role(Role::TabList).rect();
             assert!(list.right() <= h.ctx.content_rect().right() + 0.5, "the tabs are cut off, {case}");
             let tab = |label: &str| h.get_by_role_and_label(Role::Tab, label).rect();
