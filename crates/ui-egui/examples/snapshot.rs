@@ -802,8 +802,75 @@ fn main() {
         });
     }
     side_scenes(&out, w, h, scale, &want);
+    estimate_scenes(&out, w, h, scale, &want);
 }
 
+/// Make with the estimate under Start: several earlier builds, one, ones that reported no price,
+/// none at all, and the smallest window.
+fn estimate_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn Fn(&str) -> bool) {
+    use craft_anything_engine::workspace::rounds::{self, RoundEnd, RoundRecord, RoundUsage};
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    use egui_kittest::kittest::Queryable as _;
+    // Earlier website builds by Claude, the demo's builder: minutes per build, and each build's
+    // reported cost (the coding agent's own estimate), if any.
+    let app = |builds: Vec<(u64, Option<f64>)>| {
+        move || {
+            let engine = demo::engine(Mode::Beginner, true);
+            let projects = engine.session().settings.projects_dir();
+            let _ = std::fs::create_dir_all(&projects);
+            for (i, (minutes, cost)) in builds.into_iter().enumerate() {
+                let Ok(ws) = Workspace::create(&projects, &format!("Site {i}"), "Recreate it", TargetRef::Website { url: "https://example.com".into() }) else {
+                    continue;
+                };
+                let mut usage = RoundUsage::default();
+                usage.add_turn(400_000, 20_000, false, cost, true);
+                let r = RoundRecord {
+                    round: 0,
+                    started_ms: 1_000_000,
+                    ended_ms: 1_000_000 + minutes * 60_000,
+                    ended: RoundEnd::Checked,
+                    builder_worked: true,
+                    usage,
+                    files: None,
+                    files_not_counted: None,
+                    check: None,
+                    changes: None,
+                    next: Vec::new(),
+                    builder: Some("Claude".into()),
+                };
+                let _ = rounds::record(&ws.root, r);
+            }
+            let mut a = demo::app(engine);
+            a.state.screen = Screen::Home;
+            a.state.make.url = "example.com".into();
+            a.state.make.request = "Recreate this website".into();
+            a
+        }
+    };
+    // The estimate comes from a worker; then Start and the lines under it are brought into view.
+    let to_start = |harness: &mut egui_kittest::Harness<'static, CraftApp>| {
+        for _ in 0..40 {
+            harness.step();
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        harness.get_by_role_and_label(egui::accesskit::Role::Button, "Change limits").scroll_to_me();
+        for _ in 0..8 {
+            harness.step();
+        }
+    };
+    let several = || vec![(42, Some(1.6)), (55, Some(2.1)), (80, Some(3.0)), (64, Some(2.4))];
+    for (name, width, height, builds) in [
+        ("zz-make-estimate-several", w, h, several()),
+        ("zz-make-estimate-one", w, h, vec![(82, Some(2.3))]),
+        ("zz-make-estimate-time-only", w, h, vec![(42, None), (70, None)]),
+        ("zz-make-estimate-none", w, h, Vec::new()),
+        ("zz-make-estimate-narrowest", 760.0, 520.0, several()),
+    ] {
+        if want(name) {
+            render_then(out, name, width, height, scale, app(builds), to_start);
+        }
+    }
+}
 /// A website project with three rounds behind it, as `rounds.json` keeps them: the first checked
 /// at 71% with its list matched, the second stopped with a problem before its check, the third
 /// checked at 88% with a list no file backs. With `pictures`, the last check's two pictures are
@@ -869,6 +936,7 @@ fn rounds_project(root: &std::path::Path, pictures: bool) -> Option<craft_anythi
         check: check.map(|round| RoundCheck { round, reused: false, results: Vec::new() }),
         changes,
         next: Vec::new(),
+        builder: None,
     };
     let first = ChangeList {
         items: vec![

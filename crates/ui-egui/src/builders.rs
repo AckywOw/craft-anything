@@ -399,6 +399,21 @@ fn forget_agent_sign_in(app: &mut CraftApp, name: &str) {
     }
 }
 
+/// How wide [`built_by`] is drawn in `ui`, so Make can tell whether Start fits beside it.
+pub fn built_by_width(app: &CraftApp, ui: &Ui) -> f32 {
+    if app.default_builder().is_none() {
+        return (ui.available_width() * NOTICE_SHARE).max(0.0);
+    }
+    let t = Tokens::get(ui.ctx());
+    let label = crate::widgets::label_galley(ui, &tr("Built by"), theme::BODY, t.text_dim).size().x;
+    label + ui.spacing().item_spacing.x + BUILT_BY_WIDTH
+}
+
+/// The width of the "Built by" drop-down.
+const BUILT_BY_WIDTH: f32 = 220.0;
+/// The share of the row the warning takes when nothing can build.
+const NOTICE_SHARE: f32 = 0.6;
+
 /// "Built by" on Make: the AI that builds this project. Automatic follows Settings → AI; picking
 /// one is remembered by the project (its later changes are built by it too). With nothing that
 /// can build, a warning and the way to set one up instead.
@@ -407,7 +422,7 @@ pub fn built_by(app: &mut CraftApp, ui: &mut Ui) {
     let Some(default) = app.default_builder() else {
         // Beside Start, which keeps its room on the right.
         let words = tr("Building needs a coding agent such as Claude Code, or an AI with an API key.");
-        let width = (ui.available_width() * 0.6).max(0.0);
+        let width = (ui.available_width() * NOTICE_SHARE).max(0.0);
         let shown = ui.allocate_ui(Vec2::new(width, 0.0), |ui| Notice::warning(&words).action(None, "Set one up").show(ui)).inner;
         if shown.action {
             app.need_builder(false);
@@ -426,7 +441,7 @@ pub fn built_by(app: &mut CraftApp, ui: &mut Ui) {
     let shown = app.state.make.ai.clone().unwrap_or_else(|| automatic.clone());
     ui.label(RichText::new(tr("Built by")).size(theme::BODY).color(t.text_dim));
     let mut pick = None;
-    let r = widgets::dropdown("built-by").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+    let r = widgets::dropdown("built-by").selected_text(shown).width(BUILT_BY_WIDTH).show_ui(ui, |ui| {
         if widgets::menu_item(ui, app.state.make.ai.is_none(), automatic).on_hover_text(tr("Whatever Settings → AI builds with.")).clicked() {
             pick = Some(None);
         }

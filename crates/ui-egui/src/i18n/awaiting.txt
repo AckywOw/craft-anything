@@ -434,3 +434,30 @@ Make this true: {requirement}
 Make this true: {requirement} (now: {finding})
 Puts this request in the prompt box, to change and send.
 Hide these suggestions
+Estimate a build's time and cost
+Estimate a build
+No estimate yet: nothing like this has been built on this computer.
+No estimate: the earlier builds on this computer couldn't be read.
+Took {time} last time
+Usually {time}
+{n} projects' records of their rounds couldn't be read, so they were left out.
+Only the {n} most recently changed projects were read.
+Cost not known: these builds didn't report a price.
+The cost is from {n} of these builds; the others didn't report a price.
+about ${low} – ${high}
+website
+app
+game
+from-scratch
+own-project
+From your one earlier {kind} build with {builder}.
+From your {n} earlier {kind} builds with {builder}.
+From your one earlier {kind} build.
+From your {n} earlier {kind} builds.
+From your one earlier build of another kind: nothing like this was built here yet.
+From your {n} earlier builds of other kinds: nothing like this was built here yet.
+one round
+up to {n} rounds
+Limits: {rounds}; it stops to ask once API keys are billed {amount}.
+Limits: {rounds}; no spending limit.
+Change limits

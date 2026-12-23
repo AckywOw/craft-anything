@@ -1144,6 +1144,7 @@ impl Worker {
         kept_without_api: KeptHistory,
         opts: &RunOptions,
     ) -> Result<String, ToolError> {
+        let builder_name = entry.config.name.clone();
         let mut progress = BuildProgress::load(&ws.root)?;
         *self.kept_checks.lock().unwrap_or_else(PoisonError::into_inner) = kept_check::KeptChecks::from_saved(&progress, ws);
         let mut progress_available = true;
@@ -1381,7 +1382,9 @@ impl Worker {
                 // A round starts with its first builder turn; notes or a reminder sending the
                 // builder back before the check are more turns of the same round.
                 if self.round.is_none() {
-                    self.round = Some(rounds::OpenRound::start(ws, &self.stop));
+                    // The round keeps the AI that really runs it, picked or the default, so an
+                    // estimate can tell builds by builder (R2.14).
+                    self.round = Some(rounds::OpenRound::start(ws, &self.stop).by(&builder_name));
                 }
                 // Every turn ends with the builder's list of what it changed (R2.14).
                 let sent = format!("{prompt}{}", rounds::CHANGE_LIST_ASK);

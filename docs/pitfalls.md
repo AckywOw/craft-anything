@@ -286,6 +286,20 @@ frame held the session fell back to that file, dropped the builder and failed th
 When a fixture writes AI settings a worker's `save_config` reads back, save them to the hub too,
 and cover the busy fallback with a deterministic test.
 
+**A fixture's builder that was never saved.** A test set `ws.manifest.builder` and called
+`ws.save()`; `save` keeps the person's fields (builder, budgets, approvals) as they are on disk,
+so the project still had no builder and the estimate rested on a wider basis than the test meant.
+Set a person's field in a fixture with `Workspace::set_person`, and read a label's words in a
+kittest tree from its `value` (an egui label has no accessible `label`), limited to
+`Role::Label`, since each of its text runs carries the same words.
+
+**Rust edited through a PowerShell double-quoted string.** Doc comments written into a file from
+a `"…"` string lost their code marks: in PowerShell a backtick escapes the next character, so
+`` `rounds` `` became a carriage return and "ounds", `` `builder` `` a backspace and "uilder",
+and `` `name` `` a line break. rustc refused the bare CR; the other marks vanished silently.
+Write Rust through the Edit tool, a single-quoted here-string or a script file, never a
+double-quoted PowerShell string.
+
 ## Building and running
 
 **A documentation edit rebuilt dependencies in a separate cache.** A sequential review follow-up
@@ -1080,6 +1094,12 @@ whole label in some translations, so the side panel's cards ran past it. egui tr
 `Panel` that grew past its size from its left edge, so the feed was drawn over the panel's left
 edge rather than the panel being cut on the right. `tests/side_panel.rs` checks the panel in
 every language.
+
+**Start drawn over "Built by".** Make put Start at the right end of the "Built by" row with a
+right-to-left layout; at the smallest window and 200% the drop-down took the row, and the layout
+placed Start from the card's right edge leftwards, over the drop-down. A right-to-left layout
+inside a row never wraps: measure both parts (`builders::built_by_width`, `Button::width`) and
+put the second on a line of its own when they don't fit.
 
 **Chips in a wrapping row that never wrapped.** The "Try next" chips were each drawn inside
 `ui.push_id(…)` in a `horizontal_wrapped` row, and measured their room from `ui.max_rect()`. A

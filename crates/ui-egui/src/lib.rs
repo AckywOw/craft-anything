@@ -30,6 +30,7 @@ pub mod jobs;
 pub mod just_ask;
 pub mod keys;
 pub mod make;
+pub mod make_estimate;
 pub mod manage;
 #[cfg(target_os = "macos")]
 pub mod menu;
@@ -97,6 +98,7 @@ pub const USED_ICONS: &[&str] = &[
     "clipboard-list",
     "clock",
     "code",
+    "coins",
     "copy",
     "copy-plus",
     "cpu",
@@ -683,6 +685,9 @@ pub struct CraftApp {
     /// why they couldn't be read: read when the project is first shown, and again when it is
     /// reopened or one of its rounds ends (`project_side`).
     pub rounds: std::collections::HashMap<PathBuf, Result<Vec<craft_anything_engine::workspace::rounds::RoundRecord>, String>>,
+    /// Make's estimate of a build's time and cost (`make_estimate`), asked of
+    /// `project_build_estimate` on a worker for the kind and builder chosen.
+    pub make_estimate: make_estimate::MakeEstimate,
     /// How long the builder may say nothing before the side panel warns that it may have stalled
     /// (`project_side::STALL_AFTER`; a test shortens it).
     pub stall_after: std::time::Duration,
@@ -917,6 +922,7 @@ impl CraftApp {
             start_after_pictures: None,
             usage: Default::default(),
             rounds: Default::default(),
+            make_estimate: Default::default(),
             stall_after: project_side::STALL_AFTER,
             session_usage: Default::default(),
             last_run: Default::default(),
@@ -1524,6 +1530,7 @@ impl CraftApp {
             }
             ("project_rename" | "project_duplicate" | "project_delete", r) => self.managed(tool, r),
             (craft_anything_engine::tools::project_rounds::REPORT_TOOL, r) => self.build_report_done(r),
+            (craft_anything_engine::tools::project_rounds::ESTIMATE_TOOL, r) => self.make_estimate.done(job, r),
             // The tool changed the session's plugin list; take it, so saving settings keeps it.
             ("plugins_add" | "plugins_remove", Ok(_)) => {
                 if let Some(s) = self.engine.try_session() {
@@ -2343,6 +2350,8 @@ impl CraftApp {
                         self.workspace = Some(refreshed);
                     }
                     self.projects = projects;
+                    // A build may have recorded rounds since Make's estimate was read.
+                    self.make_estimate.stale();
                     self.refresh_pins();
                     if !unchanged {
                         // The workspace changed while this read ran, so the active entry it saw

@@ -136,6 +136,12 @@ pub struct RoundRecord {
     /// Missing from files saved before it was kept, which read as none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub next: Vec<String>,
+    /// The AI that ran the round's builder turns, by its name in Settings → AI (the form of the
+    /// project's `builder` and of Make's choice), whether the person picked it or it was the
+    /// default. None for a round without a builder turn, and in files saved before it was kept,
+    /// which stay version 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder: Option<String>,
 }
 
 /// How a round ended.
@@ -390,13 +396,30 @@ pub struct OpenRound {
     list: Option<ParsedList>,
     /// The next requests from the last turn that proposed any.
     next: Vec<String>,
+    /// The AI that ran its builder turns.
+    builder: Option<String>,
 }
 
 impl OpenRound {
     /// A round in which the builder works: the app is looked at now, to compare with at the end.
     pub fn start(ws: &Workspace, stop: &CancelToken) -> OpenRound {
         let before = Snapshot::take(ws, stop).map_err(|e| e.message);
-        OpenRound { started_ms: crate::inbox::now_ms(), before, builder_worked: true, usage: RoundUsage::default(), list: None, next: Vec::new() }
+        OpenRound {
+            started_ms: crate::inbox::now_ms(),
+            before,
+            builder_worked: true,
+            usage: RoundUsage::default(),
+            list: None,
+            next: Vec::new(),
+            builder: None,
+        }
+    }
+
+    /// The round's builder turns are run by `name` (an AI's name in Settings → AI).
+    pub fn by(mut self, name: &str) -> OpenRound {
+        let name = name.trim();
+        self.builder = (!name.is_empty()).then(|| name.to_string());
+        self
     }
 
     /// A round that only checks a build an earlier run made: its files changed before it began.
@@ -408,6 +431,7 @@ impl OpenRound {
             usage: RoundUsage::default(),
             list: None,
             next: Vec::new(),
+            builder: None,
         }
     }
 
@@ -465,6 +489,7 @@ impl OpenRound {
             check,
             changes,
             next: self.next,
+            builder: self.builder,
         }
     }
 }

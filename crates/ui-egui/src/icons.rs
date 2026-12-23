@@ -84,6 +84,8 @@ pub enum Meaning {
     Waiting,
     /// How long something took.
     Time,
+    /// What something cost.
+    Cost,
     /// Make a copy of a whole project.
     Duplicate,
     /// Copy to the clipboard.
@@ -99,7 +101,7 @@ pub enum Meaning {
 }
 
 impl Meaning {
-    pub const ALL: [Meaning; 32] = [
+    pub const ALL: [Meaning; 33] = [
         Meaning::Close,
         Meaning::Delete,
         Meaning::Fold,
@@ -126,6 +128,7 @@ impl Meaning {
         Meaning::NeedsYou,
         Meaning::Waiting,
         Meaning::Time,
+        Meaning::Cost,
         Meaning::Duplicate,
         Meaning::Copy,
         Meaning::Video,
@@ -163,6 +166,7 @@ impl Meaning {
             Meaning::NeedsYou => "hand",
             Meaning::Waiting => "hourglass",
             Meaning::Time => "clock",
+            Meaning::Cost => "coins",
             Meaning::Duplicate => "copy-plus",
             Meaning::Copy => "copy",
             Meaning::Video => "film",

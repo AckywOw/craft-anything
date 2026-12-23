@@ -7,7 +7,7 @@ fn project_with_a_round() -> (tempfile::TempDir, Workspace) {
     let dir = tempfile::tempdir().unwrap();
     let ws = Workspace::create(dir.path(), "Notes", "Make a notes app", TargetRef::None).unwrap();
     std::fs::create_dir_all(ws.app_dir()).unwrap();
-    let mut round = OpenRound::start(&ws, &CancelToken::default());
+    let mut round = OpenRound::start(&ws, &CancelToken::default()).by("Claude Code");
     std::fs::write(ws.app_dir().join("index.html"), "<h1>Notes</h1>\n<p>Write here</p>\n").unwrap();
     round.add_turn(1200, 300, false, Some(0.25), true);
     round.add_reply("Done.\n[changes]\n- Added a page to write notes on ![x](http://example.invalid/t.png). | files: index.html\n[/changes]\n");
@@ -45,6 +45,14 @@ fn the_rounds_tool_returns_the_saved_rounds() {
 }
 
 #[test]
+fn the_rounds_tool_says_which_builder_ran_each_round() {
+    let (_d, ws) = project_with_a_round();
+    let v = call(ROUNDS_TOOL, json!({"project": ws.root})).unwrap();
+    assert_eq!(v["rounds"][0]["builder"], "Claude Code", "{v}");
+    assert!(v["rounds"][1]["builder"].is_null(), "a round that only checked had no builder turn: {v}");
+}
+
+#[test]
 fn the_rounds_tool_suggests_next_requests_for_the_latest_round() {
     use crate::workspace::{CheckResult, Claim};
     let (_d, mut ws) = project_with_a_round();
@@ -68,6 +76,30 @@ fn the_rounds_tool_suggests_next_requests_for_the_latest_round() {
     assert!(suggested[0]["finding"].as_str().is_some_and(|f| f.contains("412 px")), "what was found, apart: {v}");
     assert_eq!(suggested[1]["text"], "Add a footer");
     assert_eq!(v["rounds"][0]["next"], json!(null), "an older round proposed nothing: {v}");
+}
+
+#[test]
+fn the_estimate_tool_gives_the_functions_answer_in_clean_room_too() {
+    use crate::workspace::estimate::{History, MadeKind};
+    for deep in [true, false] {
+        let mut session = crate::testing::session();
+        session.settings.deep_mode = deep;
+        let locations = session.settings.project_locations();
+        let projects_dir = session.settings.projects_dir();
+        std::fs::create_dir_all(&projects_dir).unwrap();
+        let ws = Workspace::create(&projects_dir, "Site", "Recreate it", TargetRef::Website { url: "https://example.com".into() }).unwrap();
+        let mut round = OpenRound::start(&ws, &CancelToken::default());
+        round.add_turn(100, 100, false, Some(1.5), true);
+        rounds::record(&ws.root, round.finish(&ws, RoundEnd::Checked, None, &CancelToken::default())).unwrap();
+        let e = Engine::new(session);
+        let v =
+            e.call(ESTIMATE_TOOL, json!({"kind": "website", "builder": "Claude Code"}), CallOptions::new(Caller::Cli)).map(|o| o.to_json()["result"].clone());
+        let v = v.unwrap_or_else(|err| panic!("deep {deep}: {err:?}"));
+        let direct = History::gather(&Workspace::list_in(&locations)).estimate(MadeKind::Website, Some("Claude Code"));
+        assert_eq!(v, serde_json::to_value(&direct).unwrap(), "the tool says what the function says");
+        assert_eq!(v["found"]["basis"], "kind", "the project didn't record its builder: {v}");
+        assert_eq!(v["found"]["cost_kind"], "estimate", "{v}");
+    }
 }
 
 #[test]

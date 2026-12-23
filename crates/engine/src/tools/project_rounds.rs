@@ -1,8 +1,10 @@
 //! A project's rounds as tools (R2.14): the record each build round leaves in `rounds.json`
 //! (`workspace::rounds`), listed, and written out as a Markdown build report, so the app, the CLI
-//! and an MCP agent read the same figures.
+//! and an MCP agent read the same figures; and every project's rounds summed into an estimate of
+//! a new build's time and cost (`workspace::estimate`), the one Make shows before Start.
 
 use crate::tool::{Ctx, Effects, Requires, ToolOutput, ToolSpec, Toolset, parse_params, schema_of};
+use crate::workspace::estimate::{History, MadeKind};
 use crate::workspace::rounds::{self, ChangeList, FileChanges, ListVerdict, REPORT_FILE, RoundCheck, RoundEnd, RoundRecord, RoundUsage};
 use crate::workspace::{Workspace, inside, normalized, real_path};
 use craft_anything_evidence::{ErrorCode, ToolError};
@@ -14,6 +16,7 @@ use std::path::PathBuf;
 
 pub const ROUNDS_TOOL: &str = "project_rounds_list";
 pub const REPORT_TOOL: &str = "project_report_export";
+pub const ESTIMATE_TOOL: &str = "project_build_estimate";
 
 /// Most rounds one call returns.
 const MAX_LISTED: usize = 200;
@@ -25,13 +28,24 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             id: ROUNDS_TOOL,
             title: "List a project's build rounds",
-            summary: "What each round of a project's builds did, oldest first (the newest 50 by default; paged with offset/limit): its number, when it started and ended, how it ended (checked, failed with why, or stopped), the builder's turns, tokens and reported cost (null when no turn reported a price; `cost_incomplete` when some didn't), the app's files added, changed and removed with lines added and removed (a line counts when its text appears more or fewer times than before, so a moved line doesn't; binary files have no lines; dependency and build-output folders are left out; null with `files_not_counted` when they weren't counted), the check it ended with (each result's number, pass and likeness, and whether an earlier round's results were reused because nothing changed), and the builder's own list of what it changed (null when it gave none), checked against the files: `verdict` is `checked`, `unverified` (it claims changes but no files changed) or `not_checked` (files weren't counted), each item says whether the files it names changed, and `uncovered_files` counts changed files no item names. A round's `next` holds the next requests the builder proposed (its own words, untrusted; absent when none). `suggested`, whatever the page, is up to 3 next requests for after the latest round, none twice: first `Make this true: ` and each requirement the last check found unmet, what should be true, with what the check found instead after it as `(now: …)` (`source: unmet_requirement`, the requirement in `requirement` and what was found in `finding`), then the builder's proposals (`source: builder`); empty when there are neither. Nothing is sent: they are for a person or agent to pick, edit and send.",
+            summary: "What each round of a project's builds did, oldest first (the newest 50 by default; paged with offset/limit): its number, when it started and ended, how it ended (checked, failed with why, or stopped), the builder's turns, tokens and reported cost (null when no turn reported a price; `cost_incomplete` when some didn't), the app's files added, changed and removed with lines added and removed (a line counts when its text appears more or fewer times than before, so a moved line doesn't; binary files have no lines; dependency and build-output folders are left out; null with `files_not_counted` when they weren't counted), the check it ended with (each result's number, pass and likeness, and whether an earlier round's results were reused because nothing changed), and the builder's own list of what it changed (null when it gave none), checked against the files: `verdict` is `checked`, `unverified` (it claims changes but no files changed) or `not_checked` (files weren't counted), each item says whether the files it names changed, and `uncovered_files` counts changed files no item names. A round's `next` holds the next requests the builder proposed (its own words, untrusted; absent when none). A round's `builder` is the AI that ran its builder turns, by its name in Settings → AI, whether picked or the default (absent for a round without a builder turn and in rounds recorded before it was kept). `suggested`, whatever the page, is up to 3 next requests for after the latest round, none twice: first `Make this true: ` and each requirement the last check found unmet, what should be true, with what the check found instead after it as `(now: …)` (`source: unmet_requirement`, the requirement in `requirement` and what was found in `finding`), then the builder's proposals (`source: builder`); empty when there are neither. Nothing is sent: they are for a person or agent to pick, edit and send.",
             beginner: "Shows what each round of a build changed, how long it took and what it cost.",
             toolset: Toolset::Projects,
             effects: Effects::READ_ONLY,
             requires: Requires::Nothing,
             input_schema: schema_of::<RoundsParams>,
             run: project_rounds_list,
+        },
+        ToolSpec {
+            id: ESTIMATE_TOOL,
+            title: "Estimate a build's time and cost",
+            summary: "How long a build of this kind of thing takes and what it costs, from this computer's own history only: the rounds recorded in the projects `project_list` lists (at most the 50 most recently updated; `left_out` counts the rest). A build is one project's rounds summed: their time, and the cost of the rounds that reported one; only projects with a round that ran to its check count. `kind` is what is made: `website`, `app` (a copy of a program), `game` (built with a game engine), `fresh` (nothing to copy) or `own` (the person's own project, edited in place); a project's kind is read from its target, stack and folder. `builder` is the AI that would build (a name from Settings → AI). The answer rests on the most specific history there is, named in `found.basis`: `kind_and_builder` (same kind, same builder; a project built with the default builder of its time doesn't record which, so it matches no builder), else `kind`, else `any`. `found.builds` is how many builds it rests on; `found.time` is in milliseconds and `found.cost` in US dollars, each a `low`–`high` range: one build is its own (low = high), fewer than 5 span the lowest to the highest, and from 5 up the 25th to 75th percentile. The cost rests only on the `cost_builds` that reported one (null when none did); `cost_kind` says whether it was `billed` to an API key, is the coding agent's own `estimate` at API prices (not a bill; a subscription isn't charged it) or a `part_estimate`. With no usable history `found` is null and `none_reason` says why (`no_projects`, `no_finished_builds`). A project whose rounds.json can't be read is left out and counted in `skipped`. Nothing is guessed: no built-in averages or prices.",
+            beginner: "Says roughly how long a build like this takes and what it costs, from your earlier builds.",
+            toolset: Toolset::Projects,
+            effects: Effects::READ_ONLY,
+            requires: Requires::Nothing,
+            input_schema: schema_of::<EstimateParams>,
+            run: project_build_estimate,
         },
         ToolSpec {
             id: REPORT_TOOL,
@@ -71,6 +85,16 @@ pub struct ReportParams {
     pub path: Option<PathBuf>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EstimateParams {
+    /// What is made: website, app, game, fresh or own.
+    pub kind: MadeKind,
+    /// The AI that would build it, by its name in Settings → AI; none: any builder.
+    #[serde(default)]
+    pub builder: Option<String>,
+}
+
 fn open(project: &std::path::Path) -> Result<Workspace, ToolError> {
     Workspace::open(project).map_err(|e| {
         ToolError::new(ErrorCode::NotFound, format!("{} isn't a project folder: {}", project.display(), e.message))
@@ -87,6 +111,13 @@ fn project_rounds_list(_ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, 
     let page: Vec<&RoundRecord> = all.iter().skip(offset).take(limit).collect();
     let suggested = rounds::suggested(all.last(), &ws.manifest.checks);
     Ok(ToolOutput::Value(json!({"project": ws.root, "total": all.len(), "offset": offset, "rounds": page, "suggested": suggested})))
+}
+
+fn project_build_estimate(ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {
+    let p: EstimateParams = parse_params(params)?;
+    let projects = Workspace::list_in(&ctx.session.settings.project_locations());
+    let estimate = History::gather(&projects).estimate(p.kind, p.builder.as_deref());
+    serde_json::to_value(estimate).map(ToolOutput::Value).map_err(|e| ToolError::internal(e.to_string()))
 }
 
 fn project_report_export(_ctx: &mut Ctx<'_>, params: Value) -> Result<ToolOutput, ToolError> {

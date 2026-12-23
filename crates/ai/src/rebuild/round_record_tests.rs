@@ -216,3 +216,12 @@ fn the_builders_proposed_next_requests_are_kept_with_the_round_and_not_in_its_wo
     assert!(r.changes.is_some(), "the change list is still read beside them");
     assert_eq!(ws.manifest.last_reply, "Made the page.", "the reply shown keeps the builder's words, not its proposals");
 }
+
+#[test]
+fn a_round_keeps_the_builder_that_really_ran_it_when_the_project_names_none() {
+    let (_d, mut ws) = project();
+    assert!(ws.manifest.builder.is_none(), "left on Automatic");
+    run_once(&mut ws, vec![("index.html", "<h1>Notes</h1>\n")], NOTES_PAGE, |_| Verdict::Alike(97.0)).0.unwrap();
+    let r = saved(&ws).pop().unwrap();
+    assert_eq!(r.builder.as_deref(), Some("Writes"), "the AI the run used, by its name in Settings → AI");
+}
