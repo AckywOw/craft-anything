@@ -34,6 +34,8 @@ pub enum AppCommand {
     NeedsYou,
     /// Line up what is in the prompt box to run after the build (`crate::follow_ups`).
     QueueFollowUp,
+    /// Star the message the keyboard is in, or take its star off (`crate::stars`).
+    StarMessage,
     /// The open project's rare actions, as its page's More menu has them.
     RenameProject,
     DuplicateProject,
@@ -48,6 +50,8 @@ pub enum AppCommand {
     /// The side panel's tabs.
     SideOverview,
     SideChecks,
+    /// Advanced mode's third tab (`crate::outline`).
+    SideOutline,
     /// The keyboard to the next or the previous pane of a project's page (`crate::keys`).
     NextPane,
     PreviousPane,
@@ -281,6 +285,16 @@ pub(crate) fn run_app_command(app: &mut CraftApp, ctx: &egui::Context, c: AppCom
             app.state.side_tab = if c == AppCommand::SideOverview { SideTab::Overview } else { SideTab::Checks };
             panes::set_open(app, Pane::Side, true);
         }
+        // The outline is Advanced mode's: in Simple mode the command says so rather than switching
+        // the mode by itself.
+        AppCommand::SideOutline if app.beginner() => {
+            app.toast(tr("The outline is part of Advanced mode. Switch to Advanced at the top of the window to use it."), true)
+        }
+        AppCommand::SideOutline => {
+            app.state.side_tab = SideTab::Outline;
+            panes::set_open(app, Pane::Side, true);
+        }
+        AppCommand::StarMessage => crate::stars::star_focused(app),
         AppCommand::NextPane | AppCommand::PreviousPane => crate::keys::move_pane(app, ctx, c == AppCommand::NextPane),
         AppCommand::FindInFeed => crate::find::open(app, ctx),
         AppCommand::FocusPrompt => crate::project::focus_prompt(ctx),

@@ -33,6 +33,7 @@ pub mod estimate;
 pub mod follow_ups;
 pub mod progress;
 pub mod rounds;
+pub mod stars;
 
 pub const MANIFEST: &str = "craft.json";
 

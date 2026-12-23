@@ -1811,3 +1811,10 @@ goes Home; egui closes an open menu on the same Esc, so pressing Esc in the proj
 closed it and left the page. A popup that is open takes the Esc first (`Popup::is_any_open`), and
 the button that opened it takes the keyboard back. Test a menu's Esc on a screen where Esc means
 something else.
+
+**A virtualised list Tab couldn't walk.** The outline draws only the rows in view, so a row out of
+view has no widget for Tab to reach, and a list of every row as its own tab stop would be as long
+as the conversation. A long list that is drawn in part is one tab stop: the row it was on takes
+the keyboard, the arrow keys, Home and End move it (`request_focus` on the row they reach, drawn
+even when out of view, and scrolled to), and Enter chooses. A toggle is `Role::Button` with
+`WidgetInfo::selected`, which says pressed or not: egui's `Role` has no `ToggleButton`.

@@ -2375,7 +2375,21 @@ fn draw_items(
     arrivals.begin(ctx, items);
     let in_region = ctx.data(|d| d.get_temp::<Vec<String>>(egui::Id::unique(("needs-you-in-region", &ws.root)))).unwrap_or_default();
     let (find, found, reveal) = crate::find::targets(app);
+    // The item the outline chose, to bring into view and give the keyboard; one gone is dropped.
+    let goto = app.outline.goto.as_ref().filter(|(r, _)| *r == ws.root).map(|(_, id)| items.position(id));
+    if goto == Some(None) {
+        app.outline.goto = None;
+    }
+    // The starred messages, marked in Advanced mode, where each message has its star button.
+    let stars = if advanced { crate::stars::of(app, &ws.root) } else { Default::default() };
     let mut pass = Pass {
+        goto: goto.flatten(),
+        went: false,
+        stars,
+        clip_top: ui.clip_rect().top(),
+        top: None,
+        drawn: Vec::new(),
+        star: None,
         find,
         found,
         reveal,
@@ -2409,6 +2423,14 @@ fn draw_items(
     }
     heights.heights = pass.kept;
     app.feed_heights = heights;
+    if pass.went {
+        app.outline.goto = None;
+    }
+    app.outline.top = pass.top.map(|i| (ws.root.clone(), i));
+    note_focused_item(app, ctx, ws, items, &pass.drawn);
+    if let Some((id, on)) = pass.star.take() {
+        app.set_star(&id, on);
+    }
     if pass.revealed
         && let Some(f) = app.state.keys.find.as_mut()
     {
@@ -2416,6 +2438,25 @@ fn draw_items(
     }
     ctx.data_mut(|d| d.insert_temp(arrivals_id, pass.arrivals));
     questions_up_to(app, ui, usize::MAX);
+}
+
+/// Keep which of the feed's items the keyboard is in, for "Star or unstar this message": the one
+/// holding the focused widget. Kept while the palette or a shortcut's second key is open over it;
+/// dropped once the keyboard is somewhere else.
+fn note_focused_item(app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace, items: &Feed, drawn: &[(usize, egui::Rect)]) {
+    let Some(focused) = ctx.memory(|m| m.focused()) else { return };
+    let at = ctx.read_response(focused).map(|r| r.rect.center());
+    match at.and_then(|p| drawn.iter().find(|(_, r)| r.contains(p))).and_then(|(i, _)| items.id(*i)) {
+        Some(id) => app.outline.focused = Some((ws.root.clone(), id)),
+        None if !app.state.palette.open && app.state.keys.chord.is_none() => app.outline.focused = None,
+        None => {}
+    }
+}
+
+/// The id of a feed item's own place for the keyboard, which it has only while the outline sends
+/// the keyboard to it and until the keyboard leaves it.
+fn item_anchor(root: &Path, id: &FeedId) -> egui::Id {
+    egui::Id::unique(("feed-item-anchor", root, id))
 }
 
 #[cfg(test)]
@@ -2426,6 +2467,20 @@ thread_local! {
 
 /// One frame's drawing of the feed.
 struct Pass<'a> {
+    /// The item the outline chose (`crate::outline`), to bring into view and give the keyboard;
+    /// it was, this frame.
+    goto: Option<usize>,
+    went: bool,
+    /// The starred messages' numbers (Advanced mode only).
+    stars: std::collections::HashSet<u64>,
+    /// The top of the feed's view, and the first item that reaches below it: the outline's
+    /// current row.
+    clip_top: f32,
+    top: Option<usize>,
+    /// The items drawn this frame, where they are.
+    drawn: Vec<(usize, egui::Rect)>,
+    /// A star button pressed: the message, and whether it is now to be starred.
+    star: Option<(FeedId, bool)>,
     /// The item of the find bar's match shown (`crate::find`), every item with a match (sorted),
     /// and whether the match shown is still to be brought into view; it was, this frame.
     find: Option<usize>,
@@ -2462,6 +2517,16 @@ impl Pass<'_> {
         self.arrivals.shown(ui.ctx(), key, in_view)
     }
 
+    /// Note item `i`, drawn or skipped from `y0` down to the cursor, as the one at the top of the
+    /// view if it is the first to show more than a sliver below the view's top (the gap after it
+    /// isn't counted).
+    fn mark_top(&mut self, ui: &Ui, i: usize, y0: f32) {
+        let y1 = ui.cursor().min.y - chat::MESSAGE_GAP;
+        if self.top.is_none() && y1 > y0 && y1 > self.clip_top + theme::ControlSize::Small.height() {
+            self.top = Some(i);
+        }
+    }
+
     fn skip(&mut self, ui: &mut Ui, key: &(FeedId, bool), mark: Option<SizeMark>) -> bool {
         let Some((m, h)) = self.before.get(key).copied().filter(|(m, _)| !self.whole && mark == Some(*m)) else { return false };
         let size = Vec2::new(self.width, h);
@@ -2487,6 +2552,9 @@ impl Pass<'_> {
         if self.reveal && self.find.is_some_and(|i| run.contains(&i)) {
             ctx.data_mut(|d| d.insert_temp(fold, true));
         }
+        // The outline chose this work: its line comes into view and takes the keyboard.
+        let goto = !self.went && self.goto.is_some_and(|i| run.contains(&i));
+        let y0 = ui.cursor().min.y;
         let open = ctx.data(|d| d.get_temp::<bool>(fold)).unwrap_or(false);
         let summary = feed_view::summary(items, &run, self.advanced);
         let key = (first.clone(), true);
@@ -2499,7 +2567,7 @@ impl Pass<'_> {
             summary.actions + summary.failed + summary.notes,
             u8::from(timed) | (u8::from(named) << 1),
         ));
-        if !self.skip(ui, &key, mark) {
+        if goto || !self.skip(ui, &key, mark) {
             let shown = self.fade(ui, &key);
             let builder = &self.builder;
             let drawn = ui.push_id(("feed run", &first), |ui| {
@@ -2513,11 +2581,18 @@ impl Pass<'_> {
             if row.clicked() {
                 ctx.data_mut(|d| d.insert_temp(fold, !open));
             }
+            if goto {
+                ui.scroll_to_rect(drawn.response.rect.expand2(Vec2::new(0.0, theme::space::LG)), Some(egui::Align::Min));
+                row.request_focus();
+                self.went = true;
+            }
+            self.drawn.push((run.start, drawn.response.rect));
             if let Some(m) = mark {
                 self.kept.insert(key, (m, drawn.response.rect.height()));
             }
             ui.add_space(chat::MESSAGE_GAP);
         }
+        self.mark_top(ui, run.start, y0);
         let open = ctx.data(|d| d.get_temp::<bool>(fold)).unwrap_or(false);
         let openness = ctx.animate_bool_with_time(fold.with("openness"), open, crate::motion::duration(&ctx, crate::motion::Motion::Fold));
         if openness <= 0.0 {
@@ -2555,6 +2630,12 @@ impl Pass<'_> {
     /// One item: the person's message under their name, the builder's words on the page (under
     /// its name at the start of its answer), a step, a card.
     fn item(&mut self, app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, items: &Feed, i: usize) {
+        let y0 = ui.cursor().min.y;
+        self.item_at(app, ui, ws, items, i);
+        self.mark_top(ui, i, y0);
+    }
+
+    fn item_at(&mut self, app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, items: &Feed, i: usize) {
         let (Some(item), Some(id)) = (items.get(i), items.id(i)) else { return };
         // Nothing is drawn for these here (the plan is pinned or in "Needs you"; Simple mode hides
         // the tool-by-tool work), so they take no gap either: else the feed ends in an empty band.
@@ -2578,10 +2659,17 @@ impl Pass<'_> {
         let open = ui.data(|d| d.get_temp::<bool>(prose.with("open"))).unwrap_or(false);
         let shown = u8::from(open) | (u8::from(named) << 1);
         let key = (id.clone(), false);
+        // The outline chose this item: it comes into view and takes the keyboard.
+        let goto = !self.went && self.goto == Some(i);
         // The last item may still be growing; the match to bring into view is drawn.
-        if !(target && self.reveal) && self.skip(ui, &key, size_mark(item, shown).filter(|_| i + 1 < items.len())) {
+        if !(target && self.reveal) && !goto && self.skip(ui, &key, size_mark(item, shown).filter(|_| i + 1 < items.len())) {
             return;
         }
+        // Advanced mode: a message that is saved has its star button, and shows its star.
+        let starrable = self.advanced && matches!(item, FeedItem::User(_) | FeedItem::Agent { .. }) && id.number().is_some();
+        let starred = starrable && id.number().is_some_and(|n| self.stars.contains(&n));
+        let beside = if starrable { crate::stars::SIDE + theme::space::XS } else { 0.0 };
+        let mut star_pressed = false;
         // Behind the item: a mark on one holding a find match, stronger on the match shown.
         let backdrop = self.found.binary_search(&i).is_ok().then(|| ui.painter().add(egui::Shape::Noop));
         #[cfg(test)]
@@ -2597,7 +2685,12 @@ impl Pass<'_> {
             match item {
                 FeedItem::User(text) => {
                     feed_view::speaker(ui, feed_view::Speaker::You);
-                    chat::user_bubble(ui, text.text(), false);
+                    if starrable {
+                        let (bubble, at) = chat::user_bubble_beside(ui, text.text(), false, beside);
+                        star_pressed = crate::stars::button(ui, bubble, at, starred);
+                    } else {
+                        chat::user_bubble(ui, text.text(), false);
+                    }
                 }
                 FeedItem::Step { text, .. } => chat::activity_row(ui, RichText::new(text).color(t.text_dim).size(theme::SMALL)),
                 FeedItem::Paused => chat::activity_row(ui, RichText::new(tr("Paused.")).color(t.text_dim).size(theme::SMALL)),
@@ -2607,7 +2700,12 @@ impl Pass<'_> {
                     }
                     // Without the builder's change list (R2.14), even half written as it streams.
                     let words = craft_anything_engine::workspace::rounds::shown_reply(text);
-                    moving = feed_view::prose(ui, prose, words.trim(), *streaming, !advanced).moving;
+                    let p = feed_view::prose(ui, prose, words.trim(), *streaming, !advanced, beside);
+                    moving = p.moving;
+                    if starrable {
+                        let at = egui::pos2(p.rect.right() - chat::COPY - beside, p.rect.top());
+                        star_pressed = crate::stars::button(ui, p.rect, at, starred);
+                    }
                 }
                 // Tool-by-tool work is for Advanced mode; Simple mode shows the plain-words story.
                 FeedItem::Work { tools, notes } if advanced => work(ui, tools, notes, advanced, &t),
@@ -2670,6 +2768,27 @@ impl Pass<'_> {
         // A message folding or unfolding is between heights: neither is the one to remember.
         if !moving && let Some(m) = size_mark(item, shown) {
             self.kept.insert(key, (m, drawn.response.rect.height()));
+        }
+        let rect = drawn.response.rect;
+        self.drawn.push((i, rect));
+        if star_pressed {
+            self.star = Some((id.clone(), !starred));
+        }
+        // The item's own place for the keyboard, which the outline sends it to: there only while
+        // it is being sent there or has the keyboard, so Tab doesn't stop on every message.
+        let anchor = item_anchor(&ws.root, &id);
+        if goto || ui.memory(|m| m.has_focus(anchor)) {
+            let resp = ui.interact(rect, anchor, egui::Sense::FOCUSABLE);
+            let name = crate::outline::item_name(item, &self.builder).unwrap_or_else(|| tr("Work"));
+            let name = if starred { trf("{what}, starred", &[("what", &name)]) } else { name };
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Article, true, &name));
+            widgets::focus_ring(ui, &resp, rect.expand(theme::space::XXS));
+            if goto {
+                // A little of what comes before shows above it, clear of the view's edge.
+                ui.scroll_to_rect(rect.expand2(Vec2::new(0.0, theme::space::LG)), Some(egui::Align::Min));
+                resp.request_focus();
+                self.went = true;
+            }
         }
         if let Some(idx) = backdrop {
             let rect = drawn.response.rect.expand2(Vec2::new(theme::space::XS, theme::space::XXS));
@@ -2894,7 +3013,7 @@ fn claims_list(ui: &mut Ui, c: &CheckResult, t: &Tokens) {
 
 /// A check card's title: its own number among the build's checks (a round runs several checks,
 /// so the round alone gave two cards the same title, #2814), and how alike when compared.
-fn check_title(c: &CheckResult) -> String {
+pub(crate) fn check_title(c: &CheckResult) -> String {
     let n = c.shown_number().to_string();
     match c.similarity {
         Some(s) => trf("Check {n}: about {s}% like the original", &[("n", &n), ("s", &format!("{s:.0}"))]),

@@ -597,6 +597,12 @@ impl LoadedFeed {
     pub fn can_save(&self) -> bool {
         self.not_loaded.is_none()
     }
+
+    /// Whether this is the saved conversation as written: read and understood, not the history
+    /// rebuilt in place of a file that is missing, unreadable or damaged.
+    pub fn is_saved_whole(&self) -> bool {
+        self.not_loaded.is_none() && self.damaged.is_none()
+    }
 }
 
 impl Deref for LoadedFeed {

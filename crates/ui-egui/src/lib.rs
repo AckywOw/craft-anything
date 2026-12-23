@@ -39,6 +39,7 @@ pub mod model_pick;
 pub mod motion;
 pub mod needs_you;
 pub mod notice;
+pub mod outline;
 pub mod palette;
 pub mod panes;
 pub mod paste;
@@ -55,6 +56,7 @@ pub mod schema_form;
 pub mod settings_ui;
 pub mod sidebar;
 pub mod slash;
+pub mod stars;
 pub mod state;
 pub mod tell;
 pub mod theme;
@@ -133,6 +135,7 @@ pub const USED_ICONS: &[&str] = &[
     "life-buoy",
     "lightbulb",
     "link",
+    "list",
     "list-checks",
     "list-end",
     "list-todo",
@@ -164,6 +167,7 @@ pub const USED_ICONS: &[&str] = &[
     "shield-check",
     "smartphone",
     "sparkles",
+    "star",
     "sun",
     "terminal",
     "trash-2",
@@ -696,6 +700,11 @@ pub struct CraftApp {
     /// The requests lined up to run after each project's build, as read, why they wait, and the
     /// changes on their way (`follow_ups`).
     pub follow_ups: follow_ups::FollowUps,
+    /// Each project's starred messages, as read, with the changes on their way (`stars`).
+    pub stars: stars::Stars,
+    /// The conversation's outline in the side panel: its rows, filters and where it points the
+    /// feed (`outline`).
+    pub outline: outline::Outline,
     /// Make's estimate of a build's time and cost (`make_estimate`), asked of
     /// `project_build_estimate` on a worker for the kind and builder chosen.
     pub make_estimate: make_estimate::MakeEstimate,
@@ -939,6 +948,8 @@ impl CraftApp {
             usage: Default::default(),
             rounds: Default::default(),
             follow_ups: Default::default(),
+            stars: Default::default(),
+            outline: Default::default(),
             make_estimate: Default::default(),
             stall_after: project_side::STALL_AFTER,
             session_usage: Default::default(),
@@ -1555,6 +1566,12 @@ impl CraftApp {
                 | craft_anything_engine::tools::follow_up_tools::LIST_TOOL,
                 r,
             ) => self.follow_up_done(job, params, r),
+            (
+                craft_anything_engine::tools::star_tools::ADD_TOOL
+                | craft_anything_engine::tools::star_tools::REMOVE_TOOL
+                | craft_anything_engine::tools::star_tools::LIST_TOOL,
+                r,
+            ) => self.star_done(job, params, r),
             // The tool changed the session's plugin list; take it, so saving settings keeps it.
             ("plugins_add" | "plugins_remove", Ok(_)) => {
                 if let Some(s) = self.engine.try_session() {

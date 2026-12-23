@@ -214,6 +214,11 @@ const ACTIONS: &[Action] = &[
     a("Keyboard › Go to the prompt box, and typing with nothing focused", "put the keyboard in the project's prompt box", UiOnly("keyboard focus in this window; send_message sends a message")),
     a("Palette › Zoom in, Zoom out, Reset the zoom", "make everything in the window bigger or smaller", UiOnly("the window's zoom, kept in this app's own preferences")),
     a("Palette › Show the side panel's Overview, Checks", "open the side panel on one of its tabs", UiOnly("window layout; project_show gives what the panel shows")),
+    a("set_star",            "star a message in a project's conversation, or take its star off (its button, or Star or unstar this message)", Tool(&["project_star_add", "project_star_remove"])),
+    a("Side panel › Outline", "list the conversation, one row per message, check, problem and question, with the work between folded", UiOnly("a view of the conversation; project_show gives every item in order and project_stars_list the starred messages")),
+    a("Side panel › Outline › filters", "narrow the outline to your messages, the builder's, checks, problems, what needed you or starred messages", UiOnly("view state kept in memory for this session; project_show and project_stars_list give what each filter keeps")),
+    a("Side panel › Outline › a row", "bring that item of the conversation into view and put the keyboard on it", UiOnly("scrolling and keyboard focus in this window; project_show gives every item")),
+    a("Palette › Show the outline", "open the side panel on the outline (Advanced mode)", UiOnly("window layout; project_show gives what the outline lists")),
     a("Keyboard shortcuts", "list every command's keys", UiOnly("a view of this window's keys; each command's action has its own row here")),
 ];
 
@@ -251,7 +256,8 @@ const PLUMBING: &[(&str, &str)] = &[
     ("claim_follow_up", "part of after_build and send_follow_up_now: project_follow_up_remove, which one caller gets"),
     ("follow_up_done", "shows the follow-up tools' results and starts a claimed request"),
     ("start_follow_up", "part of follow_up_done: sends a claimed request as send_message does"),
-    ("start_follow_up_elsewhere", "part of start_follow_up for a project that isn't open, as poll_run starts its notes"),
+    ("star_done", "shows the star tools' results for set_star"),
+    ("start_follow_up_elsewhere","part of start_follow_up for a project that isn't open, as poll_run starts its notes"),
     ("renderer_choice_set_aside", "native startup says the chosen renderer was set aside; the start decides it, not a document action"),
     ("show_update_outcome_on_start","native startup queues the previous helper result for the first window frame; no document action"),
     ("check_for_updates_on_start", "native startup queues the release check Help ▸ Check for Updates runs, for Home's notice; no document action"),

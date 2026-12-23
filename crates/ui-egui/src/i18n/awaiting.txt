@@ -524,3 +524,39 @@ List a project's waiting requests
 Line up a request after the build
 Remove a waiting request
 Edit
+List a project's starred messages
+Star a message
+Unstar a message
+Outline
+Show the outline
+The outline is part of Advanced mode. Switch to Advanced at the top of the window to use it.
+Star or unstar this message
+Star
+Star this message
+Unstar this message
+Starred
+Starred.
+Star removed.
+It wasn't starred.
+Its star wasn't removed.
+Stars are part of Advanced mode. Switch to Advanced at the top of the window to use them.
+Stars couldn't be read:
+Move the keyboard to a message first, then star it.
+Only a message can be starred: move the keyboard to one of yours or the builder's.
+This message isn't saved yet, so it can't be starred. Try again once the build has saved it.
+Problems
+Show your messages
+Show the builder's messages
+Show the checks
+Show the problems
+Show the questions and approvals
+Show only starred messages
+Nothing has been said in this conversation yet.
+Nothing in this conversation matches these filters.
+Clear filters
+Work
+Question
+Approval
+{who}: {what}
+{what}, {when}
+{what}, starred
