@@ -106,10 +106,12 @@ pub enum Meaning {
     Calculate,
     /// Cards laid out in a grid.
     Cards,
+    /// Lined up to run after what is running now.
+    Queue,
 }
 
 impl Meaning {
-    pub const ALL: [Meaning; 37] = [
+    pub const ALL: [Meaning; 38] = [
         Meaning::Close,
         Meaning::Delete,
         Meaning::Fold,
@@ -147,6 +149,7 @@ impl Meaning {
         Meaning::AboutSomeone,
         Meaning::Calculate,
         Meaning::Cards,
+        Meaning::Queue,
     ];
 
     /// The one icon for this meaning.
@@ -189,6 +192,7 @@ impl Meaning {
             Meaning::AboutSomeone => "contact",
             Meaning::Calculate => "calculator",
             Meaning::Cards => "layout-grid",
+            Meaning::Queue => "list-end",
         }
     }
 }

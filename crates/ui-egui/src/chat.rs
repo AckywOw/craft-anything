@@ -367,6 +367,7 @@ fn composer(app: &mut CraftApp, ui: &mut Ui, width: f32, dense: bool) {
                 stop_button: answering.then_some("Stop"),
                 stopping: false,
                 send: !answering && !disabled,
+                queue: None,
                 recall: false,
                 history: Some(&history),
                 font_size: if dense { 14.0 } else { 16.0 },

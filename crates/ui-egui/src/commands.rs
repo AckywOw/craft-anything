@@ -185,6 +185,7 @@ pub static COMMANDS: &[Command] = &[
     cmd!("find_in_feed", FindInFeed, "Find in the conversation", None, "search", &[one(CMD, Key::F)], Project, Project),
     cmd!("focus_prompt", FocusPrompt, "Go to the prompt box", None, "message-square", &[one(CMD, Key::L)], Project, Project),
     cmd!("needs_you", NeedsYou, "Go to what needs you", None, crate::icons::Meaning::NeedsYou.icon(), &[Shortcut::Chord(Key::J)], Project, Project),
+    cmd!("queue_follow_up", QueueFollowUp, "Queue for after", None, crate::icons::Meaning::Queue.icon(), &[Shortcut::Chord(Key::R)], Project, Project),
     cmd!("rename_project", RenameProject, "Rename this project…", Some("Rename…"), "pencil", &[], Project, Project),
     cmd!("duplicate_project", DuplicateProject, "Duplicate this project", Some("Duplicate"), crate::icons::Meaning::Duplicate.icon(), &[], Project, Project),
     cmd!("project_limits", ProjectLimits, "This project's build limits…", Some("Build limits…"), "gauge", &[], Project, Project),

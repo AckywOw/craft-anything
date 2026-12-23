@@ -492,3 +492,35 @@ Make a tip calculator as one web page in plain HTML, CSS and JavaScript, with no
 A memory card game
 Turn over two cards at a time to find the pairs.
 Make a card-matching memory puzzle as one web page in plain HTML, CSS and JavaScript, with no build step. Show 16 cards face down in a 4 by 4 grid, with 8 pairs of simple symbols. Clicking a card turns it over; two that match stay face up, and two that don't turn back after a moment. Count my moves, say when every pair is found, and add a button to shuffle and start again.
+Queue for after
+Runs as your next request when this build finishes.
+Queued. It runs when this build finishes.
+Removed from the queue.
+Back in the prompt box, off the queue.
+Your queued request started: {request}
+Sent: {request}
+Held: nothing starts by itself after Craft Anything opens.
+Held: the build stopped with a problem.
+Held: the build was paused.
+Held: something needs you first.
+Held: it couldn't start.
+Pictures and videos can't be queued yet: send them with a note, or remove them to queue the words.
+A question is answered straight away, so it isn't queued. Switch to Change it to queue a request.
+Type the request to queue first.
+A question or a command isn't queued: send it instead.
+Nothing is building, so send it now instead.
+A build is running: this request runs when it finishes.
+It wasn't queued.
+Queued ({n})
+The queued requests couldn't be read: {why}
+Starts “{request}” now, as your next request.
+They run one at a time, the first when this build finishes.
+Edit: {request}
+Remove: {request}
+Empty the prompt box first, so nothing in it is lost.
+Puts it back in the prompt box to change, and takes it off the queue.
+Takes it off the queue; it won't run.
+List a project's waiting requests
+Line up a request after the build
+Remove a waiting request
+Edit

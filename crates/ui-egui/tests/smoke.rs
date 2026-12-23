@@ -8755,6 +8755,88 @@ mod try_next {
         }
     }
 
+    /// Requests queued before the app opened wait: nothing starts by itself, "Needs you" says so in
+    /// one line, "Queued (2)", that the keyboard reaches first, and the suggestions stand aside.
+    /// Opened, each is its first line with Edit and Remove; Edit puts it back only into an empty
+    /// box, and takes it off the list.
+    #[test]
+    fn queued_requests_wait_after_opening_and_are_edited_or_removed_from_the_list() {
+        use craft_anything_engine::workspace::follow_ups;
+        const SEARCH: &str = "Add a search box\nIt finds pages by their titles.";
+        let (_d, ws) = project(&[DARK]);
+        follow_ups::add(&ws.root, SEARCH).unwrap();
+        follow_ups::add(&ws.root, FORM).unwrap();
+        let texts = || follow_ups::list(&ws.root).unwrap().into_iter().map(|f| f.text).collect::<Vec<_>>();
+        let mut h = harness_for(&ws, egui::vec2(1280.0, 820.0));
+        assert!(!h.state().busy(), "nothing started by itself");
+        h.get_by_label("Held: nothing starts by itself after Craft Anything opens.");
+        assert!(h.query_by_label("Try next").is_none() && chip(&h, DARK).is_none(), "the person already said what comes next");
+        h.state_mut().state.focus_needs_you = true;
+        h.run_steps(SETTLE);
+        let line = h.get_by(|n| n.role() == Role::DisclosureTriangle && n.label().as_deref() == Some("Queued (2)"));
+        assert!(line.is_focused(), "the keyboard goes to the line");
+        assert!(region(&h).contains_rect(line.rect()));
+        h.key_press(egui::Key::Enter);
+        h.run_steps(SETTLE);
+        // Named in full, shown cut to its first line.
+        let row = h.get_by(|n| n.role() == Role::Label && n.label().as_deref() == Some(SEARCH));
+        assert_eq!(row.accesskit_node().value().as_deref(), Some("Add a search box …"));
+        let row = row.rect();
+        assert!(row.height() < 2.0 * h.get_by_label(FORM).rect().height(), "the first line only: {row:?}");
+        let edit_off = |h: &Harness<'static, CraftApp>| h.get_by_role_and_label(Role::Button, &format!("Edit: {FORM}")).accesskit_node().is_disabled();
+        h.state_mut().state.project_input = "Half typed".into();
+        h.run_steps(2);
+        assert!(edit_off(&h), "Edit waits for an empty box, so nothing in it is lost");
+        h.state_mut().state.project_input.clear();
+        h.run_steps(2);
+        assert!(!edit_off(&h));
+        h.get_by_role_and_label(Role::Button, &format!("Edit: {FORM}")).click();
+        assert!(wait(&mut h, |_| texts().len() == 1), "taken off the list");
+        settle(&mut h);
+        h.run_steps(SETTLE);
+        assert_eq!(h.state().state.project_input, FORM, "back in the box");
+        assert!(h.get_by_label("Ask for a change").is_focused(), "with the keyboard");
+        assert_eq!(texts(), [SEARCH], "and off the list");
+        h.get_by_role_and_label(Role::Button, "Remove: Add a search box").click();
+        assert!(wait(&mut h, |_| texts().is_empty()), "taken off the list");
+        settle(&mut h);
+        h.run_steps(SETTLE);
+        assert!(texts().is_empty(), "removed");
+        assert!(h.query_by_label("Queued (1)").is_none() && h.query_by_label("Queued (0)").is_none(), "the line goes with the last one");
+        assert!(!h.state().busy(), "nothing started");
+    }
+
+    /// The longest list, open, keeps "Needs you" to its share in the smallest window and at 200%,
+    /// each row inside it, and Send in the window under it.
+    #[test]
+    fn a_full_queue_fits_the_smallest_window_and_200_percent() {
+        use craft_anything_engine::workspace::follow_ups;
+        let long = "Make every page of the site load faster on slow phone connections and keep its pictures sharp";
+        let is_remove = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().is_some_and(|l| l.starts_with("Remove: "));
+        for (size, zoom) in [((760.0, 520.0), 1.0), ((760.0, 520.0), 2.0), ((1280.0, 820.0), 2.0)] {
+            let (_d, ws) = project(&[DARK]);
+            for _ in 0..follow_ups::MAX_FOLLOW_UPS {
+                follow_ups::add(&ws.root, long).unwrap();
+            }
+            let mut h = harness_for(&ws, egui::vec2(size.0, size.1));
+            h.ctx.set_zoom_factor(zoom);
+            h.run_steps(SETTLE);
+            let case = format!("{size:?} at {zoom}x");
+            h.get_by(|n| n.role() == Role::DisclosureTriangle && n.label().is_some_and(|l| l.starts_with("Queued ("))).click();
+            h.run_steps(SETTLE);
+            let window = h.ctx.content_rect();
+            let region = region(&h);
+            assert!(region.height() <= needs_you_share() * window.height() + 0.5, "Needs you {region:?} is past its share, {case}");
+            let send = h.get_by_label("Send (Enter)").rect();
+            assert!(window.contains_rect(send), "Send {send:?} is outside {window:?}, {case}");
+            assert!(send.top() >= region.bottom() - 0.5, "Send {send:?} is under Needs you {region:?}, {case}");
+            assert_eq!(h.get_all_by_role(Role::Button).filter(is_remove).count(), follow_ups::MAX_FOLLOW_UPS, "every one has its Remove, {case}");
+            let first = h.get_all_by_role(Role::Button).find(is_remove).unwrap().rect();
+            assert!(first.left() >= region.left() - 0.5 && first.right() <= region.right() + 0.5, "{first:?} is inside Needs you {region:?}, {case}");
+            assert!(first.height() >= 24.0 - 0.5, "{first:?} is a target of 24 points, {case}");
+        }
+    }
+
     fn needs_you_share() -> f32 {
         craft_anything_ui_egui::needs_you::SHARE
     }
@@ -8967,6 +9049,162 @@ mod samples {
             }
             // (Make's card is taller than this window, so Start is below the first screen either way.)
             assert!(starts[1].top() <= starts[0].top() + 1.0, "the greeting doesn't push Start down at {zoom}x: {starts:?}");
+        }
+    }
+}
+
+/// Requests queued for after the build (R2.14, `crate::follow_ups`): "Queue for after" beside Send
+/// while a build runs, the first one started when the build ends ready with nothing waiting, and
+/// held, with "Send now", when it doesn't.
+mod queued_follow_ups {
+    use super::*;
+    use craft_anything_ai::rebuild::{RunEvent, StandIns};
+    use craft_anything_engine::workspace::follow_ups;
+    use craft_anything_engine::workspace::{Status, TargetRef, Workspace};
+    use craft_anything_ui_egui::state::FeedItem;
+    use egui::accesskit::Role;
+
+    const QUEUE: &str = "Queue for after";
+    const NEXT: &str = "Add a dark theme";
+
+    /// The stand-in app with project Alpha open and building "Add tags".
+    fn building() -> (tempfile::TempDir, Workspace, StandIns, Harness<'static, CraftApp>) {
+        let d = tempfile::tempdir().unwrap();
+        let a = Workspace::create(d.path(), "Alpha", "A notes app", TargetRef::None).unwrap();
+        let runs = StandIns::new();
+        let (dir, r) = (d.path().to_path_buf(), runs.clone());
+        let mut h = harness(move || stand_in_app(dir, &r));
+        h.run_steps(2);
+        h.state_mut().open_workspace(a.clone());
+        h.state_mut().follow_up(Some("Add tags".into()));
+        assert!(wait_for_user(&mut h, "Add tags"));
+        h.run_steps(3);
+        (d, a, runs, h)
+    }
+
+    /// Types `text` and presses "Queue for after", then waits for the list to be saved.
+    fn queue(h: &mut Harness<'static, CraftApp>, ws: &Workspace, text: &str) {
+        h.state_mut().state.project_input = text.into();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, QUEUE).click();
+        h.run_steps(1);
+        assert!(wait(h, |app| !app.follow_ups.changing(&ws.root)), "the list was saved");
+        h.run_steps(2);
+    }
+
+    /// The build ends; `ready`: it left the project ready.
+    fn end(runs: &StandIns, ws: &Workspace, ok: bool, paused: bool, ready: bool) {
+        if ready {
+            let mut w = Workspace::open(&ws.root).unwrap();
+            w.manifest.status = Status::Ready;
+            w.save().unwrap();
+        }
+        assert!(runs.send(&ws.root, RunEvent::Finished { ok, message: "Done.".into(), paused }));
+    }
+
+    fn texts(ws: &Workspace) -> Vec<String> {
+        follow_ups::list(&ws.root).unwrap().into_iter().map(|f| f.text).collect()
+    }
+
+    /// `words` were said through a live region, away from the keyboard.
+    fn said(h: &Harness<'static, CraftApp>, words: &str) {
+        let node = h.query_by(|n| (n.label().as_deref() == Some(words) || n.value().as_deref() == Some(words)) && n.live() == egui::accesskit::Live::Polite);
+        let live: Vec<_> =
+            h.query_all_by(|n| n.live() == egui::accesskit::Live::Polite).map(|n| (n.accesskit_node().label(), n.accesskit_node().value())).collect();
+        assert!(node.is_some_and(|n| !n.is_focused()), "{words} wasn't said; the live regions say {live:?}");
+    }
+
+    fn focused(h: &Harness<'static, CraftApp>) -> Option<String> {
+        h.query_all_by(|n| n.is_focused()).find_map(|n| n.accesskit_node().label())
+    }
+
+    /// Queued while it builds: the box empties and keeps the keyboard, the request is saved in the
+    /// project and shown in "Needs you"; when the build ends ready it starts, once, as the next
+    /// request, and leaves the list. The button is there only while a build runs, after Pause and
+    /// before Send in the keyboard's order as on screen, and off with pictures attached.
+    #[test]
+    fn a_request_queued_while_building_starts_once_when_the_build_ends_ready() {
+        let (_d, ws, runs, mut h) = building();
+        let queue_button = h.get_by_role_and_label(Role::Button, QUEUE).rect();
+        let send = h.get_by_label("Send (Enter)").rect();
+        assert!(queue_button.right() <= send.left() + 0.5, "{queue_button:?} is before Send {send:?}");
+        // With nothing typed it is off, as there is nothing to queue, and Tab passes it by.
+        assert!(h.get_by_role_and_label(Role::Button, QUEUE).accesskit_node().is_disabled());
+        h.state_mut().state.project_input = NEXT.into();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, "Pause").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        assert_eq!(focused(&h).as_deref(), Some(QUEUE), "Tab goes from Pause to it");
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        assert_eq!(focused(&h).as_deref(), Some("Send (Enter)"), "then to Send");
+        h.state_mut().state.project_attachments = vec![std::path::PathBuf::from("shot.png")];
+        h.run_steps(2);
+        assert!(h.get_by_role_and_label(Role::Button, QUEUE).accesskit_node().is_disabled(), "pictures can't be queued");
+        h.state_mut().state.project_attachments.clear();
+        queue(&mut h, &ws, NEXT);
+        assert!(h.state().state.project_input.is_empty(), "the box is emptied");
+        assert!(h.get_by_label("Ask for a change").is_focused(), "and keeps the keyboard");
+        said(&h, "Queued. It runs when this build finishes.");
+        assert_eq!(texts(&ws), [NEXT], "saved in the project");
+        h.get_by_label("Queued (1)");
+        assert_eq!(runs.started().len(), 1, "it doesn't reach the running build");
+        end(&runs, &ws, true, false, true);
+        assert!(wait(&mut h, |_| runs.started().len() == 2), "it starts when the build ends ready");
+        assert!(wait(&mut h, |app| !app.follow_ups.changing(&ws.root)));
+        h.run_steps(SETTLE);
+        assert_eq!(runs.started().len(), 2, "once");
+        assert!(texts(&ws).is_empty(), "and leaves the list");
+        assert!(h.state().state.feed.iter().any(|f| matches!(f, FeedItem::User(u) if u.text() == NEXT)), "as the next request");
+        said(&h, &format!("Your queued request started: {NEXT}"));
+        end(&runs, &ws, true, false, true);
+        assert!(wait(&mut h, |app| !app.busy()));
+        h.run_steps(SETTLE);
+        assert_eq!(runs.started().len(), 2, "nothing more was queued");
+        assert!(h.query_by_role_and_label(Role::Button, QUEUE).is_none(), "no build runs: it is gone");
+    }
+
+    /// After a problem, a pause, or with a question waiting, the request stays on the list and
+    /// "Needs you" says why, with "Send now", which starts it.
+    #[test]
+    fn a_queued_request_waits_after_a_problem_a_pause_or_a_question() {
+        for (case, ok, paused, why) in [
+            ("problem", false, false, "Held: the build stopped with a problem."),
+            ("pause", true, true, "Held: the build was paused."),
+            ("question", true, false, "Held: something needs you first."),
+        ] {
+            let (_d, ws, runs, mut h) = building();
+            queue(&mut h, &ws, NEXT);
+            if case == "question" {
+                let question = craft_anything_engine::inbox::Request {
+                    id: "q1".into(),
+                    kind: craft_anything_engine::inbox::RequestKind::Question,
+                    title: "Which colour should the header be?".into(),
+                    detail: String::new(),
+                    choices: vec!["Blue".into(), "Green".into()],
+                    allow_text: false,
+                    action: None,
+                    created_ms: 0,
+                };
+                h.state_mut().state.feed.push(FeedItem::Ask { request: question, answer: None, submission: None });
+            }
+            end(&runs, &ws, ok, paused, true);
+            assert!(wait(&mut h, |app| !app.busy()), "{case}");
+            settle(&mut h);
+            h.run_steps(SETTLE);
+            assert_eq!(runs.started().len(), 1, "nothing started after a {case}");
+            assert_eq!(texts(&ws), [NEXT], "still queued after a {case}");
+            h.get_by_label(why);
+            if case == "problem" {
+                h.get_by_role_and_label(Role::Button, "Send now").click();
+                assert!(wait(&mut h, |_| runs.started().len() == 2), "Send now starts it");
+                assert!(wait(&mut h, |app| !app.follow_ups.changing(&ws.root)));
+                h.run_steps(SETTLE);
+                assert!(texts(&ws).is_empty(), "and it leaves the list");
+                assert!(h.query_by_role_and_label(Role::Button, "Send now").is_none());
+            }
         }
     }
 }

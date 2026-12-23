@@ -199,6 +199,7 @@ mod tests {
                     stop_button: None,
                     stopping: false,
                     send: true,
+                    queue: None,
                     recall: false,
                     history: None,
                     font_size: 14.0,

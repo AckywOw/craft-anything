@@ -1245,6 +1245,60 @@ fn side_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn Fn(
             render_then(out, name, width, height, scale, app(ws, SideTab::Overview), settle);
         }
     }
+    // Requests queued for after the build (R2.14): "Queue for after" beside Send while it builds;
+    // two queued, the line closed, then open; held after a build that stopped with a problem, with
+    // "Send now"; and the smallest window with the list open. Stand-in builds only.
+    for (name, width, height, queued, open, failed) in [
+        ("zz-queued-building", w, h, 0, false, false),
+        ("zz-queued-two", w, h, 2, false, false),
+        ("zz-queued-open", w, h, 2, true, false),
+        ("zz-queued-held-failed", w, h, 2, true, true),
+        ("zz-queued-smallest-open", 760.0, 520.0, 3, true, false),
+    ] {
+        use craft_anything_ai::rebuild::{RunEvent, RunOptions, RunSet, StandIns};
+        use craft_anything_engine::workspace::follow_ups;
+        if !want(name) {
+            continue;
+        }
+        let Some(ws) = rounds_project(&out.join(format!("demo-{name}")), false) else { continue };
+        let requests = ["Add a contact form", "Then a dark theme\nThe same colours as the original's, darker.", "Make the menu open on a tap"];
+        for text in requests.iter().take(queued) {
+            let _ = follow_ups::add(&ws.root, text);
+        }
+        let (runs, root) = (StandIns::new(), ws.root.clone());
+        let make = app(ws, SideTab::Overview);
+        let starter = runs.clone();
+        render_then(
+            out,
+            name,
+            width,
+            height,
+            scale,
+            move || {
+                let mut a = make();
+                a.runs = RunSet::new(1).with_starter(starter.starter());
+                if let Some(ws) = a.workspace.clone() {
+                    let _ = a.runs.start(&a.hub, ws, RunOptions::default());
+                }
+                a.state.project_input = if queued == 0 { "Add a contact form".into() } else { String::new() };
+                a
+            },
+            move |harness| {
+                use egui_kittest::kittest::Queryable as _;
+                if failed {
+                    runs.send(&root, RunEvent::Finished { ok: false, message: "npm couldn't install react.".into(), paused: false });
+                }
+                settle(harness);
+                if open
+                    && let Some(line) =
+                        harness.query_by(|n| n.role() == egui::accesskit::Role::DisclosureTriangle && n.label().is_some_and(|l| l.starts_with("Queued (")))
+                {
+                    line.click();
+                }
+                settle(harness);
+            },
+        );
+    }
     if want("zz-overview-new-project") {
         let root = out.join("demo-new-project");
         let _ = std::fs::remove_dir_all(&root);

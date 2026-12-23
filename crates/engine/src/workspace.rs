@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
 
 pub mod estimate;
+pub mod follow_ups;
 pub mod progress;
 pub mod rounds;
 

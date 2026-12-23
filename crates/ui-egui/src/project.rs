@@ -245,7 +245,7 @@ impl CraftApp {
         }
     }
 
-    fn run_options(&self, backend: Option<String>, message: Option<String>, shown: Option<String>, pictures: Vec<PathBuf>) -> RunOptions {
+    pub(crate) fn run_options(&self, backend: Option<String>, message: Option<String>, shown: Option<String>, pictures: Vec<PathBuf>) -> RunOptions {
         let build = &self.settings.build;
         // Each event repaints the window, so a build needs no timer to show its progress.
         let wake = self.jobs.repaint_ctx().cloned().map_or_else(Default::default, |ctx| rebuild::Wake::new(move || ctx.request_repaint()));
@@ -265,7 +265,7 @@ impl CraftApp {
     }
 
     /// Start a run, or queue it when as many as Settings allows are already building.
-    fn launch(&mut self, ws: Workspace, opts: RunOptions) -> Result<Started, craft_anything_engine::evidence::ToolError> {
+    pub(crate) fn launch(&mut self, ws: Workspace, opts: RunOptions) -> Result<Started, craft_anything_engine::evidence::ToolError> {
         self.runs.set_limit(self.settings.build.parallel);
         // Cleared even when the start fails, so an error card never shows an earlier run's use,
         // but not for a second start of a project already building, which is turned down.
@@ -358,6 +358,8 @@ impl CraftApp {
             self.preview = None;
             self.read_conversation(&ws);
             self.load_asked(&ws);
+            // Another window, the CLI or an agent may have changed what waits for after its build.
+            self.follow_ups.forget(&ws.root);
         }
         // Keep what the early poll refreshed for this project; a different project takes the
         // sidebar's workspace.
@@ -773,7 +775,7 @@ impl CraftApp {
             return;
         }
         self.refresh_projects();
-        for (Ending { root, .. }, replaced) in &finished {
+        for (Ending { root, ok, paused, .. }, replaced) in &finished {
             // The drafts and notes there now are the newer run's.
             if *replaced {
                 continue;
@@ -809,6 +811,11 @@ impl CraftApp {
                 if let Err(e) = self.launch(ws, opts) {
                     self.toast(e.message, true);
                 }
+            }
+            // With no note going next, a request lined up for after the build may start now
+            // (`crate::follow_ups`); a note's run comes first, and the queue waits for it.
+            if left.is_empty() {
+                self.after_build(&root, *ok, *paused);
             }
         }
         // Said only once nothing more is coming: a note left for the builder starts another run.
@@ -1709,12 +1716,23 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             input.push_str(&words);
             ui.data_mut(|d| d.insert_temp(egui::Id::unique(FOCUS_PROMPT), true));
         }
+        // A queued request's Edit, pressed on the frame before: its words come back into the box.
+        if let Some(id) = ui.data_mut(|d| d.remove_temp::<Option<u32>>(egui::Id::unique(("needs-you-edit", &ws.root)))).flatten() {
+            app.edit_follow_up(id);
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique(FOCUS_PROMPT), true));
+        }
         // After a build, with nothing waiting and the prompt box empty: what to ask for next.
         let suggestions = crate::try_next::shown(app, &ws, !pending.is_empty());
-        let needs_you = !pending.is_empty() || !unknowns.is_empty() || !suggestions.is_empty();
+        // What the person lined up for after the build (`crate::follow_ups`).
+        let (queued, queued_error) = match crate::follow_ups::read(app, &ws.root) {
+            Ok(list) => (list, None),
+            Err(why) => (Vec::new(), Some(why)),
+        };
+        let queued_shown = !queued.is_empty() || queued_error.is_some();
+        let needs_you = !pending.is_empty() || !unknowns.is_empty() || !suggestions.is_empty() || queued_shown;
         // "Go to what needs you": the keyboard goes to the region's first entry, never to a choice.
         if std::mem::take(&mut app.state.focus_needs_you)
-            && !crate::needs_you::ask_focus(ui.ctx(), &ws.root, &app.state.feed, &unknowns, !suggestions.is_empty())
+            && !crate::needs_you::ask_focus(ui.ctx(), &ws.root, &app.state.feed, &unknowns, queued_shown, !suggestions.is_empty())
         {
             app.toast(tr("Nothing needs you right now."), false);
         }
@@ -1832,6 +1850,9 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             let answers = &app.conversation_jobs.answers;
             let root = ws.root.clone();
             let sending = |id: &str| answers.contains_key(&(root.clone(), id.to_string()));
+            let held = crate::follow_ups::held(app, &ws.root).map(crate::follow_ups::Held::words);
+            let box_full = !app.state.project_input.trim().is_empty() || !app.state.project_attachments.is_empty();
+            let changing = app.follow_ups.changing(&ws.root);
             let registry = app.engine.registry();
             let effects = |id: &str| registry.get(id).map(|s| s.effects);
             let drafts = &mut app.state.answers;
@@ -1846,6 +1867,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                             pending: &pending,
                             open_questions: &unknowns,
                             suggestions: &suggestions,
+                            queued: queued_shown.then(|| crate::needs_you::Queued { items: &queued, held, box_full, changing, error: queued_error.as_deref() }),
                             plan: steps.as_deref().map(|steps| crate::needs_you::Plan { steps, running }),
                             max_height: region_cap,
                             sending: &sending,
@@ -1872,6 +1894,16 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             }
             if out.put_away {
                 crate::try_next::put_away(app, &ws.root);
+            }
+            // Like "Answer": on the next frame, so the Enter that pressed Edit doesn't send it.
+            if let Some(id) = out.queued.edit {
+                ui.data_mut(|d| d.insert_temp(egui::Id::unique(("needs-you-edit", &ws.root)), Some(id)));
+            }
+            if let Some(id) = out.queued.remove {
+                app.remove_follow_up(id);
+            }
+            if out.queued.send_now {
+                app.send_follow_up_now();
             }
             // "Answer" and "You decide" write into the prompt box on the next frame: the prompt
             // box is drawn after this, and would take the Enter that pressed the button as its own.
@@ -3047,6 +3079,8 @@ fn composer(app: &mut CraftApp, ui: &mut Ui, width: f32, t: &Tokens, last_waitin
         // the paperclip button looks it up again, which leaves a translated tooltip as it is.
         let attach_tip = tr("Attach pictures or videos (or drop them here; paste pictures)");
         let typed_before = app.state.project_input.clone();
+        // While a build runs, what is typed can also wait for after it (`crate::follow_ups`).
+        let queue = running.then(|| crate::follow_ups::cannot_queue(app));
         let out = prompt_box::show(
             ui,
             &mut app.state.project_input,
@@ -3063,6 +3097,7 @@ fn composer(app: &mut CraftApp, ui: &mut Ui, width: f32, t: &Tokens, last_waitin
                 stop_button: running.then_some("Pause"),
                 stopping: pausing,
                 send: true,
+                queue,
                 recall: last_waiting.is_some(),
                 history: Some(&history),
                 font_size: theme::BODY,
@@ -3100,6 +3135,12 @@ fn composer(app: &mut CraftApp, ui: &mut Ui, width: f32, t: &Tokens, last_waitin
         }
         if out.stop {
             app.pause();
+        }
+        // The box empties and keeps the keyboard, for the next thing to type.
+        if out.queue {
+            app.queue_follow_up();
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique(FOCUS_PROMPT), true));
+            ui.ctx().request_repaint();
         }
         if out.send {
             // /approvals changes a choice and sends nothing.
