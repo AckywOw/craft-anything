@@ -3640,7 +3640,7 @@ fn tell_me_when_has_a_row_per_event_and_a_choice_reaches_the_settings_tools() {
     let shown =
         engine.call("settings_show", serde_json::json!({}), craft_anything_engine::CallOptions::new(craft_anything_engine::Caller::Cli)).unwrap().to_json();
     assert_eq!(shown["result"]["settings"]["tell"]["finished"], serde_json::json!("off"), "settings_show reads it");
-    let others = |t: &craft_anything_engine::settings::TellSettings| (t.needs_answer, t.failed, t.stuck);
+    let others = |t: &craft_anything_engine::settings::TellSettings| (t.needs_answer, t.failed, t.stuck, t.answer);
     assert_eq!(others(&h.state().settings.tell), others(&before), "only that row changed");
     h.state_mut().state.settings_open = false;
     h.run_steps(2);
@@ -3979,6 +3979,47 @@ fn a_note_waiting_for_the_builder_can_be_taken_back_into_the_prompt_box() {
     h.state_mut().pause();
     assert!(runs.finish(&a.root));
     h.run_steps(2);
+}
+
+/// R2.14: a build that seems stuck says so in the sidebar, in words and in its row's name, the way a
+/// waiting question does, by the side panel's own measure; once the builder is heard from, or the
+/// build stops, it no longer does.
+#[test]
+fn a_build_that_seems_stuck_says_so_in_the_sidebar() {
+    use craft_anything_ai::rebuild::{RunEvent, StandIns};
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    let d = tempfile::tempdir().unwrap();
+    let a = Workspace::create(d.path(), "Alpha", "A notes app", TargetRef::None).unwrap();
+    let runs = StandIns::new();
+    let (dir, r) = (d.path().to_path_buf(), runs.clone());
+    let mut h = harness(move || stand_in_app(dir, &r));
+    h.run_steps(2);
+    h.state_mut().open_workspace(a.clone());
+    h.state_mut().follow_up(Some("Add tags".into()));
+    assert!(wait_for_user(&mut h, "Add tags"));
+    h.run_steps(3);
+    let row = |h: &Harness<'static, CraftApp>| {
+        h.query_all_by_role(egui::accesskit::Role::Button).filter_map(|n| n.accesskit_node().label()).find(|l| l.starts_with("Alpha, ")).unwrap_or_default()
+    };
+    let stuck = |h: &Harness<'static, CraftApp>| row(h) == "Alpha, May be stuck";
+    assert!(!row(&h).is_empty(), "the project has a row");
+    assert!(!stuck(&h), "a builder heard from a moment ago isn't stuck: {}", row(&h));
+    h.state_mut().stall_after = Duration::ZERO;
+    h.run_steps(2);
+    assert!(stuck(&h), "said in the row's name: {}", row(&h));
+    // Heard from a moment ago, by a measure longer than that: no longer stuck.
+    assert!(runs.send(&a.root, RunEvent::Note { shown: "Working on it".into(), pictures: Vec::new() }));
+    h.run_steps(2);
+    h.state_mut().stall_after = Duration::from_secs(600);
+    h.run_steps(2);
+    assert!(!stuck(&h), "heard from: {}", row(&h));
+    h.state_mut().stall_after = Duration::ZERO;
+    h.run_steps(2);
+    assert!(stuck(&h));
+    assert!(runs.finish(&a.root));
+    assert!(wait(&mut h, |app| !app.busy()));
+    h.run_steps(3);
+    assert!(!stuck(&h), "a build that stopped isn't stuck: {}", row(&h));
 }
 
 /// R2.14: a failed build is the one notice: its kind named apart from its colour, what to do under

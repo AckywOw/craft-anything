@@ -1,5 +1,5 @@
 //! "Tell me when it needs me" (R2.14): what the app tells the person about while they're away from
-//! it, and how. Four things can be told, each its own way (Settings › General, `tell.*` in
+//! it, and how. Five things can be told, each its own way (Settings › General, `tell.*` in
 //! config.toml): off, a flash of the app's taskbar button, or a flash and a system notification.
 //! Nothing is told while the window has the keyboard: the person is looking at the app, and the
 //! sidebar already shows a project that needs them.
@@ -19,17 +19,19 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 pub enum Event {
     /// A build's question or approval is waiting.
     NeedsAnswer,
-    /// A build finished: it's ready. An answer on the Ask screen that is ready counts too.
+    /// A build finished: it's ready.
     Finished,
-    /// A build stopped with a problem or at a limit. An answer that ended with an error counts too.
+    /// A build stopped with a problem or at a limit.
     Failed,
     /// Nothing has been heard from a build's builder for a while.
     Stuck,
+    /// An answer on the Ask screen is ready, or ended with an error.
+    Answer,
 }
 
 impl Event {
     /// Every event, in the order Settings lists them.
-    pub const ALL: [Event; 4] = [Event::NeedsAnswer, Event::Finished, Event::Failed, Event::Stuck];
+    pub const ALL: [Event; 5] = [Event::NeedsAnswer, Event::Finished, Event::Failed, Event::Stuck, Event::Answer];
 
     /// Its name in Settings, in plain words, translated.
     pub fn title(self) -> String {
@@ -38,6 +40,7 @@ impl Event {
             Event::Finished => tr("A build finishes"),
             Event::Failed => tr("A build stops with a problem"),
             Event::Stuck => tr("A build seems stuck"),
+            Event::Answer => tr("An answer is ready"),
         }
     }
 
@@ -48,6 +51,7 @@ impl Event {
             Event::Finished => "finished",
             Event::Failed => "failed",
             Event::Stuck => "stuck",
+            Event::Answer => "answer",
         }
     }
 
@@ -64,6 +68,7 @@ impl Event {
             Event::Finished => &mut s.finished,
             Event::Failed => &mut s.failed,
             Event::Stuck => &mut s.stuck,
+            Event::Answer => &mut s.answer,
         }
     }
 }
@@ -78,12 +83,12 @@ pub struct Told {
 impl Told {
     /// `event` in a project (its folder name), in the app's own words.
     pub fn project(event: Event, root: &Path) -> Told {
-        Told { event, text: words(event, Some(&project_name(root))) }
+        Told { event, text: words(event, &project_name(root)) }
     }
 
-    /// An answer on the Ask screen that is ready (`Finished`) or ended with an error (`Failed`).
-    pub fn answer(event: Event) -> Told {
-        Told { event, text: words(event, None) }
+    /// An answer on the Ask screen that is ready, or ended with an error (`failed`).
+    pub fn answer(failed: bool) -> Told {
+        Told { event: Event::Answer, text: if failed { tr("The answer ended with an error.") } else { tr("The answer is ready.") } }
     }
 }
 
@@ -134,15 +139,15 @@ fn capped(text: &str, cap: usize) -> String {
     cut
 }
 
-/// The app's own words for `event`, with the project's name when there is one.
-fn words(event: Event, name: Option<&str>) -> String {
-    match (event, name) {
-        (Event::NeedsAnswer, Some(n)) => trf("{name}: the builder needs your answer or approval.", &[("name", n)]),
-        (Event::Finished, Some(n)) => trf("{name}: the work is done.", &[("name", n)]),
-        (Event::Failed, Some(n)) => trf("{name}: the build stopped and needs you.", &[("name", n)]),
-        (Event::Stuck, Some(n)) => trf("{name}: nothing heard from the builder for a while. It may be stuck.", &[("name", n)]),
-        (Event::Failed, None) => tr("The answer ended with an error."),
-        (Event::Stuck | Event::NeedsAnswer | Event::Finished, None) => tr("The answer is ready."),
+/// The app's own words for `event` in the project named `name`.
+fn words(event: Event, name: &str) -> String {
+    match event {
+        Event::NeedsAnswer => trf("{name}: the builder needs your answer or approval.", &[("name", name)]),
+        Event::Finished => trf("{name}: the work is done.", &[("name", name)]),
+        Event::Failed => trf("{name}: the build stopped and needs you.", &[("name", name)]),
+        Event::Stuck => trf("{name}: nothing heard from the builder for a while. It may be stuck.", &[("name", name)]),
+        // Not a project's: an answer has its own words (`Told::answer`).
+        Event::Answer => trf("{name}: the work is done.", &[("name", name)]),
     }
 }
 
@@ -305,12 +310,11 @@ impl crate::CraftApp {
     }
 
     /// A running build that has said nothing for a while seems stuck (the side panel's own
-    /// measure): told once per quiet spell.
+    /// measure, which the sidebar shows too): told once per quiet spell.
     pub(crate) fn watch_stalls(&mut self) {
         let running: Vec<PathBuf> = self.runs.busy().into_iter().filter(|r| self.runs.is_running(r)).collect();
         for root in &running {
-            let quiet = self.runs.get(root).map(craft_anything_ai::rebuild::RebuildRun::quiet_for);
-            let stalled = crate::project_side::stalled(quiet, self.stall_after, self.asking.contains(root));
+            let stalled = crate::make::stuck(self, root);
             if self.stalls.update(root, stalled) {
                 self.notices.push(Told::project(Event::Stuck, root));
             }
@@ -334,7 +338,7 @@ mod tests {
     fn each_event_honours_its_own_setting() {
         for event in Event::ALL {
             for by in TellBy::ALL {
-                let mut s = TellSettings { needs_answer: TellBy::Off, finished: TellBy::Off, failed: TellBy::Off, stuck: TellBy::Off };
+                let mut s = TellSettings { needs_answer: TellBy::Off, finished: TellBy::Off, failed: TellBy::Off, stuck: TellBy::Off, answer: TellBy::Off };
                 *event.slot(&mut s) = by;
                 for other in Event::ALL.into_iter().filter(|o| *o != event) {
                     assert_eq!(decide(other.choice(&s), false, true), Telling::default(), "{other:?} is off while {event:?} is {by:?}");
@@ -362,7 +366,7 @@ mod tests {
     fn a_notification_the_app_cant_show_is_a_flash() {
         assert_eq!(decide(TellBy::Notify, false, false), Telling { flash: true, notify: false });
         let defaults = TellSettings::default();
-        for event in [Event::NeedsAnswer, Event::Finished, Event::Failed] {
+        for event in [Event::NeedsAnswer, Event::Finished, Event::Failed, Event::Answer] {
             assert!(decide(event.choice(&defaults), false, true).notify, "{event:?} notifies by default, as it always did");
             assert_eq!(decide(event.choice(&defaults), false, false), Telling { flash: true, notify: false }, "{event:?} without notifications");
         }
@@ -432,6 +436,30 @@ mod tests {
         a.notices = vec![Told::project(Event::NeedsAnswer, &root), Told::project(Event::Failed, &root)];
         assert!(!a.tell(true), "at the window: no flash");
         assert_eq!(a.notifier.sent.len(), 1, "and no notification");
+    }
+
+    /// An answer on the Ask screen and a finished build are told apart: turning one off keeps the
+    /// other, ready or failed alike.
+    #[test]
+    fn an_answer_and_a_finished_build_each_keep_their_own_setting() {
+        let root = PathBuf::from("Alpha");
+        for (finished, answer) in [(TellBy::Off, TellBy::Notify), (TellBy::Notify, TellBy::Off)] {
+            let mut a = app();
+            a.settings.tell.finished = finished;
+            a.settings.tell.failed = finished;
+            a.settings.tell.answer = answer;
+            let build = [Told::project(Event::Finished, &root), Told::project(Event::Failed, &root)];
+            let answers = [Told::answer(false), Told::answer(true)];
+            a.notices = build.iter().chain(&answers).cloned().collect();
+            a.tell(false);
+            let sent = a.notifier.sent.concat();
+            for t in &build {
+                assert_eq!(sent.contains(&t.text), finished == TellBy::Notify, "builds {finished:?}, answers {answer:?}: {sent}");
+            }
+            for t in &answers {
+                assert_eq!(sent.contains(&t.text), answer == TellBy::Notify, "builds {finished:?}, answers {answer:?}: {sent}");
+            }
+        }
     }
 
     /// A stand-in's failure is taken in as the last outcome, and a test's as its own.

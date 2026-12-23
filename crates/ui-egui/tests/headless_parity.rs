@@ -129,7 +129,7 @@ const ACTIONS: &[Action] = &[
     a("Settings › Draw the window with", "the renderer the window starts with (Windows)", Tool(&["settings_set"])),
     a("Settings (all)",      "see every setting",                              Tool(&["settings_show"])),
     a("Settings › Reduce motion", "keep the app still, or follow the system's setting", Tool(&["settings_set"])),
-    a("Settings › Tell me when it needs me", "off, a flash or a notification for each of: an answer or approval waiting, a build finished, stopped with a problem, or stuck", Tool(&["settings_set"])),
+    a("Settings › Tell me when it needs me", "off, a flash or a notification for each of: an answer or approval waiting, a build finished, stopped with a problem, or stuck, an answer on Ask ready", Tool(&["settings_set"])),
     a("Settings › Send a test notification", "show one system notification to see that it arrives", UiOnly("a notification belongs to the desktop window; the CLI and MCP server show none")),
     a("Theme",               "light or dark",                                  UiOnly("a look, not a product action (it is stored in settings, so settings_set theme also works)")),
     a("set_ui_scale",        "magnify the app window or reset to 100%",       UiOnly("window presentation only; does not change documents or the system display scale")),

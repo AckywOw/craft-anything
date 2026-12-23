@@ -2085,7 +2085,7 @@ impl CraftApp {
                     self.chat_pending = self.chat_pending.saturating_sub(1);
                     // Nothing to say about one the person stopped: they're here.
                     if !std::mem::take(&mut self.chat_stopped) {
-                        self.notices.push(tell::Told::answer(if failed { tell::Event::Failed } else { tell::Event::Finished }));
+                        self.notices.push(tell::Told::answer(failed));
                     }
                     self.session_usage.tokens_incomplete |= tokens_unknown;
                     self.session_usage.add_turn(input_tokens, output_tokens, cost_usd, cost_is_estimate);
@@ -4128,7 +4128,7 @@ mod notice_tests {
         app.conversation = Some(Box::new(Answer(vec![vec![done]])));
         app.send("again", false);
         app.poll_conversation();
-        assert_eq!(app.notices, vec![tell::Told::answer(tell::Event::Finished)]);
+        assert_eq!(app.notices, vec![tell::Told::answer(false)]);
     }
 
     #[test]

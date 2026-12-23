@@ -707,14 +707,14 @@ mod tests {
 
     /// R2.14: what the app tells the person about while they're away is set without the app, one
     /// event at a time by its word, and survives a save and a reload. A config from before these
-    /// settings gets what the app always did: a notification for the first three, and a flash only
-    /// for a build that seems stuck.
+    /// settings gets what the app always did: a notification for everything but a build that seems
+    /// stuck, which flashes.
     #[test]
     fn each_thing_to_tell_is_set_by_its_word_saved_and_older_configs_keep_notifying() {
         use crate::settings::{TellBy, TellSettings};
         let old = crate::settings::read_settings("version = 3\ntheme = \"studio\"\n").unwrap();
         let t = old.tell;
-        assert!([t.needs_answer, t.finished, t.failed].iter().all(|b| *b == TellBy::Notify), "{t:?}");
+        assert!([t.needs_answer, t.finished, t.failed, t.answer].iter().all(|b| *b == TellBy::Notify), "{t:?}");
         assert_ne!(t.stuck, TellBy::Notify, "a stall was never a notification");
         assert_ne!(t.stuck, TellBy::Off, "a stall is told somehow");
         let s = crate::testing::session();
@@ -722,7 +722,8 @@ mod tests {
         let e = Engine::new(s);
         let call = |id: &str, p: Value| e.call(id, p, CallOptions::new(Caller::Cli)).map(|o| o.to_json()["result"].clone());
         type Read = fn(&TellSettings) -> TellBy;
-        let fields: [(&str, Read); 4] = [("needs_answer", |t| t.needs_answer), ("finished", |t| t.finished), ("failed", |t| t.failed), ("stuck", |t| t.stuck)];
+        let fields: [(&str, Read); 5] =
+            [("needs_answer", |t| t.needs_answer), ("finished", |t| t.finished), ("failed", |t| t.failed), ("stuck", |t| t.stuck), ("answer", |t| t.answer)];
         for (key, read) in fields {
             for choice in TellBy::ALL {
                 call("settings_set", json!({"key": format!("tell.{key}"), "value": choice.name()})).unwrap();

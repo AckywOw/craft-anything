@@ -1134,16 +1134,19 @@ fn side_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn Fn(
     // Mid-build, with the builder quiet past the warning's threshold (shortened here, so the
     // picture needn't wait three minutes). A follow-up's first round: the rounds before it belong
     // to earlier builds, and the run loop words its step "Improving the build…".
-    if want("zz-overview-building")
-        && let Some(mut ws) = rounds_project(&out.join("demo-rounds-building"), false)
-    {
+    // The second lists the project in the sidebar, whose row then says it may be stuck (R2.14).
+    for (name, dir, listed) in [("zz-overview-building", "demo-rounds-building", false), ("zz-tell-me-sidebar-stuck", "demo-rounds-stuck", true)] {
+        if !want(name) {
+            continue;
+        }
+        let Some(mut ws) = rounds_project(&out.join(dir), false) else { continue };
         use craft_anything_ai::rebuild::{RunOptions, RunSet, StandIns, Step};
         ws.manifest.status = craft_anything_engine::workspace::Status::Building;
         let _ = ws.save();
         let make = app(ws, SideTab::Overview);
         render_then(
             out,
-            "zz-overview-building",
+            name,
             w,
             h,
             scale,
@@ -1152,6 +1155,9 @@ fn side_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn Fn(
                 a.stall_after = std::time::Duration::from_secs(1);
                 a.runs = RunSet::new(1).with_starter(StandIns::new().starter());
                 if let Some(ws) = a.workspace.clone() {
+                    if listed {
+                        a.projects.push(ws.clone());
+                    }
                     let _ = a.runs.start(&a.hub, ws, RunOptions::default());
                 }
                 a.state.feed.push(FeedItem::Step { step: Step::Build, text: "Improving the build…".into() });

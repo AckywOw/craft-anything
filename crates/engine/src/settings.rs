@@ -142,7 +142,7 @@ impl TellBy {
 
 /// What the desktop app tells the person about while they're away, each its own way (`[tell]`).
 /// A config.toml from before these were settings has none and gets what the app always did: a
-/// flash and a notification for the first three, and a flash for a build that seems stuck (which
+/// flash and a notification for everything but a build that seems stuck, which gets a flash (it
 /// was told before only in the side panel).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -155,11 +155,13 @@ pub struct TellSettings {
     pub failed: TellBy,
     /// Nothing has been heard from a build's builder for a while.
     pub stuck: TellBy,
+    /// An answer on the Ask screen is ready, or ended with an error.
+    pub answer: TellBy,
 }
 
 impl Default for TellSettings {
     fn default() -> Self {
-        TellSettings { needs_answer: TellBy::Notify, finished: TellBy::Notify, failed: TellBy::Notify, stuck: TellBy::Flash }
+        TellSettings { needs_answer: TellBy::Notify, finished: TellBy::Notify, failed: TellBy::Notify, stuck: TellBy::Flash, answer: TellBy::Notify }
     }
 }
 

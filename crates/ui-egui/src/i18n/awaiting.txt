@@ -476,3 +476,4 @@ The test notification couldn't be shown. Check that the system allows notificati
 This is how Craft Anything tells you something while you're away.
 {name}: the builder needs your answer or approval.
 {name}: nothing heard from the builder for a while. It may be stuck.
+An answer is ready
