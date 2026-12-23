@@ -500,7 +500,7 @@ Back in the prompt box, off the queue.
 Your queued request started: {request}
 Sent: {request}
 Held: nothing starts by itself after Craft Anything opens.
-Held: the build stopped with a problem.
+Held: the build stopped before it was ready.
 Held: the build was paused.
 Held: something needs you first.
 Held: it couldn't start.

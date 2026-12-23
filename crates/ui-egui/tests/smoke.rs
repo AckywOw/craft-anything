@@ -8797,11 +8797,18 @@ mod try_next {
         assert_eq!(h.state().state.project_input, FORM, "back in the box");
         assert!(h.get_by_label("Ask for a change").is_focused(), "with the keyboard");
         assert_eq!(texts(), [SEARCH], "and off the list");
+        // Said through the live region, away from the keyboard.
+        let said = |h: &Harness<'static, CraftApp>, words: &str| {
+            h.query_by(|n| (n.label().as_deref() == Some(words) || n.value().as_deref() == Some(words)) && n.live() == egui::accesskit::Live::Polite)
+                .is_some_and(|n| !n.is_focused())
+        };
+        assert!(said(&h, "Back in the prompt box, off the queue."), "Edit is announced");
         h.get_by_role_and_label(Role::Button, "Remove: Add a search box").click();
         assert!(wait(&mut h, |_| texts().is_empty()), "taken off the list");
         settle(&mut h);
         h.run_steps(SETTLE);
         assert!(texts().is_empty(), "removed");
+        assert!(said(&h, "Removed from the queue."), "Remove is announced");
         assert!(h.query_by_label("Queued (1)").is_none() && h.query_by_label("Queued (0)").is_none(), "the line goes with the last one");
         assert!(!h.state().busy(), "nothing started");
     }
@@ -9171,7 +9178,7 @@ mod queued_follow_ups {
     #[test]
     fn a_queued_request_waits_after_a_problem_a_pause_or_a_question() {
         for (case, ok, paused, why) in [
-            ("problem", false, false, "Held: the build stopped with a problem."),
+            ("problem", false, false, "Held: the build stopped before it was ready."),
             ("pause", true, true, "Held: the build was paused."),
             ("question", true, false, "Held: something needs you first."),
         ] {

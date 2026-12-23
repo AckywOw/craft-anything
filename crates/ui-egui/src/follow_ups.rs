@@ -48,7 +48,8 @@ impl Held {
     pub fn words(self) -> String {
         match self {
             Held::Hold(Hold::NotSinceOpened) => tr("Held: nothing starts by itself after Craft Anything opens."),
-            Held::Hold(Hold::Stopped) => tr("Held: the build stopped with a problem."),
+            // A problem or a round or spending limit: the app sees only that it didn't end ready.
+            Held::Hold(Hold::Stopped) => tr("Held: the build stopped before it was ready."),
             Held::Hold(Hold::Paused) => tr("Held: the build was paused."),
             Held::Hold(Hold::NeedsPerson) => tr("Held: something needs you first."),
             Held::StartFailed => tr("Held: it couldn't start."),

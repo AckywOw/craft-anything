@@ -1246,8 +1246,8 @@ fn side_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn Fn(
         }
     }
     // Requests queued for after the build (R2.14): "Queue for after" beside Send while it builds;
-    // two queued, the line closed, then open; held after a build that stopped with a problem, with
-    // "Send now"; and the smallest window with the list open. Stand-in builds only.
+    // two queued, the line closed, then open; held after a build that stopped before it was ready,
+    // with "Send now"; and the smallest window with the list open. Stand-in builds only.
     for (name, width, height, queued, open, failed) in [
         ("zz-queued-building", w, h, 0, false, false),
         ("zz-queued-two", w, h, 2, false, false),
