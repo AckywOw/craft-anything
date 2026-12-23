@@ -7907,21 +7907,40 @@ mod keyboard {
     fn a_waiting_shortcut_says_so_and_cancels_on_esc_an_unknown_key_or_the_wait() {
         let mut h = pane_harness(egui::vec2(1280.0, 820.0));
         let waiting = |h: &Harness<'static, CraftApp>| h.query_by_label("Waiting for a second key…").is_some();
+        let palette = |h: &Harness<'static, CraftApp>| h.ctx.memory(|m| m.area_rect(egui::Id::unique("palette"))).expect("the palette is shown");
+        // The palette's own rows: its buttons that say whether they're the one selected.
+        let rows = |h: &Harness<'static, CraftApp>| {
+            let inside = palette(h);
+            h.query_all_by_role(Role::Button)
+                .filter(|n| n.accesskit_node().toggled().is_some() && inside.contains_rect(n.rect()))
+                .map(|n| n.rect())
+                .collect::<Vec<_>>()
+        };
         chord(&mut h, None, false);
         assert!(h.state().state.palette.open && waiting(&h), "the palette is open and the hint is shown");
         assert!(said(&h).iter().any(|s| s.contains("Waiting for a second key")), "{:?}", said(&h));
         let hint = h.get_by_label("Waiting for a second key…").rect();
+        assert!(palette(&h).contains_rect(hint), "the hint is in the palette: {hint:?} in {:?}", palette(&h));
+        assert!(rows(&h).iter().all(|r| !r.intersects(hint)), "no row of the palette under the hint");
         assert!(!hint.intersects(h.get_by_label("Ask for a change").rect()), "the hint is clear of the prompt box");
-        // Esc: cancelled; the palette stays, its query empty.
+        // Esc: cancelled; the palette stays with its list back, its query empty.
         h.event(key(Key::Escape, true, Modifiers::COMMAND));
         h.step();
         h.run_steps(2);
         assert!(!waiting(&h) && h.state().state.palette.open && h.state().state.palette.query.is_empty());
+        assert!(!rows(&h).is_empty(), "the palette's list is back");
         assert!(said(&h).iter().any(|s| s == "Shortcut cancelled."));
+        // The palette's key again, held: the palette closes as before, and the wait shows in a box
+        // of its own, clear of the prompt box.
+        chord(&mut h, None, false);
+        assert!(!h.state().state.palette.open && waiting(&h));
+        let hint = h.get_by_label("Waiting for a second key…").rect();
+        assert!(!hint.intersects(h.get_by_label("Ask for a change").rect()), "the box is clear of the prompt box");
+        h.event(key(Key::Escape, true, Modifiers::COMMAND));
         h.event(Event::ModifiersChanged(Modifiers::NONE));
-        h.key_press(Key::Escape);
+        h.step();
         h.run_steps(2);
-        assert!(!h.state().state.palette.open);
+        assert!(!h.state().state.palette.open && !waiting(&h));
         // An unknown second key cancels too, and types nothing anywhere.
         chord(&mut h, Some(Key::Q), true);
         assert!(!waiting(&h) && h.state().state.palette.query.is_empty() && h.state().state.project_input.is_empty());

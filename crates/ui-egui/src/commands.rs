@@ -36,7 +36,45 @@ impl Shortcut {
 
     /// As the platform writes it: "Ctrl+K, Ctrl+B" on Windows and Linux, "⌘K, ⌘B" on macOS.
     pub fn format(self, ctx: &egui::Context) -> String {
-        self.steps().iter().map(|s| ctx.format_shortcut(s)).collect::<Vec<_>>().join(", ")
+        self.steps().into_iter().map(|s| shortcut_text(ctx, s)).collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// One key combination as people write it: "Ctrl+," and "Ctrl+-", not egui's "Ctrl+Comma" and
+/// "Ctrl+Minus"; "⌘," on macOS. egui writes the modifiers in the platform's form.
+pub fn shortcut_text(ctx: &egui::Context, s: KeyboardShortcut) -> String {
+    let mac = ctx.os().is_mac();
+    // egui writes macOS's modifiers as symbols when the font has them, and then joins nothing.
+    let symbols = mac && !ctx.format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::A)).contains('+');
+    shortcut_words(s, mac, symbols)
+}
+
+/// [`shortcut_text`] for a platform: `mac`, and whether its modifiers are written as symbols.
+fn shortcut_words(s: KeyboardShortcut, mac: bool, symbols: bool) -> String {
+    let names = if symbols { egui::ModifierNames::SYMBOLS } else { egui::ModifierNames::NAMES };
+    let mut out = names.format(&s.modifiers, mac);
+    if !out.is_empty() {
+        out += names.concat;
+    }
+    out + key_text(s.logical_key)
+}
+
+/// A key as it is printed on the keyboard, where egui gives its name instead.
+fn key_text(key: Key) -> &'static str {
+    match key {
+        Key::Comma => ",",
+        Key::Period => ".",
+        Key::Plus => "+",
+        Key::Minus => "-",
+        Key::Equals => "=",
+        Key::Slash => "/",
+        Key::Backslash => "\\",
+        Key::Semicolon => ";",
+        Key::Quote => "'",
+        Key::Backtick => "`",
+        Key::OpenBracket => "[",
+        Key::CloseBracket => "]",
+        other => other.name(),
     }
 }
 
@@ -466,5 +504,24 @@ mod tests {
         assert!(refused(KeyboardShortcut::new(Modifiers::COMMAND, Key::Q), Os::Mac), "⌘Q quits");
         assert!(refused(KeyboardShortcut::new(Modifiers::ALT, Key::F4), Os::Windows), "Alt+F4 closes");
         assert!(refused(KeyboardShortcut::new(Modifiers::CTRL, Key::Space), Os::Linux), "an input method's switch");
+    }
+
+    /// Every shortcut shown reads as the keys printed on the keyboard, not egui's key names, on
+    /// each platform's form.
+    #[test]
+    fn shortcuts_show_the_printed_key_not_its_name() {
+        // Windows and Linux; macOS in words; macOS in symbols.
+        for (mac, symbols) in [(false, false), (true, false), (true, true)] {
+            let shown = |k: &Shortcut| k.steps().into_iter().map(|s| shortcut_words(s, mac, symbols)).collect::<Vec<_>>().join(", ");
+            for c in COMMANDS {
+                for k in c.keys {
+                    let shown = shown(k);
+                    for word in ["Comma", "Minus", "Plus", "Equals", "Period"] {
+                        assert!(!shown.contains(word), "mac {mac}, symbols {symbols}: {} shows {shown}", c.id);
+                    }
+                }
+            }
+            assert!(get(AppCommand::Settings).keys.iter().any(|k| shown(k).ends_with(',')), "Settings is Ctrl+, or ⌘,");
+        }
     }
 }

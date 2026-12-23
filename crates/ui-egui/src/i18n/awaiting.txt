@@ -424,3 +424,4 @@ Zoom out
 or
 {keys} pressed. Waiting for a second key.
 {n} of {total}
+Keep holding {modifier} and press a second key · Esc to cancel

@@ -321,7 +321,7 @@ pub fn start(app: &mut CraftApp, ctx: &egui::Context) {
     let focus_before = ctx.memory(|m| m.focused());
     palette::toggle(app);
     app.state.keys.chord = Some(Pending { since: ctx.input(|i| i.time), focus_before });
-    let keys = ctx.format_shortcut(&STARTER);
+    let keys = commands::shortcut_text(ctx, STARTER);
     say(app, trf("{keys} pressed. Waiting for a second key.", &[("keys", &keys)]));
 }
 
@@ -422,7 +422,7 @@ fn paint_cap(ui: &Ui, rect: Rect, g: std::sync::Arc<egui::Galley>) {
 
 /// The steps of `k`, each a keycap, as the platform writes them.
 fn steps(ctx: &egui::Context, k: Shortcut) -> Vec<String> {
-    k.steps().iter().map(|s| ctx.format_shortcut(s)).collect()
+    k.steps().into_iter().map(|s| commands::shortcut_text(ctx, s)).collect()
 }
 
 /// Paints `k`'s keycaps ending at `right_mid` (their right edge, their middle line); where they are.
@@ -466,20 +466,10 @@ pub fn overlay(app: &CraftApp, ctx: &egui::Context) {
             ui.ctx().accesskit_node_builder(node.id, |n| n.set_live(egui::accesskit::Live::Polite));
         });
     }
-    if app.state.keys.chord.is_none() {
+    // With the palette open the wait is shown in it (`chord_body`); here only when the palette's
+    // key closed it (pressed again) or the macOS menu bar took the key.
+    if app.state.keys.chord.is_none() || app.state.palette.open {
         return;
-    }
-    // What can follow here; of a fold and show sharing keys, the one that would run.
-    let mut next: Vec<(Key, AppCommand)> = Vec::new();
-    for c in COMMANDS.iter().filter(|c| c.scope.applies(app)) {
-        for k in c.keys {
-            if let Shortcut::Chord(key) = k
-                && !next.iter().any(|(x, _)| x == key)
-                && let Some(run) = pick(app, |s| s == k, page_free(app))
-            {
-                next.push((*key, run));
-            }
-        }
     }
     // Over the bottom of the window, clear of the prompt box on a project's page.
     let screen = ctx.content_rect();
@@ -500,24 +490,48 @@ pub fn overlay(app: &CraftApp, ctx: &egui::Context) {
                 .inner_margin(theme::pad::PANEL)
                 .show(ui, |ui| {
                     ui.set_max_width(width);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = theme::space::SM;
-                        keycaps_widget(ui, Shortcut::One(STARTER));
-                        ui.label(egui::RichText::new(tr("Waiting for a second key…")).size(theme::SMALL).color(t.text_dim));
-                    });
-                    ui.add_space(theme::space::XS);
-                    // Two to a row: each second key and what it does.
-                    egui::Grid::new("chord-next").num_columns(4).spacing(vec2(theme::space::SM, theme::space::XS)).show(ui, |ui| {
-                        for (n, (key, run)) in next.into_iter().enumerate() {
-                            keycaps_widget(ui, Shortcut::One(egui::KeyboardShortcut::new(STARTER.modifiers, key)));
-                            ui.label(egui::RichText::new(commands::label(run)).size(theme::SMALL).color(t.text_dim));
-                            if n % 2 == 1 {
-                                ui.end_row();
-                            }
-                        }
-                    });
+                    chord_body(app, ui);
                 });
         });
+}
+
+/// What can follow the palette's key here, in the table's order; of a fold and a show sharing a
+/// key, the one that would run.
+fn continuations(app: &CraftApp) -> Vec<(Key, AppCommand)> {
+    let mut next: Vec<(Key, AppCommand)> = Vec::new();
+    for c in COMMANDS.iter().filter(|c| c.scope.applies(app)) {
+        for k in c.keys {
+            if let Shortcut::Chord(key) = k
+                && !next.iter().any(|(x, _)| x == key)
+                && let Some(run) = pick(app, |s| s == k, page_free(app))
+            {
+                next.push((*key, run));
+            }
+        }
+    }
+    next
+}
+
+/// The wait for a second key: the key pressed, "Waiting for a second key…", and each second key
+/// with its command, two to a row. Drawn in the palette's place for its list while the palette
+/// is open, else in a box of its own.
+pub fn chord_body(app: &CraftApp, ui: &mut Ui) {
+    let t = Tokens::get(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::space::SM;
+        keycaps_widget(ui, Shortcut::One(STARTER));
+        ui.label(egui::RichText::new(tr("Waiting for a second key…")).size(theme::SMALL).color(t.text_dim));
+    });
+    ui.add_space(theme::space::SM);
+    egui::Grid::new("chord-next").num_columns(4).spacing(vec2(theme::space::SM, theme::space::SM)).show(ui, |ui| {
+        for (n, (key, run)) in continuations(app).into_iter().enumerate() {
+            keycaps_widget(ui, Shortcut::One(egui::KeyboardShortcut::new(STARTER.modifiers, key)));
+            ui.label(egui::RichText::new(commands::label(run)).size(theme::SMALL).color(t.text));
+            if n % 2 == 1 {
+                ui.end_row();
+            }
+        }
+    });
 }
 
 /// The keyboard shortcuts list, from the command table: every command by its group, with its keys.
@@ -525,7 +539,7 @@ pub fn shortcuts_modal(ui: &mut Ui, close: &mut bool) {
     let t = Tokens::get(ui.ctx());
     ui.label(theme::heading(tr("Keyboard shortcuts"), theme::SECTION));
     ui.add_space(theme::space::XS);
-    let starter = ui.ctx().format_shortcut(&STARTER);
+    let starter = commands::shortcut_text(ui.ctx(), STARTER);
     let mac = ui.ctx().os().is_mac();
     let modifier = if mac { egui::ModifierNames::SYMBOLS } else { egui::ModifierNames::NAMES }.format(&STARTER.modifiers, mac);
     ui.add(

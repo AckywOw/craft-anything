@@ -2,7 +2,7 @@
 //! every registry tool. Picking a tool opens a params form generated from its schema.
 
 use crate::commands::{self, Command};
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use crate::panes::{self, Pane};
 use crate::state::{Screen, SideTab};
 use crate::theme::{self, Tokens};
@@ -159,6 +159,19 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
                 });
                 ui.add_space(theme::space::SM);
                 ui.separator();
+                // A second key is awaited: the list makes way for what it can be, and comes back
+                // when the wait ends.
+                if app.state.keys.chord.is_some() {
+                    ui.add_space(theme::space::SM);
+                    egui::Frame::new().inner_margin(egui::Margin::symmetric(theme::space::SM as i8, 0)).show(ui, |ui| {
+                        crate::keys::chord_body(app, ui);
+                    });
+                    ui.add_space(theme::space::MD);
+                    let modifier = ctx.format_modifiers(commands::STARTER.modifiers);
+                    let hint = trf("Keep holding {modifier} and press a second key · Esc to cancel", &[("modifier", &modifier)]);
+                    ui.label(RichText::new(hint).color(t.text_faint).size(theme::TINY));
+                    return;
+                }
                 egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                     if ranked.is_empty() {
                         ui.label(RichText::new(tr("Nothing matches.")).color(t.text_faint));
