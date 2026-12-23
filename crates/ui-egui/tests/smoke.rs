@@ -1160,6 +1160,52 @@ fn the_sidebar_lists_projects_and_moves_between_them() {
     assert!(h.state().state.settings_open);
 }
 
+/// The sidebar's chosen row is the place you are, and only one: opening Settings, a dialog, leaves
+/// it where it was, open or folded, and the Settings row says it opens a dialog.
+#[test]
+fn opening_settings_leaves_one_chosen_sidebar_row() {
+    use egui::accesskit::{HasPopup, Role, Toggled};
+    let mut h = harness(|| {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        demo::fill_projects(&mut a);
+        a
+    });
+    h.run_steps(3);
+    // The sidebar's rows: as wide as New project and in its column (the theme switch's halves
+    // are narrower).
+    let chosen = |h: &Harness<'_, CraftApp>| {
+        let column = h.get_by_role_and_label(Role::Button, "New project").rect();
+        let mut rows: Vec<String> = h
+            .query_all_by(|n| n.role() == Role::Button && n.toggled() == Some(Toggled::True))
+            .filter(|n| {
+                let r = n.rect();
+                (r.min.x - column.min.x).abs() < 1.0 && (r.width() - column.width()).abs() < 1.0
+            })
+            .map(|n| n.accesskit_node().label().unwrap_or_default())
+            .collect();
+        rows.sort();
+        rows
+    };
+    // The sidebar's Settings row (the title bar has a Settings button too).
+    fn settings_row<'h>(h: &'h Harness<'_, CraftApp>) -> egui_kittest::Node<'h> {
+        let left = f64::from(h.get_by_role_and_label(Role::Button, "New project").rect().min.x);
+        h.get_by(move |n| n.role() == Role::Button && n.label().as_deref() == Some("Settings") && n.bounding_box().is_some_and(|b| (b.x0 - left).abs() < 1.0))
+    }
+    let before = chosen(&h);
+    assert_eq!(before, ["New project"], "the screen you are on is the one chosen row");
+    settings_row(&h).click();
+    h.run_steps(4);
+    assert!(h.state().state.settings_open);
+    assert_eq!(chosen(&h), before, "Settings, a dialog, doesn't take the chosen look");
+    let settings = settings_row(&h);
+    assert_eq!(settings.accesskit_node().toggled(), None, "it has no chosen state to report");
+    assert_eq!(settings.accesskit_node().data().has_popup(), Some(HasPopup::Dialog), "it says it opens a dialog");
+    // Folded to icons, the same.
+    h.state_mut().state.sidebar_folded = true;
+    h.run_steps(4);
+    assert_eq!(chosen(&h), before, "folded, still the one chosen row");
+}
+
 #[test]
 fn the_prompt_box_sends_on_enter_with_its_pictures() {
     use craft_anything_engine::workspace::{TargetRef, Workspace};

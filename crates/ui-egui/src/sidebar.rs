@@ -37,7 +37,9 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
     ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top() + 1.0, egui::Stroke::new(1.0, t.separator));
     ui.add_space(theme::space::MD);
     theme_switch(app, ui, fold);
-    if row(ui, crate::icons::Meaning::Settings.icon(), "Settings", None, app.state.settings_open).clicked() {
+    // Settings is a dialog, not a place: its row never takes the chosen look, which belongs to the
+    // one place you are (the dialog shows that it is open).
+    if row_with(ui, crate::icons::Meaning::Settings.icon(), "Settings", None, None).clicked() {
         app.state.settings_open = !app.state.settings_open;
     }
 }
@@ -159,6 +161,13 @@ pub(crate) fn section_gap(ui: &mut Ui, fold: bool, height: f32) {
 /// One sidebar row: icon, label, and for projects a status dot, or the status in words when it
 /// needs the person (`urgent`). `on` = the open one.
 pub(crate) fn row(ui: &mut Ui, icon: &str, label: &str, status: Option<(egui::Color32, &str, bool)>, on: bool) -> egui::Response {
+    row_with(ui, icon, label, status, Some(on))
+}
+
+/// [`row`] for a place (`Some(on)`, reported chosen or not), or for a button that opens a dialog
+/// (`None`): never drawn chosen, and said to open a dialog instead of having a chosen state.
+fn row_with(ui: &mut Ui, icon: &str, label: &str, status: Option<(egui::Color32, &str, bool)>, place: Option<bool>) -> egui::Response {
+    let on = place.unwrap_or(false);
     let t = Tokens::get(ui.ctx());
     let fold = ui.data(|d| d.get_temp::<bool>(egui::Id::unique("sidebar-folded")).unwrap_or(false));
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
@@ -179,7 +188,7 @@ pub(crate) fn row(ui: &mut Ui, icon: &str, label: &str, status: Option<(egui::Co
         {
             ui.painter().circle_filled(egui::pos2(rect.right() - 10.0, rect.top() + 9.0), 4.0, color);
         }
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &name));
+        describe(&resp, place, &name);
         return resp.on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
     }
     // An urgent status is a small pill on the right; the name gives way to it.
@@ -206,6 +215,17 @@ pub(crate) fn row(ui: &mut Ui, icon: &str, label: &str, status: Option<(egui::Co
         }
         (None, None) => {}
     }
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &name));
+    describe(&resp, place, &name);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A place's row says whether it is the one you are in; a dialog's says it opens one.
+fn describe(resp: &egui::Response, place: Option<bool>, name: &str) {
+    match place {
+        Some(on) => resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name)),
+        None => {
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+            resp.ctx.accesskit_node_builder(resp.id, |n| n.set_has_popup(egui::accesskit::HasPopup::Dialog));
+        }
+    }
 }
