@@ -157,22 +157,19 @@ pub fn hero(app: &mut CraftApp, ui: &mut Ui, w: f32) {
         }
         engine_choices(app, ui);
         ui.add_space(theme::space::LG);
-        ui.horizontal(|ui| {
-            crate::builders::built_by(app, ui);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let ready = !app.state.make.request.trim().is_empty()
-                    && url_problem(&app.state.make.url).is_none()
-                    && app.creating.is_none()
-                    && app.signing_in.is_none();
-                let start =
-                    ui.add(widgets::Button::new(widgets::ButtonKind::Primary, "Start").icon(Some("sparkles")).size(theme::ControlSize::Hero).enabled(ready));
-                let wait = if app.signing_in.is_some() { "Finish signing in to the site first." } else { "Say what you want first." };
-                let start = if ready { start } else { start.on_disabled_hover_text(tr(wait)) };
-                if (start.clicked() || submit) && ready {
-                    app.start_make();
-                }
-            });
+        built_by_and_start(app, ui, |app, ui| {
+            let ready =
+                !app.state.make.request.trim().is_empty() && url_problem(&app.state.make.url).is_none() && app.creating.is_none() && app.signing_in.is_none();
+            let start = ui.add(start_button().enabled(ready));
+            let wait = if app.signing_in.is_some() { "Finish signing in to the site first." } else { "Say what you want first." };
+            let start = if ready { start } else { start.on_disabled_hover_text(tr(wait)) };
+            if (start.clicked() || submit) && ready {
+                app.start_make();
+            }
         });
+        // Roughly how long and what it costs, from earlier builds, and the limits it stops at.
+        ui.add_space(theme::space::SM);
+        crate::make_estimate::show(app, ui, true);
         // Where it's saved: secondary to Start, so under it.
         ui.add_space(theme::space::SM);
         crate::folders::make_line(app, ui);
@@ -223,24 +220,46 @@ fn mine(app: &mut CraftApp, ui: &mut Ui, w: f32) {
         let submit = request_box(app, ui, "For example: add a dark mode", Some("Attach pictures (or drop or paste them here)"));
         engine_choices(app, ui);
         ui.add_space(theme::space::LG);
+        built_by_and_start(app, ui, |app, ui| {
+            let said = !app.state.make.request.trim().is_empty();
+            let ready = folder.is_some() && said && app.creating.is_none();
+            let start = ui.add(start_button().enabled(ready));
+            let start = if ready {
+                start
+            } else {
+                start.on_disabled_hover_text(tr(if folder.is_none() { "Pick your project's folder first." } else { "Say what you want first." }))
+            };
+            if (start.clicked() || submit) && ready {
+                app.start_make();
+            }
+        });
+        // The limits a new project starts with don't hold a project the folder already has, so
+        // only the estimate.
+        ui.add_space(theme::space::SM);
+        crate::make_estimate::show(app, ui, false);
+    });
+}
+
+/// Make's Start button, before it is told whether it can start.
+fn start_button() -> widgets::Button<'static> {
+    widgets::Button::new(widgets::ButtonKind::Primary, "Start").icon(Some("sparkles")).size(theme::ControlSize::Hero)
+}
+
+/// "Built by" with Start at the row's end, or Start on a line of its own under it when the two
+/// don't fit side by side (the smallest window at 200%), so Start never runs past the card.
+fn built_by_and_start(app: &mut CraftApp, ui: &mut Ui, start: impl FnOnce(&mut CraftApp, &mut Ui)) {
+    let gap = ui.spacing().item_spacing.x;
+    let fits = ui.available_width() >= crate::builders::built_by_width(app, ui) + gap + start_button().width(ui);
+    if fits {
         ui.horizontal(|ui| {
             crate::builders::built_by(app, ui);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let said = !app.state.make.request.trim().is_empty();
-                let ready = folder.is_some() && said && app.creating.is_none();
-                let start =
-                    ui.add(widgets::Button::new(widgets::ButtonKind::Primary, "Start").icon(Some("sparkles")).size(theme::ControlSize::Hero).enabled(ready));
-                let start = if ready {
-                    start
-                } else {
-                    start.on_disabled_hover_text(tr(if folder.is_none() { "Pick your project's folder first." } else { "Say what you want first." }))
-                };
-                if (start.clicked() || submit) && ready {
-                    app.start_make();
-                }
-            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| start(app, ui));
         });
-    });
+    } else {
+        ui.horizontal_wrapped(|ui| crate::builders::built_by(app, ui));
+        ui.add_space(theme::space::SM);
+        ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| start(app, ui)));
+    }
 }
 
 /// "Say what you want": the request, and the pictures that go with it (`attach` names the

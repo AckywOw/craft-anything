@@ -71,6 +71,30 @@ fn the_rounds_tool_suggests_next_requests_for_the_latest_round() {
 }
 
 #[test]
+fn the_estimate_tool_gives_the_functions_answer_in_clean_room_too() {
+    use crate::workspace::estimate::{History, MadeKind};
+    for deep in [true, false] {
+        let mut session = crate::testing::session();
+        session.settings.deep_mode = deep;
+        let locations = session.settings.project_locations();
+        let projects_dir = session.settings.projects_dir();
+        std::fs::create_dir_all(&projects_dir).unwrap();
+        let ws = Workspace::create(&projects_dir, "Site", "Recreate it", TargetRef::Website { url: "https://example.com".into() }).unwrap();
+        let mut round = OpenRound::start(&ws, &CancelToken::default());
+        round.add_turn(100, 100, false, Some(1.5), true);
+        rounds::record(&ws.root, round.finish(&ws, RoundEnd::Checked, None, &CancelToken::default())).unwrap();
+        let e = Engine::new(session);
+        let v =
+            e.call(ESTIMATE_TOOL, json!({"kind": "website", "builder": "Claude Code"}), CallOptions::new(Caller::Cli)).map(|o| o.to_json()["result"].clone());
+        let v = v.unwrap_or_else(|err| panic!("deep {deep}: {err:?}"));
+        let direct = History::gather(&Workspace::list_in(&locations)).estimate(MadeKind::Website, Some("Claude Code"));
+        assert_eq!(v, serde_json::to_value(&direct).unwrap(), "the tool says what the function says");
+        assert_eq!(v["found"]["basis"], "kind", "the project didn't record its builder: {v}");
+        assert_eq!(v["found"]["cost_kind"], "estimate", "{v}");
+    }
+}
+
+#[test]
 fn the_report_says_what_the_rounds_say() {
     let (_d, ws) = project_with_a_round();
     let v = call(REPORT_TOOL, json!({"project": ws.root})).unwrap();

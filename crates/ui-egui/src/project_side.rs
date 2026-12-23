@@ -282,9 +282,9 @@ pub(crate) fn usage_tiles(clock: Option<&crate::usage::ProjectClock>) -> [Tile; 
         tip: tip.clone(),
     };
     let cost = match clock.and_then(crate::usage::ProjectClock::cost) {
-        Some(c) => Tile { icon: "coins", value: c.value, label: tr(c.label), note: None, tip },
+        Some(c) => Tile { icon: crate::icons::Meaning::Cost.icon(), value: c.value, label: tr(c.label), note: None, tip },
         None => Tile {
-            icon: "coins",
+            icon: crate::icons::Meaning::Cost.icon(),
             value: "—".into(),
             label: tr("AI cost"),
             note: None,

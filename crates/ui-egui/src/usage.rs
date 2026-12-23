@@ -195,6 +195,18 @@ pub fn cost_words(usd: f64) -> String {
     trf("about ${n}", &[("n", &format!("{usd:.2}"))])
 }
 
+/// "about $1.50 – $3.00", or [`cost_words`] when the two amounts show the same.
+pub fn cost_range_words(low: f64, high: f64) -> String {
+    let (low, high) = (format!("{low:.2}"), format!("{high:.2}"));
+    if low == high { trf("about ${n}", &[("n", &low)]) } else { trf("about ${low} – ${high}", &[("low", &low), ("high", &high)]) }
+}
+
+/// "40m 00s – 1h 20m", or [`duration_words`] when the two times show the same.
+pub fn duration_range_words(low: Duration, high: Duration) -> String {
+    let (low, high) = (duration_words(low), duration_words(high));
+    if low == high { low } else { format!("{low} – {high}") }
+}
+
 /// Below this, a difference between two amounts is rounding, not money.
 const NOT_MONEY: f64 = 0.005;
 
@@ -230,7 +242,7 @@ pub fn cost_short(u: &ProjectUsage) -> String {
     if u.estimated_usd() < NOT_MONEY { cost_words(u.cost_usd) } else { trf("{cost} (estimate)", &[("cost", &cost_words(u.cost_usd))]) }
 }
 
-const ESTIMATE_NOTE: &str = "The coding agent's estimate at API prices, not your bill. A subscription isn't charged this.";
+pub(crate) const ESTIMATE_NOTE: &str = "The coding agent's estimate at API prices, not your bill. A subscription isn't charged this.";
 
 /// "830", "12k", "1.2M".
 pub fn tokens_short(n: u64) -> String {

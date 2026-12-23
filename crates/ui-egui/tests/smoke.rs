@@ -2022,6 +2022,159 @@ fn the_make_mode_switch_stays_inside_the_narrowest_window() {
     }
 }
 
+/// A project in `projects` that was built before: one checked round per entry of `minutes`, each
+/// reporting `cost` (the coding agent's own estimate) when there is one.
+fn built_before(
+    projects: &std::path::Path,
+    name: &str,
+    target: craft_anything_engine::workspace::TargetRef,
+    builder: Option<&str>,
+    minutes: &[u64],
+    cost: Option<f64>,
+) {
+    use craft_anything_engine::workspace::Workspace;
+    use craft_anything_engine::workspace::rounds::{self, RoundEnd, RoundRecord, RoundUsage};
+    std::fs::create_dir_all(projects).unwrap();
+    let mut ws = Workspace::create(projects, name, "Make it", target).unwrap();
+    ws.set_person(|m| m.builder = builder.map(str::to_string)).unwrap();
+    let mut start = 1_000_000_u64;
+    for m in minutes {
+        let mut usage = RoundUsage::default();
+        usage.add_turn(100, 100, false, cost, true);
+        let ended_ms = start + m * 60_000;
+        let r = RoundRecord {
+            round: 0,
+            started_ms: start,
+            ended_ms,
+            ended: RoundEnd::Checked,
+            builder_worked: true,
+            usage,
+            files: None,
+            files_not_counted: None,
+            check: None,
+            changes: None,
+            next: Vec::new(),
+        };
+        rounds::record(&ws.root, r).unwrap();
+        start = ended_ms;
+    }
+}
+
+/// The text of the label on screen that contains `needle`, as read aloud.
+fn label_with(h: &Harness<'static, CraftApp>, needle: &str) -> Option<String> {
+    h.query_by(|n| n.role() == egui::accesskit::Role::Label && n.value().is_some_and(|v| v.contains(needle))).and_then(|n| n.accesskit_node().value())
+}
+
+/// The estimate's first line under Start ("Usually …" or "Took … last time"), as read aloud.
+fn estimate_line(h: &Harness<'static, CraftApp>) -> Option<String> {
+    h.query_by(|n| n.role() == egui::accesskit::Role::Label && n.value().is_some_and(|l| l.starts_with("Usually ") || l.starts_with("Took ")))
+        .and_then(|n| n.accesskit_node().value())
+}
+
+/// A demo app on Make whose projects folder holds earlier builds: two websites (one by the
+/// builder "Claude", one by the default builder of its time) that reported a cost, and one thing
+/// made from scratch that reported none. A second AI, "Other", can be chosen to build.
+fn make_with_history() -> CraftApp {
+    use craft_anything_engine::workspace::TargetRef;
+    let engine = demo::engine(Mode::Beginner, true);
+    let projects = engine.session().settings.projects_dir();
+    let site = || TargetRef::Website { url: "https://example.com".into() };
+    built_before(&projects, "Bakery", site(), Some("Claude"), &[30, 20], Some(1.2));
+    built_before(&projects, "Florist", site(), None, &[90], Some(4.0));
+    built_before(&projects, "Snake", TargetRef::None, None, &[15], None);
+    let mut a = demo::app(engine);
+    a.backends.push(BackendConfig {
+        name: "Other".into(),
+        kind: BackendKind::Anthropic,
+        model: "claude-opus-5-5".into(),
+        base_url: None,
+        ssh_host: None,
+        enabled: true,
+    });
+    a.state.screen = Screen::Home;
+    a.state.make.request = "A recipe box".into();
+    a
+}
+
+/// Make tells roughly how long and what a build like this costs, from earlier builds on this
+/// computer, names what it rests on, and changes with the kind of thing and the builder.
+#[test]
+fn make_estimates_a_build_from_earlier_builds_and_follows_the_choices() {
+    let mut h = harness(make_with_history);
+    settle(&mut h);
+    // From scratch: one earlier build, which reported no price.
+    let fresh = estimate_line(&h).expect("an estimate under Start");
+    assert!(fresh.chars().any(|c| c.is_ascii_digit()), "{fresh}");
+    assert!(label_with(&h, "Cost not known").is_some(), "no price was reported: no cost");
+    assert!(label_with(&h, "from-scratch").is_some(), "it names what it rests on");
+
+    // A website: built before, with a cost.
+    h.state_mut().state.make.url = "example.com".into();
+    settle(&mut h);
+    let website = estimate_line(&h).expect("an estimate for a website");
+    assert_ne!(website, fresh, "another kind, another estimate");
+    assert!(label_with(&h, "about $").is_some(), "the websites reported a cost");
+    let by_claude = label_with(&h, "earlier website build").expect("the basis");
+    assert!(by_claude.contains("Claude"), "the default builder is Claude, which built one of them: {by_claude}");
+
+    // Another builder: none of the websites was built by it, so every website build counts.
+    h.state_mut().state.make.ai = Some("Other".into());
+    settle(&mut h);
+    let any_builder = label_with(&h, "earlier website build").expect("the basis");
+    assert_ne!(any_builder, by_claude, "another builder, another basis");
+    assert!(!any_builder.contains("Other"), "no website was built with Other: {any_builder}");
+}
+
+/// With nothing built on this computer there is no estimate, and no number pretends to be one.
+#[test]
+fn make_says_there_is_no_estimate_without_history() {
+    let mut h = harness(|| {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.state.screen = Screen::Home;
+        a.state.make.request = "A recipe box".into();
+        a
+    });
+    settle(&mut h);
+    let words = label_with(&h, "No estimate yet").expect("it says there is none");
+    assert!(!words.chars().any(|c| c.is_ascii_digit()), "{words}");
+    assert!(estimate_line(&h).is_none(), "no time is given");
+}
+
+/// At the smallest window and 200% the estimate sits under Start, never pushing it away; Start and
+/// the limits' button stay reachable, Tab goes from Start to that button, and it opens the limits.
+#[test]
+fn make_keeps_start_reachable_with_the_estimate_at_200_percent() {
+    let mut h = harness_sized(egui::vec2(760.0, 520.0), make_with_history);
+    h.ctx.set_zoom_factor(2.0);
+    h.run_steps(2);
+    settle(&mut h);
+    let viewport = h.ctx.content_rect();
+    // Scrolled to, each is in view from top to bottom. (Across, the whole Make page is wider than
+    // this window at 200%, its ways in included, which this change doesn't touch.)
+    for label in ["Start", "Change limits"] {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, label).scroll_to_me();
+        h.run_steps(3);
+        let rect = h.get_by_role_and_label(egui::accesskit::Role::Button, label).rect();
+        assert!(viewport.y_range().contains(rect.top()) && viewport.y_range().contains(rect.bottom()), "{label} at {rect:?} is outside {viewport:?}");
+    }
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Start").scroll_to_me();
+    h.run_steps(3);
+    let start = h.get_by_role_and_label(egui::accesskit::Role::Button, "Start").rect();
+    let built_by = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Built by").rect();
+    assert!(!start.intersects(built_by), "Start moves under Built by rather than over it: {start:?}, {built_by:?}");
+    let line = h.query_by(|n| n.role() == egui::accesskit::Role::Label && n.value().is_some_and(|l| l.starts_with("Took "))).expect("the estimate").rect();
+    assert!(line.top() >= start.bottom(), "the estimate is under Start: {line:?}, {start:?}");
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Start").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "Change limits").is_focused(), "Tab goes from Start to the limits");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let s = &h.state().state;
+    assert!(s.settings_open && s.settings_tab == craft_anything_ui_egui::state::SettingsTab::Builds, "the limits a new build uses are in Settings → Builds");
+}
+
 /// Switching modes changes what is shown, not how big it is: both use the type scale's sizes.
 #[test]
 fn simple_and_advanced_use_the_same_text_sizes() {
