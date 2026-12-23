@@ -3147,50 +3147,61 @@ only. No default shortcut may collide with the operating system, a text field's 
 an input method, and a test of the command table enforces that. The redesign reaches `main` as
 one pull request from `feature/r2.14-project-page-redesign`: each line is built on its own
 branch and merged into that one after review and green checks.
-- [ ] Feed items get a stable id and the time they were made, in `feed.json` with its version
-      raised; older files still open. Fold state, pinning and jumping to an item need both
-      — in PR #3197
-- [ ] Colour and surface tokens: four surface levels with steps of at least 1.15:1, three named
+- [x] Feed items get a stable id and the time they were made, in `feed.json` with its version
+      raised; older files still open. Fold state, pinning and jumping to an item need both — #3197
+- [x] Colour and surface tokens: four surface levels with steps of at least 1.15:1, three named
       shadows, an `info` role and soft variants of success, warning and danger in place of
       hand-made tints, `warning` and the confidence colours under the contrast test, and motion
-      times as named values with a **Reduce motion** setting that follows the system
-- [ ] The feed, readable: a mark and a name per speaker, the builder's prose without a box, the
+      times as named values with a **Reduce motion** setting that follows the system — #3204
+- [x] The feed, readable: a mark and a name per speaker, the builder's prose without a box, the
       work between two pieces of prose folded into one line with a plain-word summary (files
       changed, problems fixed, time), long prose folded past a height, and "jump to latest".
-      Items on screen ease in when a project opens; nothing off screen animates
-- [ ] One docked region above the prompt box, capped at about 40% of the pane: the plan as one
+      Items on screen ease in when a project opens; nothing off screen animates — #3208, #3210
+- [x] One docked region above the prompt box, capped at about 40% of the pane: the plan as one
       line while something is pending, a "needs you" summary of questions and approvals that
       jumps to the full card in the feed, open questions listed in it with "Answer" and "You
       decide", each approval explained in one sentence with a risk level, and Stop beside Send
       while a build runs. It works at the smallest window and at 200% zoom, and no keystroke
-      typed into a text field can grant an approval
-- [ ] The title bar carries the project's status, the result button and a labelled "more"
+      typed into a text field can grant an approval — #3214, #3216
+- [x] The title bar carries the project's status, the result button and a labelled "more"
       button holding the rare actions (rename, duplicate, limits, export a build report, delete
-      last); the side panel loses them
-- [ ] The side panel can be resized and folded with a handle on its edge, as can the sidebar;
+      last); the side panel loses them — #3231
+- [x] The side panel can be resized and folded with a handle on its edge, as can the sidebar;
       widths are remembered; in a narrow window a pane slides over the feed instead of being
-      poured into it
-- [ ] Per round, the engine records the files and lines changed, time, tokens and cost, and a
+      poured into it — #3239
+- [x] Per round, the engine records the files and lines changed, time, tokens and cost, and a
       change list in plain words that the builder writes at the end of its turn, checked
-      against the files that changed; the project's tools return them
-- [ ] The side panel as Overview and Checks. Overview: stage with a plain "what is happening
+      against the files that changed; the project's tools return them — #3248
+- [x] The side panel as Overview and Checks. Overview: stage with a plain "what is happening
       now" line, elapsed time and a stall warning; likeness with its history across checks;
       rounds, files changed, time and cost. Checks: each round with its two pictures side by
-      side and a swipe divider, requirements met and not, and what changed
-- [ ] Keyboard: one command table that the palette, menus and tooltips read; shortcuts shown in
+      side and a swipe divider, requirements met and not, and what changed — #3250
+- [x] Keyboard: one command table that the palette, menus and tooltips read; shortcuts shown in
       the palette; search in the feed, focus the prompt box, move between panes; typing with
       nothing focused goes to the prompt box; chords that start with the palette's own key and
-      keep the modifier held. Enter and Ctrl+Enter keep sending
-- [ ] One notice component in place of the nine styles; one selection style per kind of
+      keep the modifier held. Enter and Ctrl+Enter keep sending — #3263
+- [x] One notice component in place of the nine styles; one selection style per kind of
       control; one icon per meaning, every icon from the one pack the app ships (Lucide, at
-      the theme's one stroke weight), none drawn by hand, each added file with its provenance
-- [ ] Suggested next requests after a build finishes
-- [ ] Estimated cost and time before Start, on the Make screen
-- [ ] "Tell me when it needs me": notification settings
-- [ ] Sample projects on an empty home page
-- [ ] Queue a follow-up while a build runs, shown in the docked region
-- [ ] Advanced mode: links from the builder's prose to the workbench item it is about; the
-      outline of messages, filters and pinning
+      the theme's one stroke weight), none drawn by hand, each added file with its provenance — #3264
+- [x] Suggested next requests after a build finishes — #3267
+- [x] Estimated cost and time before Start, on the Make screen — #3273
+- [x] "Tell me when it needs me": notification settings — #3274
+- [x] Sample projects on an empty home page — #3275
+- [x] Queue a follow-up while a build runs, shown in the docked region — #3276
+- [x] Advanced mode: the outline of messages as a third side-panel tab, with filters, and
+      starring a message (the sidebar's pins and the workbench's bookmarks keep their names) — #3277
+- [ ] Advanced mode: links from the builder's prose to the workbench item it is about. Needs a
+      read-only view of a project's own files that Clean room allows, feed items that carry a
+      reference to what they are about, and a way back from the workbench to the conversation
+- [x] The smallest window at 200%: the title bar gives way by measured room into a More menu,
+      Make's controls stack instead of running past the edge, and the widest dialogs fit — #3278
+- [ ] The smallest window at 200%, left over: the workbench's right pane is cut off, and a long
+      palette row runs into its shortcut
+- [ ] Try the whole redesign in the running app on Windows, macOS and Linux and with a screen
+      reader, and the change list, next requests and sample requests with a real builder: so
+      far it has only tests and rendered pictures
+- [ ] Queue pictures and videos with a follow-up; start a queued follow-up without the desktop
+      app (today only the app starts one when a build ends)
 
 ## M3 Engine depth
 
