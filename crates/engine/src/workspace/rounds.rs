@@ -95,10 +95,13 @@ pub const MAX_NEXT_CHARS: usize = 100;
 const MAX_PLAIN_READ: usize = 4 * MAX_NEXT_CHARS;
 /// The most suggested next requests, from both sources together.
 pub const MAX_SUGGESTED: usize = 3;
-/// The most characters of an unmet requirement's words in a suggestion.
-const MAX_REQUIREMENT_CHARS: usize = 200;
-/// How a suggestion made from an unmet requirement starts.
-pub const FIX_PREFIX: &str = "Fix: ";
+/// The most characters of an unmet requirement's words in a suggestion, and of what the check
+/// found instead.
+const MAX_REQUIREMENT_CHARS: usize = 160;
+const MAX_FINDING_CHARS: usize = 100;
+/// How a suggestion made from an unmet requirement starts: a requirement says what should be
+/// true, so the request asks for it to be made true ("Fix: …" would read as if it were the fault).
+pub const GOAL_PREFIX: &str = "Make this true: ";
 
 /// What every builder turn is asked to end its reply with. Every backend gives its reply as text,
 /// so the list and the proposed next requests are delimited sections of it, read by
@@ -862,9 +865,10 @@ fn plain(raw: &str) -> String {
     out
 }
 
-/// Whether two suggestions say the same, ignoring case, spacing and the "Fix: " a fix starts with.
+/// Whether two suggestions say the same, ignoring case, spacing and the "Make this true: " a
+/// requirement's request starts with.
 fn same_words(a: &str, b: &str) -> bool {
-    let fix = FIX_PREFIX.trim().to_lowercase();
+    let fix = GOAL_PREFIX.trim().to_lowercase();
     let key = |s: &str| {
         let lower = s.to_lowercase();
         let t = lower.trim();
@@ -922,13 +926,26 @@ pub enum SuggestionSource {
 /// A next request the person might make after a build: never sent by itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Suggestion {
-    /// The request as it would be sent: "Fix: " and the requirement's words, or the builder's.
+    /// The request as it would be sent: "Make this true: " and the requirement, with what the
+    /// check found instead in brackets ("(now: it's 412 px wide)"); or the builder's words.
     pub text: String,
     pub source: SuggestionSource,
-    /// An unmet requirement's words, as the Checks tab says them, so an app can word the request
-    /// in the person's language.
+    /// An unmet requirement, what should be true, so an app can word the request in the
+    /// person's language.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requirement: Option<String>,
+    /// What the check found instead, when it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding: Option<String>,
+}
+
+/// The request for an unmet requirement: the requirement is the goal, what was found is said
+/// after it in brackets, so neither reads as the other.
+fn goal_words(requirement: &str, finding: Option<&str>) -> String {
+    match finding {
+        Some(found) => format!("{GOAL_PREFIX}{requirement} (now: {found})"),
+        None => format!("{GOAL_PREFIX}{requirement}"),
+    }
 }
 
 /// The next requests to suggest after the round `latest`, at most [`MAX_SUGGESTED`], none twice:
@@ -940,17 +957,19 @@ pub fn suggested(latest: Option<&RoundRecord>, checks: &[super::CheckResult]) ->
     let last = checks.iter().filter(|c| !c.skipped).map(|c| c.round).max();
     let unmet = checks.iter().filter(|c| !c.skipped && Some(c.round) == last).flat_map(|c| &c.claims).filter(|c| !c.passed);
     for claim in unmet {
-        let words = clean(&claim.words(), MAX_REQUIREMENT_CHARS);
-        let text = format!("{FIX_PREFIX}{words}");
+        let words = clean(&claim.title, MAX_REQUIREMENT_CHARS);
+        let found = clean(&claim.detail, MAX_FINDING_CHARS);
+        let finding = (!found.is_empty()).then_some(found);
+        let text = goal_words(&words, finding.as_deref());
         if !words.is_empty() && !out.iter().any(|s| same_words(&s.text, &text)) {
-            out.push(Suggestion { text, source: SuggestionSource::UnmetRequirement, requirement: Some(words) });
+            out.push(Suggestion { text, source: SuggestionSource::UnmetRequirement, requirement: Some(words), finding });
         }
     }
     for next in latest.map(|r| r.next.as_slice()).unwrap_or_default() {
         // Read from a file, so cleaned again: the file may not be one this build wrote.
         let text = clean(&plain(next), MAX_NEXT_CHARS);
         if !text.is_empty() && !out.iter().any(|s| same_words(&s.text, &text)) {
-            out.push(Suggestion { text, source: SuggestionSource::Builder, requirement: None });
+            out.push(Suggestion { text, source: SuggestionSource::Builder, requirement: None, finding: None });
         }
     }
     out.truncate(MAX_SUGGESTED);

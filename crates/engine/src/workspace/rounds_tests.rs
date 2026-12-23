@@ -474,12 +474,17 @@ fn unmet_requirements_come_first_then_the_builders_proposals_without_repeats() {
             ],
         ),
     ];
-    let latest = round_proposing(&["Add a footer", "fix: /ABOUT doesn't scroll sideways at 390 px: it's 412 px wide", "Add a search box", "Add a map"]);
+    let latest =
+        round_proposing(&["Add a footer", "make this true: /ABOUT doesn't scroll sideways at 390 px (now: it's 412 px wide)", "Add a search box", "Add a map"]);
     let s = suggested(Some(&latest), &checks);
     assert!(s.len() <= MAX_SUGGESTED, "{s:?}");
     let first = &s[0];
     assert_eq!(first.source, SuggestionSource::UnmetRequirement, "{s:?}");
-    assert!(first.text.starts_with(FIX_PREFIX) && first.text.contains("/about") && first.text.contains("412 px"), "worded from the requirement: {first:?}");
+    // The requirement is the goal; what the check found comes after it, in brackets, apart.
+    let goal = first.text.find("/about doesn't scroll").expect("the requirement's words");
+    let found = first.text.find("(now: it's 412 px wide)").expect("what was found, in brackets");
+    assert!(first.text.starts_with(GOAL_PREFIX) && goal < found, "worded from the requirement: {first:?}");
+    assert!(first.requirement.as_deref().is_some_and(|r| !r.contains("412")) && first.finding.as_deref().is_some_and(|f| f.contains("412")), "{first:?}");
     assert!(!s.iter().any(|x| x.text.contains("logo")), "only the last check's requirements: an earlier one was met since: {s:?}");
     let builder: Vec<&str> = s.iter().filter(|x| x.source == SuggestionSource::Builder).map(|x| x.text.as_str()).collect();
     assert_eq!(builder.first(), Some(&"Add a footer"), "the builder's after the requirements, in its order: {s:?}");

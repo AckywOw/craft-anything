@@ -8242,8 +8242,8 @@ mod try_next {
     use craft_anything_engine::workspace::rounds::{self, OpenRound, RoundEnd};
     use egui::accesskit::Role;
 
-    /// The fix for the requirement the side panel's project leaves unmet, worded as the app words it.
-    const FIX: &str = "Fix: /about doesn't scroll sideways at 390 px: it's 412 px wide";
+    /// The request for the requirement the side panel's project leaves unmet, worded as the app words it.
+    const FIX: &str = "Make this true: /about doesn't scroll sideways at 390 px (now: it's 412 px wide)";
     const DARK: &str = "Add a dark theme";
     const FORM: &str = "Add a contact form";
 
@@ -8414,8 +8414,24 @@ mod try_next {
             let send = h.get_by_label("Send (Enter)").rect();
             assert!(window.contains_rect(send), "Send {send:?} is outside {window:?}, {case}");
             assert!(send.top() >= region.bottom() - 0.5, "Send {send:?} is under Needs you {region:?}, {case}");
+            let dark = chip(&h, DARK).unwrap_or_else(|| panic!("the short one, {case}"));
             let chip = chip(&h, long).unwrap_or_else(|| panic!("the long one is named in full, {case}"));
             assert!(chip.left() >= region.left() - 0.5 && chip.right() <= region.right() + 0.5, "{chip:?} is wider than Needs you {region:?}, {case}");
+            // The close button stays at the end of the first line, whatever the chips do: on the
+            // line of "Try next", right of every chip, and as far in from the box's right edge as
+            // a wrapped line starts from its left one (the long chip starts a line of its own).
+            let close = h.get_by_role_and_label(Role::Button, "Hide these suggestions").rect();
+            let label = h.get_by_label("Try next").rect();
+            assert!(chip.top() > label.bottom(), "the long chip {chip:?} starts a line of its own under {label:?}, {case}");
+            assert!(close.top() <= label.center().y && label.center().y <= close.bottom(), "close {close:?} is on the first line with {label:?}, {case}");
+            assert!(close.left() >= chip.right().max(dark.right()) - 0.5, "close {close:?} is right of every chip, {case}");
+            // Where the region is too small and scrolls, its scroll bar takes the edge.
+            let bar = h.ctx.global_style().spacing.scroll.allocated_width();
+            let (inset_left, inset_right) = (chip.left() - region.left(), region.right() - close.right());
+            assert!(
+                inset_right >= inset_left - 1.0 && inset_right <= inset_left + bar + 1.0,
+                "close {close:?} sits at the box's inner right edge: {inset_right} in from the right, a line starts {inset_left} in, {case}"
+            );
         }
     }
 

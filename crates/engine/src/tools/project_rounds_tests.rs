@@ -64,7 +64,8 @@ fn the_rounds_tool_suggests_next_requests_for_the_latest_round() {
     let suggested = v["suggested"].as_array().unwrap();
     let sources: Vec<&str> = suggested.iter().filter_map(|s| s["source"].as_str()).collect();
     assert_eq!(sources, ["unmet_requirement", "builder"], "the requirement first, whatever the page: {v}");
-    assert!(suggested[0]["text"].as_str().is_some_and(|t| t.starts_with("Fix: ") && t.contains("/about")), "{v}");
+    assert!(suggested[0]["text"].as_str().is_some_and(|t| t.starts_with("Make this true: ") && t.contains("/about")), "{v}");
+    assert!(suggested[0]["finding"].as_str().is_some_and(|f| f.contains("412 px")), "what was found, apart: {v}");
     assert_eq!(suggested[1]["text"], "Add a footer");
     assert_eq!(v["rounds"][0]["next"], json!(null), "an older round proposed nothing: {v}");
 }

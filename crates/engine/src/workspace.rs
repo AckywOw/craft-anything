@@ -401,8 +401,8 @@ impl Claim {
         Claim { title: title.into(), passed, detail: if passed { String::new() } else { detail.into() } }
     }
 
-    /// How it is said to a person: its title, and why it failed after a colon. The project's
-    /// Checks tab and the suggested next requests (`rounds::suggested`) word it alike.
+    /// How it is said to a person in a list of results: its title, and why it failed after a
+    /// colon. (A suggested next request, `rounds::suggested`, words the two apart instead.)
     pub fn words(&self) -> String {
         if self.detail.is_empty() { self.title.clone() } else { format!("{}: {}", self.title, self.detail) }
     }

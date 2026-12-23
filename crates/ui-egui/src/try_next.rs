@@ -1,7 +1,7 @@
 //! "Try next" (R2.14): once a build has finished, up to three next requests the person can pick,
 //! so an empty prompt box isn't the only way on. The engine decides them (`rounds::suggested`,
-//! which `project_rounds_list` returns too): a fix for each requirement the last check found
-//! unmet, then the builder's own proposals, shown as the builder wrote them.
+//! which `project_rounds_list` returns too): for each requirement the last check found unmet, a
+//! request to make it true, then the builder's own proposals, shown as the builder wrote them.
 //!
 //! They are one line in "Needs you" (`crate::needs_you`): "Try next", a chip for each, and a
 //! button that puts them away. They show only while no build runs, nothing waits on the person
@@ -48,11 +48,15 @@ pub fn put_away(app: &mut CraftApp, root: &Path) {
     app.state.try_next_put_away.insert(root.to_path_buf(), round);
 }
 
-/// The words a suggestion puts in the prompt box: a fix in the person's language, the builder's
-/// proposal as it wrote it (never translated).
+/// The words a suggestion puts in the prompt box: an unmet requirement as the goal, in the
+/// person's language, with what the check found in brackets after it; the builder's proposal as
+/// it wrote it (never translated).
 pub fn request(s: &Suggestion) -> String {
-    match (s.source, &s.requirement) {
-        (SuggestionSource::UnmetRequirement, Some(words)) => trf("Fix: {requirement}", &[("requirement", words)]),
+    match (s.source, &s.requirement, &s.finding) {
+        (SuggestionSource::UnmetRequirement, Some(goal), Some(found)) => {
+            trf("Make this true: {requirement} (now: {finding})", &[("requirement", goal), ("finding", found)])
+        }
+        (SuggestionSource::UnmetRequirement, Some(goal), None) => trf("Make this true: {requirement}", &[("requirement", goal)]),
         _ => s.text.clone(),
     }
 }
@@ -67,29 +71,38 @@ pub struct Picked {
 }
 
 /// The line: a label with its icon, a chip for each suggestion, wrapping, and a button that puts
-/// them away. `focus`: the keyboard was asked to come to the first chip.
+/// them away, pinned to the end of the first line (as a notice's dismiss button is), so it stays
+/// put however the chips wrap. `focus`: the keyboard was asked to come to the first chip.
 pub fn line(ui: &mut Ui, list: &[Suggestion], focus: bool, t: &Tokens) -> Picked {
     let mut out = Picked::default();
     let hint = tr("Puts this request in the prompt box, to change and send.");
-    // A chip is at most as wide as the whole line, so it goes to a line of its own before it is cut.
-    let line_width = ui.available_width();
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::splat(theme::space::XS);
-        ui.set_row_height(ControlSize::Small.height());
-        icons::show(ui, Meaning::Suggestion.icon(), theme::icon::SM, t.text_dim);
-        ui.label(egui::RichText::new(tr("Try next")).font(theme::medium(theme::SMALL)).color(t.text_dim));
-        ui.add_space(theme::space::XS);
-        // Each chip is placed straight in the line (a scope of its own would never wrap).
-        for (i, s) in list.iter().enumerate() {
-            let words = request(s);
-            let chip = chip(ui, &words, &hint, line_width, t);
-            if focus && i == 0 {
-                chip.request_focus();
-            }
-            if chip.clicked() {
-                out.request = Some(words);
-            }
-        }
+    let gap = theme::space::XS;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(gap);
+        // The chips wrap in the room left of the close button.
+        let room = (ui.available_width() - ControlSize::Small.height() - gap).max(0.0);
+        ui.allocate_ui_with_layout(Vec2::new(room, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(room);
+            ui.horizontal_wrapped(|ui| {
+                ui.set_row_height(ControlSize::Small.height());
+                icons::show(ui, Meaning::Suggestion.icon(), theme::icon::SM, t.text_dim);
+                ui.label(egui::RichText::new(tr("Try next")).font(theme::medium(theme::SMALL)).color(t.text_dim));
+                ui.add_space(gap);
+                // Each chip is placed straight in the line (a scope of its own would never wrap),
+                // and is at most as wide as the room, so it goes to a line of its own before it
+                // is cut.
+                for (i, s) in list.iter().enumerate() {
+                    let words = request(s);
+                    let chip = chip(ui, &words, &hint, room, t);
+                    if focus && i == 0 {
+                        chip.request_focus();
+                    }
+                    if chip.clicked() {
+                        out.request = Some(words);
+                    }
+                }
+            });
+        });
         out.put_away = icons::button(ui, Meaning::Close.icon(), ControlSize::Small, false, "Hide these suggestions").clicked();
     });
     out
@@ -127,18 +140,24 @@ fn chip(ui: &mut Ui, words: &str, hint: &str, line_width: f32, t: &Tokens) -> Re
 mod tests {
     use super::*;
 
-    fn fix() -> Suggestion {
+    fn unmet(finding: Option<&str>) -> Suggestion {
         Suggestion {
-            text: "Fix: /about doesn't scroll sideways at 390 px".into(),
+            text: "Make this true: /about doesn't scroll sideways at 390 px".into(),
             source: SuggestionSource::UnmetRequirement,
             requirement: Some("/about doesn't scroll sideways at 390 px".into()),
+            finding: finding.map(String::from),
         }
     }
 
     #[test]
-    fn a_fix_is_worded_by_the_app_and_a_proposal_is_kept_as_written() {
-        assert!(request(&fix()).contains("/about doesn't scroll sideways at 390 px"), "the requirement's own words");
-        let proposal = Suggestion { text: "Ajoute un pied de page".into(), source: SuggestionSource::Builder, requirement: None };
+    fn a_requirement_is_worded_by_the_app_and_a_proposal_is_kept_as_written() {
+        let alone = request(&unmet(None));
+        assert!(alone.contains("/about doesn't scroll sideways at 390 px"), "the requirement's own words: {alone}");
+        let with = request(&unmet(Some("it's 412 px wide")));
+        let goal = with.find("/about doesn't scroll").unwrap_or(usize::MAX);
+        let found = with.find("(now: it's 412 px wide)").unwrap_or(0);
+        assert!(goal < found, "the goal, then what was found in brackets: {with}");
+        let proposal = Suggestion { text: "Ajoute un pied de page".into(), source: SuggestionSource::Builder, requirement: None, finding: None };
         assert_eq!(request(&proposal), "Ajoute un pied de page", "the builder's words, as written");
     }
 }
