@@ -226,7 +226,7 @@ fn menu_item_layout(ui: &mut Ui, selected: bool, text: String, truncate: bool) -
     ui.painter().galley_with_override_text_color(egui::pos2(rect.left() + theme::space::SM, rect.center().y - galley.size().y / 2.0), galley, ink);
     if selected {
         let at = egui::Rect::from_center_size(egui::pos2(rect.right() - theme::space::SM - size.icon() / 2.0, rect.center().y), Vec2::splat(size.icon()));
-        icons::paint(ui, at, "check", size.icon(), t.accent_ink);
+        icons::paint(ui, at, crate::icons::Meaning::Chosen.icon(), size.icon(), t.accent_ink);
     }
     focus_ring(ui, &resp, rect);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &text));
@@ -446,12 +446,7 @@ fn paint_tile(ui: &mut Ui, size: Vec2, tile: &Tile, title_h: f32, text_h: f32) -
     let g = ui.painter().layout(tr(tile.label), theme::medium(theme::BODY), t.text, wrap);
     let sub = (!tile.blurb.is_empty()).then(|| ui.painter().layout(tr(tile.blurb), egui::FontId::proportional(theme::SMALL), t.text_dim, wrap));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let h = hover_t(ui, &resp);
-    let (fill, stroke) = if tile.on {
-        (t.accent_soft, Stroke::new(2.0, t.accent))
-    } else {
-        (theme::mix(t.field, t.hover, h), Stroke::new(1.0, theme::mix(t.card_border, t.field_border, h)))
-    };
+    let (fill, stroke) = choice_look(ui, &resp, tile.on);
     ui.painter().rect(rect, t.radius, fill, stroke, egui::StrokeKind::Inside);
     let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + 28.0, rect.center().y), Vec2::splat(24.0));
     icons::paint(ui, icon_rect, tile.icon, theme::icon::XL, if tile.on { t.accent_ink } else { t.icon });
@@ -473,6 +468,79 @@ fn paint_tile(ui: &mut Ui, size: Vec2, tile: &Tile, title_h: f32, text_h: f32) -
     let (on, label) = (tile.on, tr(tile.label));
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, resp.enabled(), on, label.clone()));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The fill and edge of a choice drawn as a tile or a card (one of a few, the chosen one picked
+/// out): chosen, the accent wash and a 2 px accent edge, with a tick its caller draws; else the
+/// surface, easing to the hover colour and a firmer edge under the pointer or the keyboard.
+pub fn choice_look(ui: &Ui, resp: &Response, on: bool) -> (Color32, Stroke) {
+    let t = Tokens::get(ui.ctx());
+    if on {
+        (t.accent_soft, Stroke::new(2.0, t.accent))
+    } else {
+        let h = hover_t(ui, resp);
+        (theme::mix(t.field, t.hover, h), Stroke::new(1.0, theme::mix(t.card_border, t.field_border, h)))
+    }
+}
+
+/// The colours a row's words and icon take, from [`list_row_look`].
+#[derive(Clone, Copy, Debug)]
+pub struct RowInk {
+    pub text: Color32,
+    pub icon: Color32,
+}
+
+/// How a row of a list is drawn in each state, wherever the list is (the sidebar, Settings' pages,
+/// the workbench's lists, the palette): chosen, the accent wash and a bar at its leading edge (so
+/// it isn't told by colour alone) with the icon in the accent ink; under the pointer or the
+/// keyboard, the hover colour, eased; held down, the pressed colour. Paints the row's background
+/// and its focus ring, which stays apart from the chosen look; returns the colours for its words
+/// and its icon.
+pub fn list_row_look(ui: &Ui, resp: &Response, rect: egui::Rect, on: bool) -> RowInk {
+    let (back, ink) = list_row_back(ui, resp, rect, on);
+    ui.painter().add(back);
+    focus_ring(ui, resp, rect);
+    ink
+}
+
+/// [`list_row_look`]'s background as a shape, for a row whose size is known only once its
+/// contents are drawn (put it under them, then draw [`focus_ring`]).
+pub fn list_row_back(ui: &Ui, resp: &Response, rect: egui::Rect, on: bool) -> (egui::Shape, RowInk) {
+    let t = Tokens::get(ui.ctx());
+    let h = hover_t(ui, resp);
+    let fill = if on {
+        t.accent_soft
+    } else if resp.is_pointer_button_down_on() {
+        t.pressed
+    } else {
+        theme::mix(Color32::TRANSPARENT, t.hover, h)
+    };
+    let mut shapes = vec![egui::Shape::rect_filled(rect, t.radius_sm, fill)];
+    if on {
+        let bar = egui::Rect::from_center_size(egui::pos2(rect.left() + 2.5, rect.center().y), Vec2::new(3.0, (rect.height() * 0.5).max(theme::space::MD)));
+        shapes.push(egui::Shape::rect_filled(bar, 1.5, t.accent_ink));
+    }
+    (egui::Shape::Vec(shapes), RowInk { text: t.text, icon: if on { t.accent_ink } else { theme::mix(t.icon, t.text, h) } })
+}
+
+/// The track tabs and switches lie on: sunken, with a hairline edge. [`segment_card`] marks the
+/// chosen one on it, and [`segment_ink`] colours each one's words.
+pub fn segment_track(ui: &Ui, rect: egui::Rect, scale: f32) -> egui::Shape {
+    let t = Tokens::get(ui.ctx());
+    egui::epaint::RectShape::new(rect, t.radius, t.canvas, Stroke::new(scale, t.card_border), egui::StrokeKind::Inside).into()
+}
+
+/// The lighter card under the chosen tab or segment.
+pub fn segment_card(ui: &Ui, rect: egui::Rect, scale: f32) -> egui::Shape {
+    let t = Tokens::get(ui.ctx());
+    egui::epaint::RectShape::new(rect, t.radius_sm, t.field, Stroke::new(scale, t.card_border), egui::StrokeKind::Inside).into()
+}
+
+/// A tab's or a segment's words and icon: full strength when chosen, else dim, brightening under
+/// the pointer or the keyboard (the card is what moves).
+pub fn segment_ink(ui: &Ui, resp: &Response, on: bool) -> Color32 {
+    let t = Tokens::get(ui.ctx());
+    if on { t.text } else { theme::mix(t.text_dim, t.text, hover_t(ui, resp)) }
 }
 
 /// A visible keyboard-focus ring around `rect` when `resp` has focus: a hairline in the app
@@ -578,6 +646,15 @@ pub fn text_focus_ring(ctx: &egui::Context) {
     let painter = ctx.layer_painter(resp.layer_id).with_clip_rect(resp.interact_rect.expand(4.0));
     painter.rect_stroke(resp.rect, t.radius, Stroke::new(3.0, t.accent_ink.gamma_multiply(0.45 * how)), egui::StrokeKind::Outside);
     painter.rect_stroke(resp.rect, t.radius, Stroke::new(1.0, t.accent_ink.gamma_multiply(how)), egui::StrokeKind::Inside);
+}
+
+/// A rule across the room, in [`Tokens::divider`], for parts the eye must tell apart (where egui's
+/// `separator`, in the quieter [`Tokens::separator`], would barely show on a raised surface).
+pub fn divider(ui: &mut Ui) {
+    let t = Tokens::get(ui.ctx());
+    // As tall as egui's own separator, so nothing around it moves.
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, t.divider));
 }
 
 /// A card frame: a soft rounded box with a hairline edge.
@@ -804,7 +881,7 @@ fn segments_drawn(ui: &mut Ui, options: &[Segment], selected: usize, look: Look)
     let total: f32 = widths.iter().sum::<f32>() + 2.0 * pad;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(total, height), Sense::hover());
     // A sunken track; the chosen segment is a lighter card on it.
-    ui.painter().rect(rect, t.radius, t.canvas, Stroke::new(scale, t.card_border), egui::StrokeKind::Inside);
+    ui.painter().add(segment_track(ui, rect, scale));
     // The segments. One under the pointer only brightens its words: the card is what moves.
     let mut x = rect.left() + pad;
     let mut segments = Vec::with_capacity(options.len());
@@ -825,11 +902,11 @@ fn segments_drawn(ui: &mut Ui, options: &[Segment], selected: usize, look: Look)
     let slide = |part: &str, to: f32| ui.ctx().animate_value_with_time(ui.scope_id().with(("seg-slide", part, &labels)), to, time);
     let (card_x, card_w) = (slide("x", before), slide("w", widths.get(selected).copied().unwrap_or_default()));
     let card = egui::Rect::from_min_size(egui::pos2(rect.left() + pad + card_x, rect.top() + pad), Vec2::new(card_w, height - 2.0 * pad));
-    ui.painter().rect(card, t.radius_sm, t.field, Stroke::new(scale, t.card_border), egui::StrokeKind::Inside);
+    ui.painter().add(segment_card(ui, card, scale));
     let mut picked = None;
     for (i, ((seg, resp), g)) in segments.into_iter().zip(galleys).enumerate() {
         let on = i == selected;
-        let ink = if on { t.text } else { theme::mix(t.text_dim, t.text, hover_t(ui, &resp)) };
+        let ink = segment_ink(ui, &resp, on);
         // The icon and the words, centred together.
         let left = seg.center().x - content(i, &g) / 2.0;
         if let Some(name) = options.get(i).and_then(|o| o.icon) {

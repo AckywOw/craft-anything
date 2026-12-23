@@ -3,6 +3,7 @@
 //! ([`craft_anything_ai::default_builder`]), so the Make screen's warning and Start agree.
 
 use crate::i18n::{tr, trf};
+use crate::notice::Notice;
 use crate::state::Modal;
 use crate::theme::{self, Tokens};
 use crate::{CraftApp, icons, widgets};
@@ -25,7 +26,6 @@ pub struct AgentModelPicker {
 
 /// The UI keeps the draft; discovery, validation and persistence live in the AI layer.
 pub fn agent_model_picker(ui: &mut Ui, picker: &mut AgentModelPicker) -> bool {
-    let t = Tokens::get(ui.ctx());
     let Some(result) = &picker.result else {
         ui.add(crate::widgets::Spinner::new().size(theme::CAPTION));
         ui.label(tr("Asking for its models…"));
@@ -34,7 +34,7 @@ pub fn agent_model_picker(ui: &mut Ui, picker: &mut AgentModelPicker) -> bool {
     let models = match result {
         Ok(models) => models,
         Err(message) => {
-            ui.label(RichText::new(message).color(t.warning));
+            Notice::warning(message).show(ui);
             return false;
         }
     };
@@ -61,9 +61,7 @@ pub fn agent_model_picker(ui: &mut Ui, picker: &mut AgentModelPicker) -> bool {
     let model = models.iter().find(|m| picker.model.as_ref() == Some(&m.id));
     let missing = picker.model.is_some() && model.is_none();
     if missing {
-        ui.label(
-            RichText::new(trf("The saved model is no longer visible. Choose another model or the {agent} default.", &[("agent", &agent)])).color(t.warning),
-        );
+        Notice::warning(&trf("The saved model is no longer visible. Choose another model or the {agent} default.", &[("agent", &agent)])).show(ui);
     }
     let depths = model.map(|m| m.thinking.as_slice()).unwrap_or_default();
     ui.label(tr("Thinking depth"));
@@ -83,7 +81,7 @@ pub fn agent_model_picker(ui: &mut Ui, picker: &mut AgentModelPicker) -> bool {
     widgets::named(response.response, "Thinking depth");
     let unsupported = picker.thinking.is_some_and(|d| !depths.contains(&d));
     if unsupported {
-        ui.label(RichText::new(tr("The saved thinking depth is unavailable for this model. Choose its default or an offered depth.")).color(t.warning));
+        Notice::warning(&tr("The saved thinking depth is unavailable for this model. Choose its default or an offered depth.")).show(ui);
     }
     ui.add_enabled_ui(!missing && !unsupported, |ui| widgets::link(ui, "Apply").clicked()).inner
 }
@@ -407,9 +405,11 @@ fn forget_agent_sign_in(app: &mut CraftApp, name: &str) {
 pub fn built_by(app: &mut CraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let Some(default) = app.default_builder() else {
-        icons::show(ui, "triangle-alert", theme::icon::MD, t.warning);
-        ui.label(RichText::new(tr("Building needs a coding agent such as Claude Code, or an AI with an API key.")).size(theme::BODY).color(t.text_dim));
-        if widgets::link_sized(ui, "Set one up", theme::BODY).clicked() {
+        // Beside Start, which keeps its room on the right.
+        let words = tr("Building needs a coding agent such as Claude Code, or an AI with an API key.");
+        let width = (ui.available_width() * 0.6).max(0.0);
+        let shown = ui.allocate_ui(Vec2::new(width, 0.0), |ui| Notice::warning(&words).action(None, "Set one up").show(ui)).inner;
+        if shown.action {
             app.need_builder(false);
         }
         return;

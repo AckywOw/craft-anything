@@ -148,18 +148,11 @@ fn archives(app: &mut CraftApp, ui: &mut Ui, w: f32) {
         let (label, icon, _) = kind_label(kind);
         let selected = g.open.as_deref() == Some(path);
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 44.0), Sense::click());
-        let fill = if selected {
-            t.accent_soft
-        } else if resp.hovered() {
-            t.raised
-        } else {
-            t.card
-        };
-        ui.painter().rect_filled(rect, t.radius, fill);
+        let ink = widgets::list_row_look(ui, &resp, rect, selected);
         let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + 24.0, rect.center().y), Vec2::splat(20.0));
-        icons::paint(ui, icon_rect, icon, theme::icon::LG, if selected { t.accent_ink } else { t.text_dim });
+        icons::paint(ui, icon_rect, icon, theme::icon::LG, ink.icon);
         let name = a["name"].as_str().unwrap_or(path);
-        ui.painter().text(egui::pos2(rect.left() + 46.0, rect.center().y), egui::Align2::LEFT_CENTER, name, theme::medium(theme::SMALL), t.text);
+        ui.painter().text(egui::pos2(rect.left() + 46.0, rect.center().y), egui::Align2::LEFT_CENTER, name, theme::medium(theme::SMALL), ink.text);
         let detail = format!("{} · {}", tr(label), crate::human_bytes(a["size"].as_u64().unwrap_or(0) as usize));
         ui.painter().text(
             egui::pos2(rect.right() - 14.0, rect.center().y),
@@ -168,6 +161,7 @@ fn archives(app: &mut CraftApp, ui: &mut Ui, w: f32) {
             egui::FontId::proportional(theme::CAPTION),
             t.text_faint,
         );
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
         if widgets::named(resp, name).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             open = Some((path.to_string(), kind.to_string()));
         }

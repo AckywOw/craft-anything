@@ -32,7 +32,7 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             ui.label(theme::heading(tr("Settings"), theme::SECTION));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icons::button(ui, "x", theme::ControlSize::Medium, false, "Close").clicked() {
+                if icons::button(ui, icons::Meaning::Close.icon(), theme::ControlSize::Medium, false, "Close").clicked() {
                     open = false;
                 }
             });
@@ -83,13 +83,13 @@ fn tabs(app: &mut CraftApp, ui: &mut Ui, horizontal: bool, height: f32) {
     });
     let (mut selected_rect, mut focused_rect) = (None, None);
     for (tab, icon, title) in [
-        (SettingsTab::General, "settings", "General"),
+        (SettingsTab::General, crate::icons::Meaning::Settings.icon(), "General"),
         (SettingsTab::Engines, "cpu", "Engines"),
         (SettingsTab::Ai, "bot", "AI"),
         (SettingsTab::Builds, "hammer", "Builds"),
         (SettingsTab::Plugins, "puzzle", "Plugins"),
         (SettingsTab::Safety, "shield", "Safety"),
-        (SettingsTab::About, "info", "About"),
+        (SettingsTab::About, crate::icons::Meaning::Info.icon(), "About"),
     ] {
         if !horizontal && tab == SettingsTab::About {
             ui.add_space((height - ui.min_rect().height() - ui.spacing().item_spacing.y - TAB_H).max(theme::space::SM));
@@ -102,24 +102,19 @@ fn tabs(app: &mut CraftApp, ui: &mut Ui, horizontal: bool, height: f32) {
         let (_, rect) = ui.allocate_space(Vec2::new(w, TAB_H));
         let r = ui.interact(rect, id, egui::Sense::click());
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &title));
-        if on {
-            ui.painter().rect_filled(rect, t.radius, t.accent_soft);
-        } else if r.hovered() {
-            ui.painter().rect_filled(rect, t.radius, t.hover);
-        }
+        let ink = widgets::list_row_look(ui, &r, rect, on);
         icons::paint(
             ui,
             egui::Rect::from_center_size(egui::pos2(rect.left() + theme::space::MD + theme::icon::MD / 2.0, rect.center().y), Vec2::splat(theme::icon::MD)),
             icon,
             theme::icon::MD,
-            if on { t.accent_ink } else { t.icon },
+            ink.icon,
         );
-        ui.painter().galley(
+        ui.painter().galley_with_override_text_color(
             egui::pos2(rect.left() + theme::space::MD + theme::icon::MD + theme::space::SM, rect.center().y - galley.size().y / 2.0),
             galley,
-            t.text,
+            ink.text,
         );
-        widgets::focus_ring(ui, &r, rect);
         if on && changed {
             selected_rect = Some(rect);
         }
@@ -155,7 +150,6 @@ fn page(app: &mut CraftApp, ui: &mut Ui, h: f32) {
 }
 
 fn page_content(app: &mut CraftApp, ui: &mut Ui, h: f32) {
-    let t = Tokens::get(ui.ctx());
     let w = ui.available_width();
     ui.set_width(w);
     let content_w = (w - ui.spacing().scroll.allocated_width() - theme::SETTINGS_CONTENT_INSET).max(0.0);
@@ -167,13 +161,10 @@ fn page_content(app: &mut CraftApp, ui: &mut Ui, h: f32) {
         // Save errors belong inside the bounded page too: a long error must not push Close out.
         if let Some(i) = app.state.toasts.iter().rposition(|(_, error)| *error) {
             let text = app.state.toasts[i].0.clone();
-            controls(ui, |ui| {
-                icons::show(ui, "triangle-alert", theme::icon::MD, t.danger);
-                ui.add(egui::Label::new(RichText::new(text).color(t.danger)).wrap());
-                if icons::button(ui, "x", theme::ControlSize::Small, false, "Dismiss").clicked() {
-                    app.state.toasts.remove(i);
-                }
-            });
+            // It appears away from the control that was changed, so it is said aloud.
+            if crate::notice::Notice::danger(&text).dismissable().announce().show(ui).dismissed {
+                app.state.toasts.remove(i);
+            }
             ui.add_space(theme::space::SM);
         }
         match app.state.settings_tab {
@@ -291,7 +282,7 @@ fn about(ui: &mut Ui) {
     let version = format!("{} {}", tr("Version"), env!("CARGO_PKG_VERSION"));
     ui.horizontal(|ui| {
         ui.add(egui::Label::new(RichText::new(&version).color(t.text_dim).size(theme::BODY)).selectable(true));
-        if icons::button(ui, "copy", theme::ControlSize::Small, false, "Copy the version").clicked() {
+        if icons::button(ui, crate::icons::Meaning::Copy.icon(), theme::ControlSize::Small, false, "Copy the version").clicked() {
             ui.ctx().copy_text(version.clone());
         }
     });
@@ -333,7 +324,14 @@ fn general(app: &mut CraftApp, ui: &mut Ui) {
             ui.add_space(theme::space::MD);
             crate::icons::show(ui, "folder", theme::icon::SM, Tokens::get(ui.ctx()).text_faint);
             ui.add(egui::Label::new(RichText::new(f.display().to_string()).font(theme::mono(theme::CODE))).truncate());
-            if crate::icons::button(ui, "x", theme::ControlSize::Small, false, &trf("Stop listing {folder}", &[("folder", &f.display().to_string())])).clicked()
+            if crate::icons::button(
+                ui,
+                icons::Meaning::Close.icon(),
+                theme::ControlSize::Small,
+                false,
+                &trf("Stop listing {folder}", &[("folder", &f.display().to_string())]),
+            )
+            .clicked()
             {
                 remove = Some(f.clone());
             }
@@ -398,7 +396,7 @@ fn general(app: &mut CraftApp, ui: &mut Ui) {
             if track.changed() || input.changed() {
                 app.set_ui_scale(ui.ctx(), value as f32 / 100.0);
             }
-            if widgets::secondary(ui, Some("refresh-cw"), "Reset UI scale").clicked() {
+            if widgets::secondary(ui, Some(icons::Meaning::Reset.icon()), "Reset UI scale").clicked() {
                 app.set_ui_scale(ui.ctx(), 1.0);
             }
         });
@@ -430,7 +428,7 @@ fn general(app: &mut CraftApp, ui: &mut Ui) {
         },
     );
     one_control(ui, "Show the welcome again", "Runs the first-run steps next time.", |ui| {
-        if widgets::secondary(ui, Some("refresh-cw"), "Reset").clicked() {
+        if widgets::secondary(ui, Some(icons::Meaning::Reset.icon()), "Reset").clicked() {
             app.settings.first_run_done = false;
             app.state.first_run = crate::state::FirstRunStep::Welcome;
             app.state.settings_open = false;
@@ -700,7 +698,14 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                 icons::show(ui, "bot", theme::icon::LG, if b.enabled { t.accent } else { t.text_faint });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if confirming.as_ref() != Some(&b.name)
-                        && icons::button(ui, "trash-2", theme::ControlSize::Small, false, &trf("Remove {name}", &[("name", &b.name)])).clicked()
+                        && icons::button(
+                            ui,
+                            crate::icons::Meaning::Delete.icon(),
+                            theme::ControlSize::Small,
+                            false,
+                            &trf("Remove {name}", &[("name", &b.name)]),
+                        )
+                        .clicked()
                     {
                         ui.data_mut(|d| d.insert_temp(confirm_id, b.name.clone()));
                     }
@@ -740,20 +745,13 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                         // The saved program is gone (an update moved it): say what runs instead,
                         // and offer to save that one when it's a file of its own (#721).
                         if let Some(instead) = app.program_replaced.get(&b.name) {
-                            controls(ui, |ui| {
-                                ui.style_mut().override_font_id = Some(egui::FontId::proportional(theme::CAPTION));
-                                let text = trf("It isn't there any more, so {program} runs in its place.", &[("program", instead)]);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(text).color(t.warning).size(theme::CAPTION).line_height(Some(theme::leading(theme::CAPTION))),
-                                    )
-                                    .wrap(),
-                                );
-                                let path = std::path::Path::new(instead);
-                                if path.parent().is_some_and(|p| !p.as_os_str().is_empty()) && widgets::link(ui, "Use it").clicked() {
-                                    use_program = Some((b.name.clone(), instead.clone()));
-                                }
-                            });
+                            let text = trf("It isn't there any more, so {program} runs in its place.", &[("program", instead)]);
+                            let path = std::path::Path::new(instead);
+                            let notice = crate::notice::Notice::warning(&text);
+                            let notice = if path.parent().is_some_and(|p| !p.as_os_str().is_empty()) { notice.action(None, "Use it") } else { notice };
+                            if notice.show(ui).action {
+                                use_program = Some((b.name.clone(), instead.clone()));
+                            }
                         }
                     }
                     // The folder it keeps its sign-in in (Claude Code's CLAUDE_CONFIG_DIR), typed
@@ -929,8 +927,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                             } else {
                                 model_options_loading(ui, &b.name);
                                 if let Some(error) = &draft.error {
-                                    ui.add(egui::Label::new(RichText::new(error).color(t.danger)).wrap());
-                                    if icons::button(ui, "refresh-cw", theme::ControlSize::Small, false, "Load model options").clicked() {
+                                    if crate::notice::Notice::danger(error).action(Some(icons::Meaning::Reload.icon()), "Load model options").show(ui).action {
                                         tune_models.push(b.name.clone());
                                     }
                                 } else {
@@ -984,6 +981,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                 let saved_text = if saved == 0 { String::new() } else { saved.to_string() };
                 let (mut text, pending_job) = ui.data(|data| data.get_temp::<(String, Option<u64>)>(id)).unwrap_or((saved_text.clone(), None));
                 let pending = app.jobs.running().any(|job| Some(job.id) == pending_job);
+                let mut bad_rate = false;
                 ui.add_enabled_ui(!pending, |ui| {
                     controls(ui, |ui| {
                         let label = ui.label(tr("Requests per minute"));
@@ -998,11 +996,12 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                         {
                             save_request_rate = Some((b.name.clone(), rate, id));
                         }
-                        if rate.is_none() {
-                            ui.label(RichText::new(tr("Enter a whole number, or 0 for no limit.")).color(t.danger));
-                        }
+                        bad_rate = rate.is_none();
                     });
                 });
+                if bad_rate {
+                    crate::notice::Notice::danger(&tr("Enter a whole number, or 0 for no limit.")).show(ui);
+                }
                 if pending || text != saved_text {
                     ui.data_mut(|data| data.insert_temp(id, (text, pending_job)));
                 } else {
@@ -1096,7 +1095,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                     // A key save or forget for this backend is still running: the save could
                     // write the key back after the backend and its key are gone.
                     ui.add_enabled_ui(!app.backend_key_pending.contains(&b.name), |ui| {
-                        if widgets::danger(ui, Some("trash-2"), "Remove it and its key").clicked() {
+                        if widgets::danger(ui, Some(crate::icons::Meaning::Delete.icon()), "Remove it and its key").clicked() {
                             remove = Some(b.name.clone());
                         }
                     });
@@ -1545,7 +1544,7 @@ fn server_form_body(app: &mut CraftApp, ui: &mut Ui) {
     ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 34.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let added = widgets::primary_icon(ui, Some("plus"), "Add", addable);
         add = added.clicked() && addable;
-        test = ui.add_enabled_ui(can_test, |ui| widgets::secondary(ui, Some("activity"), "Test")).inner.clicked() && can_test;
+        test = ui.add_enabled_ui(can_test, |ui| widgets::secondary(ui, Some(icons::Meaning::Test.icon()), "Test")).inner.clicked() && can_test;
         let width = ui.available_width() - label_w - gap;
         model_pick::status_line_w(ui, &form.choice, line.as_ref(), width, false);
     });
@@ -1562,7 +1561,7 @@ fn server_form_body(app: &mut CraftApp, ui: &mut Ui) {
                 RichText::new(trf("Connecting to {name}… {seconds} s", &[("name", name), ("seconds", &seconds)])).color(t.text_faint).size(theme::CAPTION),
             );
             // Waiting out the minute isn't the only way: what was typed stays to fix and add again.
-            if widgets::secondary(ui, Some("x"), "Stop").clicked() {
+            if widgets::secondary(ui, Some(icons::Meaning::Stop.icon()), "Stop").clicked() {
                 stop = Some(*job);
             }
         });
@@ -1773,7 +1772,7 @@ fn comfy_rows(app: &mut CraftApp, ui: &mut Ui) -> bool {
         let gap = ui.spacing().item_spacing.x;
         ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 30.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // Greyed out until the address looks like a web address, as on the AI form.
-            test = ui.add_enabled_ui(can_test, |ui| widgets::secondary(ui, Some("activity"), "Test")).inner.clicked() && can_test;
+            test = ui.add_enabled_ui(can_test, |ui| widgets::secondary(ui, Some(icons::Meaning::Test.icon()), "Test")).inner.clicked() && can_test;
             let width = ui.available_width() - label_w - gap;
             model_pick::status_line_w(ui, &app.comfy_form.choice, line.as_ref(), width, true);
         });
@@ -1823,10 +1822,10 @@ fn plugins(app: &mut CraftApp, ui: &mut Ui) {
                 if widgets::toggle(ui, &mut app.settings.plugins.mcp[i].enabled, "On").changed() {
                     changed = true;
                 }
-                if icons::button(ui, "refresh-cw", theme::ControlSize::Small, false, "Read its tools").clicked() {
+                if icons::button(ui, icons::Meaning::Reload.icon(), theme::ControlSize::Small, false, "Read its tools").clicked() {
                     app.act("plugins_refresh", serde_json::json!({"id": p.id}), tr("Read the plugin's tools"));
                 }
-                if icons::button(ui, "trash-2", theme::ControlSize::Small, false, "Remove").clicked() {
+                if icons::button(ui, crate::icons::Meaning::Delete.icon(), theme::ControlSize::Small, false, "Remove").clicked() {
                     app.act("plugins_remove", serde_json::json!({"id": p.id}), tr("Remove a plugin"));
                 }
             });
@@ -1847,7 +1846,7 @@ fn plugins(app: &mut CraftApp, ui: &mut Ui) {
                 if widgets::toggle(ui, &mut app.settings.plugins.wasm[i].enabled, "On").changed() {
                     changed = true;
                 }
-                if icons::button(ui, "trash-2", theme::ControlSize::Small, false, "Remove").clicked() {
+                if icons::button(ui, crate::icons::Meaning::Delete.icon(), theme::ControlSize::Small, false, "Remove").clicked() {
                     app.act("plugins_remove", serde_json::json!({"id": p.id}), tr("Remove a plugin"));
                 }
             });
@@ -1874,13 +1873,10 @@ fn plugins(app: &mut CraftApp, ui: &mut Ui) {
     });
     if app.state.plugin_form.args_refused() {
         ui.add_space(theme::space::XS);
-        ui.label(
-            RichText::new(tr(
-                r#"Arguments in square brackets must be a list of quoted words, like ["--port", "8080"]. Or leave out the brackets and separate them with spaces."#,
-            ))
-            .color(t.warning)
-            .size(theme::CAPTION),
-        );
+        crate::notice::Notice::warning(&tr(
+            r#"Arguments in square brackets must be a list of quoted words, like ["--port", "8080"]. Or leave out the brackets and separate them with spaces."#,
+        ))
+        .show(ui);
     }
     ui.add_space(theme::space::SM);
     let (params, test) = (app.state.plugin_form.params(), app.state.plugin_form.test_params());
@@ -1891,7 +1887,7 @@ fn plugins(app: &mut CraftApp, ui: &mut Ui) {
         {
             app.act("plugins_add", params, tr("Add a plugin"));
         }
-        let tested = ui.add(widgets::Button::new(widgets::ButtonKind::Secondary, "Test").icon(Some("cable")).enabled(test.is_some()));
+        let tested = ui.add(widgets::Button::new(widgets::ButtonKind::Secondary, "Test").icon(Some(icons::Meaning::Test.icon())).enabled(test.is_some()));
         if tested.on_hover_text(tr("Starts it and reads its tools, without adding it.")).clicked()
             && let Some(test) = test
         {
@@ -1914,10 +1910,7 @@ fn safety(app: &mut CraftApp, ui: &mut Ui) {
         },
     );
     if !app.settings.ask_before_running {
-        ui.horizontal(|ui| {
-            icons::show(ui, "triangle-alert", theme::icon::MD, t.warning);
-            ui.label(RichText::new(tr("Tools may now run code from what you open without asking. Turn this back on unless you're sure.")).color(t.warning));
-        });
+        crate::notice::Notice::warning(&tr("Tools may now run code from what you open without asking. Turn this back on unless you're sure.")).show(ui);
     }
     row(
         ui,

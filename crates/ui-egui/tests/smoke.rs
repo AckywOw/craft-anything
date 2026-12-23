@@ -1160,6 +1160,52 @@ fn the_sidebar_lists_projects_and_moves_between_them() {
     assert!(h.state().state.settings_open);
 }
 
+/// The sidebar's chosen row is the place you are, and only one: opening Settings, a dialog, leaves
+/// it where it was, open or folded, and the Settings row says it opens a dialog.
+#[test]
+fn opening_settings_leaves_one_chosen_sidebar_row() {
+    use egui::accesskit::{HasPopup, Role, Toggled};
+    let mut h = harness(|| {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        demo::fill_projects(&mut a);
+        a
+    });
+    h.run_steps(3);
+    // The sidebar's rows: as wide as New project and in its column (the theme switch's halves
+    // are narrower).
+    let chosen = |h: &Harness<'_, CraftApp>| {
+        let column = h.get_by_role_and_label(Role::Button, "New project").rect();
+        let mut rows: Vec<String> = h
+            .query_all_by(|n| n.role() == Role::Button && n.toggled() == Some(Toggled::True))
+            .filter(|n| {
+                let r = n.rect();
+                (r.min.x - column.min.x).abs() < 1.0 && (r.width() - column.width()).abs() < 1.0
+            })
+            .map(|n| n.accesskit_node().label().unwrap_or_default())
+            .collect();
+        rows.sort();
+        rows
+    };
+    // The sidebar's Settings row (the title bar has a Settings button too).
+    fn settings_row<'h>(h: &'h Harness<'_, CraftApp>) -> egui_kittest::Node<'h> {
+        let left = f64::from(h.get_by_role_and_label(Role::Button, "New project").rect().min.x);
+        h.get_by(move |n| n.role() == Role::Button && n.label().as_deref() == Some("Settings") && n.bounding_box().is_some_and(|b| (b.x0 - left).abs() < 1.0))
+    }
+    let before = chosen(&h);
+    assert_eq!(before, ["New project"], "the screen you are on is the one chosen row");
+    settings_row(&h).click();
+    h.run_steps(4);
+    assert!(h.state().state.settings_open);
+    assert_eq!(chosen(&h), before, "Settings, a dialog, doesn't take the chosen look");
+    let settings = settings_row(&h);
+    assert_eq!(settings.accesskit_node().toggled(), None, "it has no chosen state to report");
+    assert_eq!(settings.accesskit_node().data().has_popup(), Some(HasPopup::Dialog), "it says it opens a dialog");
+    // Folded to icons, the same.
+    h.state_mut().state.sidebar_folded = true;
+    h.run_steps(4);
+    assert_eq!(chosen(&h), before, "folded, still the one chosen row");
+}
+
 #[test]
 fn the_prompt_box_sends_on_enter_with_its_pictures() {
     use craft_anything_engine::workspace::{TargetRef, Workspace};
@@ -3652,6 +3698,38 @@ fn a_note_waiting_for_the_builder_can_be_taken_back_into_the_prompt_box() {
     h.state_mut().pause();
     assert!(runs.finish(&a.root));
     h.run_steps(2);
+}
+
+/// R2.14: a failed build is the one notice: its kind named apart from its colour, what to do under
+/// the message, its log a button, and Try again inside it, under the words.
+#[test]
+fn a_failed_build_is_a_problem_notice_with_its_way_out() {
+    use craft_anything_ai::AgentEvent;
+    use craft_anything_ai::rebuild::{RunEvent, StandIns};
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    let d = tempfile::tempdir().unwrap();
+    let a = Workspace::create(d.path(), "Alpha", "A notes app", TargetRef::None).unwrap();
+    let runs = StandIns::new();
+    let (dir, r) = (d.path().to_path_buf(), runs.clone());
+    let mut h = harness(move || stand_in_app(dir, &r));
+    h.run_steps(2);
+    h.state_mut().open_workspace(a.clone());
+    h.state_mut().follow_up(Some("Add tags".into()));
+    assert!(wait_for_user(&mut h, "A notes app"));
+    h.run_steps(2);
+    let (message, remediation) = ("The builder stopped.", "Sign in to the builder again.");
+    let log = d.path().join("build.log");
+    assert!(runs.send(&a.root, RunEvent::Agent(AgentEvent::Error { message: message.into(), remediation: Some(remediation.into()), log: Some(log.clone()) })));
+    assert!(runs.send(&a.root, RunEvent::Finished { ok: false, message: message.into(), paused: false }));
+    h.run_steps(3);
+    let icon = h.get_by_role_and_label(egui::accesskit::Role::Image, "Problem").rect();
+    let words = h.get_all_by_label(message).map(|n| n.rect()).find(|r| r.top() >= icon.top() - 4.0).expect("the message beside its icon");
+    let fix = h.get_by_label(remediation).rect();
+    let open_log = h.get_by_role_and_label(egui::accesskit::Role::Button, "Open log").rect();
+    let again = h.get_by_label("Try again").rect();
+    assert!(icon.right() <= words.left() && (icon.top() - words.top()).abs() < words.height(), "the icon leads the message's first line");
+    assert!(words.bottom() <= fix.top() && fix.bottom() <= open_log.top() && open_log.bottom() <= again.top(), "what to do, the log, then Try again");
+    assert!(again.left() >= words.left() - 1.0, "Try again is inside the notice, under its words");
 }
 
 /// R5.3: a failed run says beside Try again what it used, its cost only when every turn reported

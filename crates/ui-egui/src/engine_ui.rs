@@ -244,7 +244,7 @@ pub fn ghidra_modal(app: &mut CraftApp, ui: &mut Ui, close: &mut bool) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(48.0), egui::Sense::hover());
         ui.painter().rect_filled(rect, t.radius, t.accent_soft);
-        icons::paint(ui, rect, if ready { "check" } else { "microscope" }, theme::icon::XL, t.accent_ink);
+        icons::paint(ui, rect, if ready { crate::icons::Meaning::Passed.icon() } else { "microscope" }, theme::icon::XL, t.accent_ink);
         ui.vertical(|ui| {
             let title = if ready {
                 "Ghidra is ready"
@@ -303,7 +303,14 @@ pub fn ghidra_modal(app: &mut CraftApp, ui: &mut Ui, close: &mut bool) {
     ui.horizontal(|ui| {
         if ready {
             let start = app.ghidra.start_after.is_some();
-            if widgets::primary_icon(ui, Some(if start { "sparkles" } else { "check" }), if start { "Start building" } else { "Done" }, true).clicked() {
+            if widgets::primary_icon(
+                ui,
+                Some(if start { "sparkles" } else { crate::icons::Meaning::Chosen.icon() }),
+                if start { "Start building" } else { "Done" },
+                true,
+            )
+            .clicked()
+            {
                 *close = true;
                 if let Some(draft) = app.ghidra.start_after.take() {
                     app.start_draft(*draft);
@@ -757,7 +764,7 @@ pub fn build_with(app: &mut CraftApp, ui: &mut Ui) {
         None => {
             let named = app.kinds.named(&app.state.make.request, &crate::make::resolve_target(&app.state.make)).unwrap_or_default();
             ui.horizontal_wrapped(|ui| {
-                icons::show(ui, "check", theme::icon::MD, t.success);
+                icons::show(ui, crate::icons::Meaning::Passed.icon(), theme::icon::MD, t.success);
                 ui.label(
                     RichText::new(trf("Built with {stack}, as you asked, so no game engine is needed.", &[("stack", named)]))
                         .color(t.text_dim)
@@ -804,7 +811,7 @@ fn status_line(app: &mut CraftApp, ui: &mut Ui, b: Builder, offer: bool) {
             ui.label(RichText::new(tr("Looking for game engines on this computer…")).color(t.text_dim).size(theme::SMALL));
         }
         Some(inv) if inv.ready(b) => {
-            icons::show(ui, "check", theme::icon::MD, t.success);
+            icons::show(ui, crate::icons::Meaning::Passed.icon(), theme::icon::MD, t.success);
             let v = inv.best(b).map(|i| i.version.clone()).unwrap_or_default();
             let what = if v.is_empty() { b.name().to_string() } else { format!("{} {v}", b.name()) };
             ui.label(RichText::new(trf("Ready: {what} is on this computer.", &[("what", &what)])).color(t.text_dim).size(theme::SMALL));
@@ -929,7 +936,7 @@ pub fn modal(app: &mut CraftApp, ui: &mut Ui, b: Builder, close: &mut bool) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(48.0), egui::Sense::hover());
         ui.painter().rect_filled(rect, t.radius, t.accent_soft);
-        icons::paint(ui, rect, if ready { "check" } else { "download" }, theme::icon::XL, t.accent_ink);
+        icons::paint(ui, rect, if ready { crate::icons::Meaning::Passed.icon() } else { "download" }, theme::icon::XL, t.accent_ink);
         ui.vertical(|ui| {
             let title = if ready { trf("{name} is ready", &[("name", b.name())]) } else { trf("Get {name}", &[("name", b.name())]) };
             ui.label(theme::heading(title, theme::SECTION));
@@ -947,7 +954,7 @@ pub fn modal(app: &mut CraftApp, ui: &mut Ui, b: Builder, close: &mut bool) {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::hover());
             if s.done {
                 ui.painter().rect_filled(r, r.width() / 2.0, t.success);
-                icons::paint(ui, r, "check", theme::icon::MD, t.canvas);
+                icons::paint(ui, r, crate::icons::Meaning::Chosen.icon(), theme::icon::MD, t.canvas);
             } else {
                 ui.painter().rect_stroke(r, r.width() / 2.0, egui::Stroke::new(1.0, if now { t.accent } else { t.field_border }), egui::StrokeKind::Inside);
                 let g = widgets::label_galley(ui, &(i + 1).to_string(), theme::LABEL, t.text);
@@ -1006,7 +1013,9 @@ pub fn modal(app: &mut CraftApp, ui: &mut Ui, b: Builder, close: &mut bool) {
     ui.horizontal(|ui| {
         if ready {
             let label = if app.engine_flow.start_after { "Start building" } else { "Done" };
-            if widgets::primary_icon(ui, Some(if app.engine_flow.start_after { "sparkles" } else { "check" }), label, true).clicked() {
+            if widgets::primary_icon(ui, Some(if app.engine_flow.start_after { "sparkles" } else { crate::icons::Meaning::Chosen.icon() }), label, true)
+                .clicked()
+            {
                 *close = true;
                 app.state.make.builder = Some(b);
                 if std::mem::take(&mut app.engine_flow.start_after) {

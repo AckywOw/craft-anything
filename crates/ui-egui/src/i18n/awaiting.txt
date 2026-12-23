@@ -425,3 +425,7 @@ or
 {keys} pressed. Waiting for a second key.
 {n} of {total}
 Keep holding {modifier} and press a second key · Esc to cancel
+Note
+Warning
+Problem
+Pauses the build. Its work so far is kept, and Continue carries it on.

@@ -124,6 +124,9 @@ pub struct Tokens {
     /// Text drawn on an `accent` fill.
     pub on_accent: Color32,
     pub separator: Color32,
+    /// A rule that parts things the eye must tell apart (the requests in "Needs you"): 3:1 against
+    /// a card and a raised surface, where [Tokens::separator] is only a hint.
+    pub divider: Color32,
     /// The colour every shadow is drawn in.
     pub shadow: Color32,
     /// Under something that sits just above its surface: the prompt box.
@@ -199,6 +202,7 @@ struct Palette {
     accent_ink: Color32,
     accent_soft: Color32,
     separator: Color32,
+    divider: Color32,
     shadow: Color32,
     /// Danger, warning, success, info.
     status: [Color32; 4],
@@ -231,6 +235,7 @@ impl Tokens {
                 accent_ink: Color32::from_rgb(0x74, 0xaa, 0xff),
                 accent_soft: Color32::from_rgba_unmultiplied(0x2d, 0x81, 0xff, 44),
                 separator: Color32::from_rgb(0x2c, 0x2d, 0x2f),
+                divider: Color32::from_rgb(0x7a, 0x7a, 0x7a),
                 shadow: Color32::from_black_alpha(120),
                 status: [
                     Color32::from_rgb(0xff, 0x71, 0x69),
@@ -266,6 +271,7 @@ impl Tokens {
                 accent_ink: BRAND,
                 accent_soft: Color32::from_rgba_unmultiplied(0x2d, 0x81, 0xff, 28),
                 separator: Color32::from_rgb(0xdb, 0xda, 0xd8),
+                divider: Color32::from_rgb(0x80, 0x7f, 0x7f),
                 shadow: Color32::from_black_alpha(20),
                 status: [
                     Color32::from_rgb(0xa7, 0x24, 0x1c),
@@ -311,6 +317,7 @@ impl Tokens {
             accent_soft: p.accent_soft,
             on_accent: Color32::WHITE,
             separator: p.separator,
+            divider: p.divider,
             shadow: p.shadow,
             shadow_sm,
             shadow_md,
@@ -1320,6 +1327,19 @@ mod tests {
             // Send's icon on its hover colour (an icon, so 3:1).
             assert!(contrast(t.on_accent, t.accent_hover) >= 3.0, "{k:?} icon on the hover colour: {:.2}", contrast(t.on_accent, t.accent_hover));
             assert!(contrast(t.field_border, t.canvas) >= 3.0, "{k:?} control borders: {:.2}", contrast(t.field_border, t.canvas));
+            // A divider that parts things is a graphic the eye needs: 3:1 on the surfaces it is drawn on.
+            for s in [Surface::Card, Surface::Raised] {
+                assert!(contrast(t.divider, t.surface(s)) >= 3.0, "{k:?} divider on {s:?}: {:.2}", contrast(t.divider, t.surface(s)));
+            }
+            // A notice's words and their quieter detail read on every notice's wash.
+            for (name, wash) in [("success", t.success_soft), ("danger", t.danger_soft), ("warning", t.warning_soft), ("info", t.info_soft)] {
+                for s in [Surface::Pane, Surface::Page, Surface::Card] {
+                    let bg = over(wash, t.surface(s));
+                    for (ink, fg) in [("text", t.text), ("text_dim", t.text_dim)] {
+                        assert!(contrast(fg, bg) >= 4.5, "{k:?} {ink} on the {name} wash over {s:?}: {:.2}", contrast(fg, bg));
+                    }
+                }
+            }
             // Main buttons are ink-filled with the canvas colour as their label; a button that
             // deletes is filled in the danger colour, with the same label.
             assert!(contrast(t.canvas, t.text) >= 4.5, "{k:?} main buttons");

@@ -14,6 +14,7 @@
 //! every frame. A project from before rounds were recorded shows what its checks have.
 
 use crate::i18n::{tr, trf};
+use crate::icons::Meaning;
 use crate::motion::{self, Motion};
 use crate::project::Thumb;
 use crate::state::{FeedItem, SideTab};
@@ -95,7 +96,6 @@ fn tab_command(tab: SideTab) -> crate::palette::AppCommand {
 /// Two tabs on a sunken track, the chosen one a lighter card on it, as the app's switches look.
 /// A tab list: the arrow keys (and Home, End) move between the tabs and pick the one they reach.
 fn tab_row(ui: &mut Ui, tab: &mut SideTab) {
-    let t = Tokens::get(ui.ctx());
     let size = ControlSize::Medium;
     let (height, pad, icon) = (size.height(), 4.0, theme::icon::SM);
     let width = ui.available_width();
@@ -103,11 +103,11 @@ fn tab_row(ui: &mut Ui, tab: &mut SideTab) {
     let mut picked = None;
     let list = ui.scope_builder(egui::UiBuilder::new().id_salt("side-tabs"), |ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-        ui.painter().rect(rect, t.radius, t.canvas, egui::Stroke::new(1.0, t.card_border), egui::StrokeKind::Inside);
+        ui.painter().add(widgets::segment_track(ui, rect, 1.0));
         let seg_w = (rect.width() - 2.0 * pad) / TABS.len() as f32;
         let slid = ui.ctx().animate_value_with_time(Id::unique("side-tab-card"), at as f32 * seg_w, motion::duration(ui.ctx(), Motion::Segment));
         let card = Rect::from_min_size(pos2(rect.left() + pad + slid, rect.top() + pad), vec2(seg_w, height - 2.0 * pad));
-        ui.painter().rect(card, t.radius_sm, t.field, egui::Stroke::new(1.0, t.card_border), egui::StrokeKind::Inside);
+        ui.painter().add(widgets::segment_card(ui, card, 1.0));
         for (i, (which, glyph)) in TABS.iter().enumerate() {
             let seg = Rect::from_min_size(pos2(rect.left() + pad + i as f32 * seg_w, rect.top() + pad), vec2(seg_w, height - 2.0 * pad));
             let resp = ui.interact(seg, tab_id(i), Sense::click());
@@ -116,7 +116,7 @@ fn tab_row(ui: &mut Ui, tab: &mut SideTab) {
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Tab, true, &name));
             // A tab is selected, not pressed: screen readers say "selected" for it.
             ui.ctx().accesskit_node_builder(resp.id, |n| n.set_selected(on));
-            let ink = if on { t.text } else { theme::mix(t.text_dim, t.text, widgets::hover_t(ui, &resp)) };
+            let ink = widgets::segment_ink(ui, &resp, on);
             let g = widgets::label_galley(ui, &name, size.text(), ink);
             let content = icon + theme::space::XS + g.size().x;
             let left = seg.center().x - content.min(seg.width()) / 2.0;
@@ -219,7 +219,7 @@ pub(crate) fn rounds_tile(records: &[RoundRecord], checks: &[CheckResult], this_
             let now = u32::try_from(done).unwrap_or(u32::MAX).saturating_add(1);
             let most = fixes.saturating_add(1).max(now);
             Tile {
-                icon: "refresh-cw",
+                icon: Meaning::Round.icon(),
                 value: trf("{n} of {most}", &[("n", &now.to_string()), ("most", &most.to_string())]),
                 label: tr("Round"),
                 note: Some(tr("this build")),
@@ -230,7 +230,7 @@ pub(crate) fn rounds_tile(records: &[RoundRecord], checks: &[CheckResult], this_
             }
         }
         None => Tile {
-            icon: "refresh-cw",
+            icon: Meaning::Round.icon(),
             value: rounds_so_far(records, checks).to_string(),
             label: tr("Rounds"),
             note: None,
@@ -269,7 +269,7 @@ pub(crate) fn usage_tiles(clock: Option<&crate::usage::ProjectClock>) -> [Tile; 
     let clock = clock.filter(|c| c.shown());
     let tip = clock.map_or_else(|| tr("Nothing has been built yet."), |c| c.explain("Every build of this project."));
     let time = Tile {
-        icon: "clock",
+        icon: crate::icons::Meaning::Time.icon(),
         value: clock.map_or_else(|| "—".into(), crate::usage::ProjectClock::time_words),
         label: tr("Time spent"),
         note: None,
@@ -419,7 +419,7 @@ fn stage(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
                 ui.painter().rect(marker, r, t.card, egui::Stroke::new(1.0, t.field_border), egui::StrokeKind::Inside);
                 (t.text_faint, t.text_faint)
             };
-            icons::paint(ui, marker, if done { "check" } else { step_icon(*s) }, theme::icon::SM, ink);
+            icons::paint(ui, marker, if done { crate::icons::Meaning::Chosen.icon() } else { step_icon(*s) }, theme::icon::SM, ink);
             let label_at = pos2(cx - g.size().x / 2.0, marker.bottom() + theme::space::XS);
             ui.painter().galley_with_override_text_color(label_at, g, label_ink);
             // Painted, so named for screen readers: "Build: Now". Where it stopped is the line
@@ -470,15 +470,7 @@ fn stage(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
                 "Nothing heard from the builder for {time}. It may be stuck: wait a little longer, or press Pause and tell it what to do.",
                 &[("time", &quiet)],
             );
-            egui::Frame::new().fill(t.warning_soft).corner_radius(t.r()).inner_margin(theme::pad::TIGHT).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_top(|ui| {
-                    icons::show(ui, "triangle-alert", theme::icon::MD, t.warning);
-                    let said =
-                        ui.add(egui::Label::new(RichText::new(words).color(t.text).size(theme::SMALL).line_height(Some(theme::leading(theme::SMALL)))).wrap());
-                    ui.ctx().accesskit_node_builder(said.id, |n| n.set_live(egui::accesskit::Live::Polite));
-                });
-            });
+            crate::notice::Notice::warning(&words).announce().show(ui);
         }
     });
 }
@@ -658,12 +650,11 @@ fn tile_frame(ui: &mut Ui, tile: &Tile, w: f32, min_h: f32, t: &Tokens) -> f32 {
 // ---- Checks -----------------------------------------------------------------------------------
 
 fn checks(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
-    let t = Tokens::get(ui.ctx());
     let read = app.rounds.get(&ws.root).cloned().unwrap_or(Ok(Vec::new()));
     let records = match read {
         Ok(r) => r,
         Err(why) => {
-            note(ui, "triangle-alert", t.warning, &why);
+            crate::notice::Notice::warning(&why).show(ui);
             ui.add_space(theme::space::SM);
             Vec::new()
         }
@@ -674,7 +665,7 @@ fn checks(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
         return;
     }
     if records.is_empty() {
-        note(ui, "info", t.text_dim, &tr("What changed in each round is recorded from the next build."));
+        crate::notice::Notice::info(&tr("What changed in each round is recorded from the next build.")).show(ui);
         ui.add_space(theme::space::SM);
     }
     let now = craft_anything_engine::inbox::now_ms();
@@ -707,10 +698,10 @@ fn round_entry(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, entry: &Entry, n
     let fold = Id::unique(("side-round-open", &ws.root, entry.round, entry.record.is_some()));
     let open = ui.data(|d| d.get_temp::<bool>(fold)).unwrap_or(newest);
     let (glyph, ink, how) = match entry.record.map(|r| &r.ended) {
-        Some(RoundEnd::Failed { .. }) => ("triangle-alert", t.danger, tr("stopped with a problem")),
-        Some(RoundEnd::Stopped) => ("pause", t.text_dim, tr("paused")),
-        _ if entry.checks.iter().any(|c| !c.passed) => ("x", t.warning, tr("didn't work")),
-        _ => ("check", t.success, tr("checked")),
+        Some(RoundEnd::Failed { .. }) => (Meaning::Problem.icon(), t.danger, tr("stopped with a problem")),
+        Some(RoundEnd::Stopped) => (Meaning::Pause.icon(), t.text_dim, tr("paused")),
+        _ if entry.checks.iter().any(|c| !c.passed) => (Meaning::Failed.icon(), t.warning, tr("didn't work")),
+        _ => (Meaning::Passed.icon(), t.success, tr("checked")),
     };
     let when = entry.record.map(|r| r.ended_ms).or_else(|| entry.checks.iter().map(|c| c.at_ms).max()).filter(|ms| *ms > 0).map(|ms| ago(now, ms));
     let title = trf("Round {n}", &[("n", &entry.round.to_string())]);
@@ -757,18 +748,23 @@ fn round_body(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, entry: &Entry, t:
         match &r.ended {
             RoundEnd::Failed { why } => {
                 let words = trf("Stopped with a problem: {why}", &[("why", why)]);
-                note(ui, "triangle-alert", t.danger, &words);
+                crate::notice::Notice::danger(&words).show(ui);
             }
             RoundEnd::Stopped => {
-                note(ui, "pause", t.text_dim, &tr("Paused part-way, before its check."));
+                note(ui, Meaning::Pause.icon(), t.text_dim, &tr("Paused part-way, before its check."));
             }
             RoundEnd::Checked => {}
         }
         if !r.builder_worked {
-            note(ui, "info", t.text_dim, &tr("The builder didn't work in this round: it checked a build an earlier run left unchecked."));
+            note(
+                ui,
+                crate::icons::Meaning::Info.icon(),
+                t.text_dim,
+                &tr("The builder didn't work in this round: it checked a build an earlier run left unchecked."),
+            );
         }
         if r.check.as_ref().is_some_and(|c| c.reused) {
-            note(ui, "info", t.text_dim, &tr("Nothing the check looks at had changed, so an earlier round's results stand."));
+            note(ui, crate::icons::Meaning::Info.icon(), t.text_dim, &tr("Nothing the check looks at had changed, so an earlier round's results stand."));
         }
     }
     if !entry.checks.is_empty() {
@@ -788,7 +784,7 @@ fn pictures(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, entry: &Entry) {
     let t = Tokens::get(ui.ctx());
     let width = app.settings.build.widths().first().copied().unwrap_or(1440);
     let Some((original, built)) = entry.checks.iter().find_map(|c| picture_paths(ws, c, width)) else {
-        note(ui, "info", t.text_dim, &tr("This round's check didn't compare pictures."));
+        note(ui, crate::icons::Meaning::Info.icon(), t.text_dim, &tr("This round's check didn't compare pictures."));
         return;
     };
     let ctx = ui.ctx().clone();
@@ -800,14 +796,24 @@ fn pictures(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, entry: &Entry) {
         }
         (Thumb::Ready(a), Thumb::Missing) => {
             one_picture(ui, &a, "Original");
-            note(ui, "info", t.text_dim, &tr("The picture of your version from this check isn't kept, so there's nothing to compare."));
+            note(
+                ui,
+                crate::icons::Meaning::Info.icon(),
+                t.text_dim,
+                &tr("The picture of your version from this check isn't kept, so there's nothing to compare."),
+            );
         }
         (Thumb::Missing, Thumb::Ready(b)) => {
             one_picture(ui, &b, "Your version");
-            note(ui, "info", t.text_dim, &tr("No picture of the original was found for this check, so there's nothing to compare."));
+            note(
+                ui,
+                crate::icons::Meaning::Info.icon(),
+                t.text_dim,
+                &tr("No picture of the original was found for this check, so there's nothing to compare."),
+            );
         }
         (Thumb::Missing, Thumb::Missing) => {
-            note(ui, "info", t.text_dim, &tr("The pictures from this check aren't kept."));
+            note(ui, crate::icons::Meaning::Info.icon(), t.text_dim, &tr("The pictures from this check aren't kept."));
         }
     }
 }
@@ -928,7 +934,7 @@ fn requirements(ui: &mut Ui, entry: &Entry, t: &Tokens) {
             ui.spacing_mut().item_spacing.x = theme::space::XS;
             let met_words = trf("{n} met", &[("n", &met.to_string())]);
             let unmet_words = trf("{n} not met", &[("n", &unmet.to_string())]);
-            for (glyph, ink, words) in [("check", t.success, met_words), ("x", t.danger, unmet_words)] {
+            for (glyph, ink, words) in [(Meaning::Passed.icon(), t.success, met_words), (Meaning::Failed.icon(), t.danger, unmet_words)] {
                 icons::show(ui, glyph, theme::icon::SM, ink);
                 ui.label(RichText::new(words).size(theme::SMALL).color(t.text));
                 ui.add_space(theme::space::SM);
@@ -937,21 +943,24 @@ fn requirements(ui: &mut Ui, entry: &Entry, t: &Tokens) {
     }
     for c in &failed {
         let words = if c.note.is_empty() { tr("This check didn't work.") } else { trf("This check didn't work: {why}", &[("why", &c.note)]) };
-        note(ui, "x", t.danger, &words);
+        note(ui, Meaning::Failed.icon(), t.danger, &words);
     }
     for c in claims.iter().filter(|c| !c.passed) {
         let words = if c.detail.is_empty() { c.title.clone() } else { format!("{}: {}", c.title, c.detail) };
         // The cross says "not met" to the eye; the name says it to a screen reader.
-        let shown = note(ui, "x", t.danger, &words);
+        let shown = note(ui, Meaning::Failed.icon(), t.danger, &words);
         let name = format!("{words} ({})", tr("Not met"));
         ui.ctx().accesskit_node_builder(shown.id, |n| n.set_label(name));
     }
     if met > 0 {
-        egui::CollapsingHeader::new(RichText::new(tr("Show the ones that are met")).size(theme::SMALL)).id_salt(("side-met", entry.round)).show(ui, |ui| {
-            for c in claims.iter().filter(|c| c.passed) {
-                note(ui, "check", t.success, &c.title);
-            }
-        });
+        egui::CollapsingHeader::new(RichText::new(tr("Show the ones that are met")).size(theme::SMALL))
+            .id_salt(("side-met", entry.round))
+            .icon(widgets::disclosure_icon)
+            .show(ui, |ui| {
+                for c in claims.iter().filter(|c| c.passed) {
+                    note(ui, Meaning::Passed.icon(), t.success, &c.title);
+                }
+            });
     }
 }
 
@@ -961,17 +970,17 @@ fn what_changed(ui: &mut Ui, r: &RoundRecord, t: &Tokens) {
     widgets::caption(ui, "What changed");
     match &r.changes {
         None if r.builder_worked => {
-            note(ui, "circle-help", t.text_dim, &tr("The builder gave no list of what it changed."));
+            note(ui, crate::icons::Meaning::Question.icon(), t.text_dim, &tr("The builder gave no list of what it changed."));
         }
         None => {}
         Some(list) => {
             match list.verdict {
                 ListVerdict::Checked => {}
                 ListVerdict::Unverified => {
-                    note(ui, "circle-help", t.warning, &tr("Unverified: the builder lists changes, but no file changed in this round."));
+                    note(ui, Meaning::Question.icon(), t.warning, &tr("Unverified: the builder lists changes, but no file changed in this round."));
                 }
                 ListVerdict::NotChecked => {
-                    note(ui, "circle-help", t.text_dim, &tr("Not checked: the files weren't counted in this round."));
+                    note(ui, crate::icons::Meaning::Question.icon(), t.text_dim, &tr("Not checked: the files weren't counted in this round."));
                 }
             }
             if list.items.is_empty() {
@@ -979,10 +988,10 @@ fn what_changed(ui: &mut Ui, r: &RoundRecord, t: &Tokens) {
             }
             for item in &list.items {
                 let (glyph, ink, tip) = match item.matched {
-                    Some(true) => ("check", t.success, tr("Its files changed.")),
+                    Some(true) => (Meaning::Passed.icon(), t.success, tr("Its files changed.")),
                     // Not a failure: the change may be real but isn't backed by the files that
                     // changed. The cross is kept for a requirement that isn't met.
-                    Some(false) => ("circle-help", t.warning, tr("Not confirmed by the files that changed.")),
+                    Some(false) => (Meaning::Question.icon(), t.warning, tr("Not confirmed by the files that changed.")),
                     None => ("minus", t.text_faint, tr("Not checked: it names no files, or the files weren't counted.")),
                 };
                 let shown = note(ui, glyph, ink, &item.text);
@@ -991,7 +1000,7 @@ fn what_changed(ui: &mut Ui, r: &RoundRecord, t: &Tokens) {
                 shown.on_hover_text(tip);
             }
             if list.cut {
-                note(ui, "ellipsis", t.text_faint, &tr("The builder listed more; the rest were left out."));
+                note(ui, Meaning::Info.icon(), t.text_faint, &tr("The builder listed more; the rest were left out."));
             }
             if list.verdict == ListVerdict::Checked && list.uncovered_files > 0 {
                 let words = trf("{n} other files changed that no item names.", &[("n", &list.uncovered_files.to_string())]);
@@ -1012,7 +1021,7 @@ fn what_changed(ui: &mut Ui, r: &RoundRecord, t: &Tokens) {
         }
         None if r.builder_worked => {
             let why = r.files_not_counted.clone().unwrap_or_else(|| tr("The files weren't counted in this round."));
-            note(ui, "info", t.text_faint, &why);
+            note(ui, crate::icons::Meaning::Info.icon(), t.text_faint, &why);
         }
         _ => {}
     }

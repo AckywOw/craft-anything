@@ -3,6 +3,7 @@
 
 use crate::commands::{self, Command};
 use crate::i18n::{tr, trf};
+use crate::notice::Notice;
 use crate::panes::{self, Pane};
 use crate::state::{Screen, SideTab};
 use crate::theme::{self, Tokens};
@@ -179,9 +180,7 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
                     for (i, (_, e)) in ranked.iter().enumerate() {
                         let on = i == app.state.palette.selected;
                         let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), egui::Sense::click());
-                        if on || r.hovered() {
-                            ui.painter().rect_filled(rect, t.radius_sm, if on { t.accent_soft } else { t.hover });
-                        }
+                        let ink = widgets::list_row_look(ui, &r, rect, on);
                         if on && follow {
                             r.scroll_to_me(None);
                         }
@@ -194,14 +193,8 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
                             let said = k.format(ui.ctx());
                             ui.ctx().accesskit_node_builder(r.id, |n| n.set_keyboard_shortcut(said));
                         }
-                        icons::paint(
-                            ui,
-                            egui::Rect::from_min_size(rect.min + Vec2::new(8.0, 12.0), Vec2::splat(16.0)),
-                            icon,
-                            16.0,
-                            if on { t.accent_ink } else { t.icon },
-                        );
-                        ui.painter().text(rect.min + Vec2::new(34.0, 5.0), egui::Align2::LEFT_TOP, title, theme::medium(theme::SMALL), t.text);
+                        icons::paint(ui, egui::Rect::from_min_size(rect.min + Vec2::new(8.0, 12.0), Vec2::splat(16.0)), icon, 16.0, ink.icon);
+                        ui.painter().text(rect.min + Vec2::new(34.0, 5.0), egui::Align2::LEFT_TOP, title, theme::medium(theme::SMALL), ink.text);
                         let sub_g = ui.painter().layout_no_wrap(crate::evidence_ui::truncate(&sub, 90), egui::FontId::proportional(theme::TINY), t.text_faint);
                         ui.painter().with_clip_rect(rect.shrink(2.0)).galley(rect.min + Vec2::new(34.0, 23.0), sub_g, t.text_faint);
                         let tag_g = ui.painter().layout_no_wrap(tag, egui::FontId::proportional(theme::TINY), t.text_dim);
@@ -362,19 +355,16 @@ fn form(app: &mut CraftApp, ctx: &egui::Context, tool: &str) {
             ui.label(RichText::new(spec.summary).color(t.text_dim));
             ui.label(RichText::new(spec.id).font(theme::mono(theme::CAPTION)).color(t.text_faint));
             if spec.effects.needs_consent() {
-                ui.horizontal(|ui| {
-                    icons::show(ui, "shield", theme::icon::SM, t.warning);
-                    ui.label(RichText::new(tr("This runs code from the target or changes a device. Clicking Run is your OK.")).color(t.warning));
-                });
+                Notice::warning(&tr("This runs code from the target or changes a device. Clicking Run is your OK.")).show(ui);
             }
             ui.add_space(theme::space::SM);
             schema_form::show(ui, &fields, &mut app.state.palette.form);
             if let Some(e) = &app.state.palette.form_error {
-                ui.colored_label(t.danger, e);
+                Notice::danger(e).announce().show(ui);
             }
             ui.add_space(theme::space::MD);
             ui.horizontal(|ui| {
-                if widgets::primary_icon(ui, Some("play"), "Run", true).clicked() {
+                if widgets::primary_icon(ui, Some(icons::Meaning::Continue.icon()), "Run", true).clicked() {
                     run = true;
                 }
                 if widgets::secondary(ui, None, "Back").clicked() {

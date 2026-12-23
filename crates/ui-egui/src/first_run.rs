@@ -162,22 +162,14 @@ fn brain(app: &mut CraftApp, ui: &mut Ui) {
         "A coding agent such as Claude Code builds it, and an AI answers your questions in plain words. Change this any time in Settings → AI.",
     );
     // Use the same builder rule as Make and Start. An answering backend is not necessarily a builder.
-    widgets::card(&t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal_wrapped(|ui| match app.default_builder() {
-            Some(name) => {
-                icons::show(ui, "check", theme::icon::MD, t.success);
-                ui.label(RichText::new(crate::i18n::trf("{name} builds what you make.", &[("name", &name)])).color(t.text_dim));
-            }
-            None => {
-                icons::show(ui, "triangle-alert", theme::icon::MD, t.warning);
-                ui.label(
-                    RichText::new(tr("Nothing can build yet: install a coding agent such as Claude Code, Codex or Gemini CLI and sign in to it once (many sign in with your own subscription, so no API key is needed), or add an API key below."))
-                        .color(t.text_dim),
-                );
-            }
-        });
-    });
+    match app.default_builder() {
+        Some(name) => {
+            crate::notice::Notice::success(&crate::i18n::trf("{name} builds what you make.", &[("name", &name)])).show(ui);
+        }
+        None => {
+            crate::notice::Notice::warning(&tr("Nothing can build yet: install a coding agent such as Claude Code, Codex or Gemini CLI and sign in to it once (many sign in with your own subscription, so no API key is needed), or add an API key below.")).show(ui);
+        }
+    }
     ui.add_space(theme::space::MD);
     // A host from ~/.ssh/config isn't an AI on this computer; it is added in Settings → AI, where
     // its remote command can be given and checked.
@@ -186,7 +178,7 @@ fn brain(app: &mut CraftApp, ui: &mut Ui) {
     let tab = ui
         .horizontal_wrapped(|ui| {
             let tab = crate::detect_tabs::buttons(ui, &mut app.state.detect_tab, &detected, &app.detect_left_out);
-            if widgets::secondary(ui, Some("refresh-cw"), "Look again").clicked() {
+            if widgets::secondary(ui, Some(crate::icons::Meaning::Reload.icon()), "Look again").clicked() {
                 app.detect_backends();
             }
             tab
@@ -239,7 +231,7 @@ fn brain(app: &mut CraftApp, ui: &mut Ui) {
     });
     ui.add_space(theme::space::MD);
     let none_on = app.state.backend.is_none();
-    let r = option_row(ui, "circle-stop", "No AI for now", "The built-in engines still show you everything they find.", none_on);
+    let r = option_row(ui, crate::icons::Meaning::Without.icon(), "No AI for now", "The built-in engines still show you everything they find.", none_on);
     // No AI, so no builds to limit: Limits is skipped and keeps the Settings defaults.
     if r.clicked() {
         app.choose_backend(None);
@@ -414,9 +406,7 @@ fn option_row(ui: &mut Ui, icon: &str, title: &str, sub: &str, on: bool) -> egui
     let t = Tokens::get(ui.ctx());
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 64.0), egui::Sense::click());
-    let h = widgets::hover_t(ui, &resp);
-    let fill = if on { t.accent_soft } else { theme::mix(t.card, t.raised, h) };
-    let stroke = if on { egui::Stroke::new(1.0, t.accent) } else { egui::Stroke::new(1.0, theme::mix(t.card_border, t.field_border, h)) };
+    let (fill, stroke) = widgets::choice_look(ui, &resp, on);
     ui.painter().rect(rect, t.radius_lg, fill, stroke, egui::StrokeKind::Inside);
     let ir = egui::Rect::from_min_size(rect.min + Vec2::new(14.0, 12.0), Vec2::splat(40.0));
     ui.painter().rect_filled(ir, t.radius, t.raised);
@@ -424,7 +414,13 @@ fn option_row(ui: &mut Ui, icon: &str, title: &str, sub: &str, on: bool) -> egui
     ui.painter().text(egui::pos2(ir.right() + 14.0, rect.top() + 14.0), Align2::LEFT_TOP, tr(title), theme::semibold(theme::BODY), t.text);
     ui.painter().text(egui::pos2(ir.right() + 14.0, rect.top() + 35.0), Align2::LEFT_TOP, tr(sub), egui::FontId::proportional(theme::SMALL), t.text_dim);
     if on {
-        icons::paint(ui, egui::Rect::from_center_size(egui::pos2(rect.right() - 26.0, rect.center().y), Vec2::splat(20.0)), "check", theme::icon::LG, t.accent);
+        icons::paint(
+            ui,
+            egui::Rect::from_center_size(egui::pos2(rect.right() - 26.0, rect.center().y), Vec2::splat(20.0)),
+            crate::icons::Meaning::Chosen.icon(),
+            theme::icon::LG,
+            t.accent_ink,
+        );
     }
     widgets::focus_ring(ui, &resp, rect);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tr(title)));
@@ -471,7 +467,7 @@ fn done(app: &mut CraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(72.0), egui::Sense::hover());
     ui.painter().rect(rect, rect.width() / 2.0, t.accent_soft, egui::Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
-    icons::paint(ui, rect, "check", theme::icon::XXL, t.accent);
+    icons::paint(ui, rect, crate::icons::Meaning::Passed.icon(), theme::icon::XXL, t.accent);
     ui.add_space(theme::space::LG);
     ui.label(theme::heading(tr("You're all set"), theme::TITLE));
     ui.add_space(theme::space::SM);

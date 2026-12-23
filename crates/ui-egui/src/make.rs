@@ -3,6 +3,7 @@
 //! the projects made so far.
 
 use crate::i18n::tr;
+use crate::notice::Notice;
 use crate::state::{MakeDraft, Screen};
 use crate::theme::{self, Tokens};
 use crate::{CraftApp, Pick, icons, widgets};
@@ -453,10 +454,8 @@ fn choose_target(app: &mut CraftApp, ui: &mut Ui) {
         // Say what's wrong right under the field, once something has been typed.
         if let Some(problem) = url_problem(&m.url) {
             ui.add_space(theme::space::XS);
-            ui.horizontal(|ui| {
-                icons::show(ui, "triangle-alert", theme::icon::MD, t.danger);
-                ui.label(RichText::new(tr(problem)).color(t.danger).size(theme::BODY));
-            });
+            let words = tr(problem);
+            ui.allocate_ui(Vec2::new(520.0, 0.0), |ui| Notice::danger(&words).show(ui));
         }
     }
     let m = &app.state.make;
@@ -588,13 +587,12 @@ fn look_inside(app: &mut CraftApp, ui: &mut Ui) {
     }
     if app.settings.deep_mode && app.ghidra_missing() {
         ui.add_space(theme::space::SM);
-        ui.horizontal(|ui| {
-            icons::show(ui, "triangle-alert", theme::icon::MD, t.warning);
-            ui.label(RichText::new(tr("Ghidra isn't on this computer yet, so the built-in decompiler stands in.")).size(theme::SMALL).color(t.text_dim));
-            if app.ghidra.job.is_none() && widgets::secondary(ui, Some("download"), "Get Ghidra").clicked() {
-                app.state.modal = Some(crate::state::Modal::Ghidra);
-            }
-        });
+        let words = tr("Ghidra isn't on this computer yet, so the built-in decompiler stands in.");
+        let notice = Notice::warning(&words);
+        let notice = if app.ghidra.job.is_none() { notice.action(Some("download"), "Get Ghidra") } else { notice };
+        if notice.show(ui).action {
+            app.state.modal = Some(crate::state::Modal::Ghidra);
+        }
     }
 }
 

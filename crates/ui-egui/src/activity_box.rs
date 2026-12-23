@@ -176,7 +176,7 @@ fn toolbar(ui: &mut Ui, rect: egui::Rect, id: Id, look: &mut Look, run: &Rebuild
             popped = r.clicked();
             focused |= r.has_focus();
         }
-        let r = icons::button(ui, "copy", BUTTON, false, "Copy these lines");
+        let r = icons::button(ui, crate::icons::Meaning::Copy.icon(), BUTTON, false, "Copy these lines");
         if r.clicked() {
             ui.ctx().copy_text(as_text(&run.activity_lines(0..run.activity_len())));
         }

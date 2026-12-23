@@ -36,6 +36,7 @@ pub mod menu;
 pub mod model_pick;
 pub mod motion;
 pub mod needs_you;
+pub mod notice;
 pub mod palette;
 pub mod panes;
 pub mod paste;
@@ -81,14 +82,22 @@ pub const USED_ICONS: &[&str] = &[
     "bot",
     "boxes",
     "braces",
+    "cable",
     "check",
     "chevron-down",
     "chevron-right",
+    "chevrons-down-up",
+    "circle-alert",
+    "circle-check",
     "circle-help",
+    "circle-off",
     "circle-stop",
+    "circle-x",
     "clipboard-list",
+    "clock",
     "code",
     "copy",
+    "copy-plus",
     "cpu",
     "database",
     "download",
@@ -96,6 +105,7 @@ pub const USED_ICONS: &[&str] = &[
     "external-link",
     "file",
     "file-code",
+    "film",
     "fingerprint",
     "flask-conical",
     "folder",
@@ -104,27 +114,35 @@ pub const USED_ICONS: &[&str] = &[
     "globe",
     "graduation-cap",
     "hammer",
+    "hand",
     "history",
+    "hourglass",
     "house",
     "info",
     "key-round",
     "layers",
+    "life-buoy",
     "link",
     "list-checks",
     "list-tree",
     "lock",
     "message-square",
     "microscope",
+    "minimize-2",
     "moon",
     "network",
     "package",
+    "pause",
     "pencil",
     "play",
     "plus",
     "puzzle",
     "radar",
     "refresh-cw",
+    "repeat",
     "rocket",
+    "rotate-ccw",
+    "rotate-cw",
     "scan-search",
     "search",
     "send",
@@ -138,6 +156,7 @@ pub const USED_ICONS: &[&str] = &[
     "terminal",
     "trash-2",
     "triangle-alert",
+    "undo-2",
     "upload",
     "user",
     "wand-sparkles",
@@ -1594,24 +1613,27 @@ impl CraftApp {
             _ => "Part of the app is stuck. Restarting clears it, and your work is kept.",
         };
         egui::Panel::top("stuck-banner").frame(egui::Frame::new().fill(t.card).inner_margin(theme::pad::BAR)).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                icons::show(ui, "triangle-alert", crate::theme::icon::MD, t.danger);
-                ui.label(egui::RichText::new(i18n::tr(text)).color(t.text)).on_hover_text(problem.summary.clone());
-                if let Some(path) = &problem.log
-                    && widgets::secondary(ui, None, "Open log").on_hover_text(path.display().to_string()).clicked()
-                {
-                    self.open_log(path);
-                }
-                if widgets::secondary(ui, None, "Restart").clicked() {
-                    match craft_anything_platform::process::start_another_copy() {
-                        Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                        Err(e) => self.toast(e.message, true),
+            let words = i18n::tr(text);
+            // It shows up wherever the keyboard is, so it is said aloud.
+            let shown = notice::Notice::danger(&words).hover(&problem.summary).dismissable().announce().show_with(ui, |ui| {
+                ui.add_space(theme::space::XS);
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(path) = &problem.log
+                        && widgets::secondary(ui, None, "Open log").on_hover_text(path.display().to_string()).clicked()
+                    {
+                        self.open_log(path);
                     }
-                }
-                if widgets::secondary(ui, None, "Dismiss").clicked() {
-                    sync::dismiss(&problem.summary);
-                }
+                    if widgets::secondary(ui, Some(icons::Meaning::Reload.icon()), "Restart").clicked() {
+                        match craft_anything_platform::process::start_another_copy() {
+                            Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                            Err(e) => self.toast(e.message, true),
+                        }
+                    }
+                });
             });
+            if shown.dismissed {
+                sync::dismiss(&problem.summary);
+            }
         });
     }
 
@@ -2881,7 +2903,7 @@ impl CraftApp {
                         .show(ui, |ui| {
                             ui.set_width(inner);
                             ui.horizontal_top(|ui| {
-                                let (icon, col) = if *error { ("triangle-alert", t.danger) } else { ("check", t.success) };
+                                let (icon, col) = if *error { (icons::Meaning::Problem.icon(), t.danger) } else { (icons::Meaning::Passed.icon(), t.success) };
                                 let (mark, _) = ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::hover());
                                 icons::paint(ui, mark, icon, theme::icon::MD, col);
                                 ui.vertical(|ui| {
@@ -2899,7 +2921,7 @@ impl CraftApp {
             });
         for (i, slot) in close_at {
             egui::Area::new(egui::Id::unique(("toast-close", i))).order(egui::Order::Tooltip).fixed_pos(slot.min).show(ctx, |ui| {
-                if icons::button(ui, "x", theme::ControlSize::Small, false, "Dismiss").clicked() {
+                if icons::button(ui, icons::Meaning::Close.icon(), theme::ControlSize::Small, false, "Dismiss").clicked() {
                     dismiss = Some(i);
                 }
             });
@@ -3042,8 +3064,7 @@ pub fn guard<R>(what: &str, f: impl FnOnce() -> R) -> Option<R> {
 pub fn guard_ui(ui: &mut egui::Ui, what: &str, f: impl FnOnce(&mut egui::Ui)) {
     let ok = guard(what, || f(ui)).is_some();
     if !ok {
-        let t = theme::Tokens::get(ui.ctx());
-        ui.colored_label(t.danger, tr("Part of this screen hit a bug and was skipped. Your work is safe."));
+        notice::Notice::danger(&tr("Part of this screen hit a bug and was skipped. Your work is safe.")).show(ui);
     }
 }
 

@@ -146,11 +146,11 @@ fn entry(ui: &mut Ui, t: &Tokens, e: &RawEntry, open: bool) {
         match e.ok {
             // In words, not an icon alone, so a screen reader says it too.
             Some(true) => {
-                icons::show(ui, "check", theme::icon::SM, t.success);
+                icons::show(ui, crate::icons::Meaning::Passed.icon(), theme::icon::SM, t.success);
                 ui.label(RichText::new(tr("succeeded")).color(t.success).size(theme::TINY));
             }
             Some(false) => {
-                icons::show(ui, "triangle-alert", theme::icon::SM, t.danger);
+                icons::show(ui, crate::icons::Meaning::Problem.icon(), theme::icon::SM, t.danger);
                 ui.label(RichText::new(tr("failed")).color(t.danger).size(theme::TINY));
             }
             None => {}
@@ -161,7 +161,7 @@ fn entry(ui: &mut Ui, t: &Tokens, e: &RawEntry, open: bool) {
         if e.cut {
             ui.label(RichText::new(tr("cut to fit")).color(t.text_faint).size(theme::TINY));
         }
-        if icons::button(ui, "copy", theme::ControlSize::Small, false, "Copy this entry").clicked() {
+        if icons::button(ui, crate::icons::Meaning::Copy.icon(), theme::ControlSize::Small, false, "Copy this entry").clicked() {
             ui.ctx().copy_text(e.text.clone());
         }
     });
