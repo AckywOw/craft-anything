@@ -2023,12 +2023,14 @@ fn the_make_mode_switch_stays_inside_the_narrowest_window() {
 }
 
 /// A project in `projects` that was built before: one checked round per entry of `minutes`, each
-/// reporting `cost` (the coding agent's own estimate) when there is one.
+/// run by `ran_by` (none: recorded before rounds kept it) and reporting `cost` (the coding agent's
+/// own estimate) when there is one. `builder` is the one the person picked (none: Automatic).
 fn built_before(
     projects: &std::path::Path,
     name: &str,
     target: craft_anything_engine::workspace::TargetRef,
     builder: Option<&str>,
+    ran_by: Option<&str>,
     minutes: &[u64],
     cost: Option<f64>,
 ) {
@@ -2054,6 +2056,7 @@ fn built_before(
             check: None,
             changes: None,
             next: Vec::new(),
+            builder: ran_by.map(str::to_string),
         };
         rounds::record(&ws.root, r).unwrap();
         start = ended_ms;
@@ -2071,17 +2074,19 @@ fn estimate_line(h: &Harness<'static, CraftApp>) -> Option<String> {
         .and_then(|n| n.accesskit_node().value())
 }
 
-/// A demo app on Make whose projects folder holds earlier builds: two websites (one by the
-/// builder "Claude", one by the default builder of its time) that reported a cost, and one thing
-/// made from scratch that reported none. A second AI, "Other", can be chosen to build.
+/// A demo app on Make whose projects folder holds earlier builds: three websites that reported a
+/// cost (one the person had Claude build, recorded before rounds named their builder; one left on
+/// Automatic whose rounds Claude ran; one whose rounds Codex ran), and one thing made from scratch
+/// that reported none. A second AI, "Other", can be chosen to build.
 fn make_with_history() -> CraftApp {
     use craft_anything_engine::workspace::TargetRef;
     let engine = demo::engine(Mode::Beginner, true);
     let projects = engine.session().settings.projects_dir();
     let site = || TargetRef::Website { url: "https://example.com".into() };
-    built_before(&projects, "Bakery", site(), Some("Claude"), &[30, 20], Some(1.2));
-    built_before(&projects, "Florist", site(), None, &[90], Some(4.0));
-    built_before(&projects, "Snake", TargetRef::None, None, &[15], None);
+    built_before(&projects, "Bakery", site(), Some("Claude"), None, &[30, 20], Some(1.2));
+    built_before(&projects, "Florist", site(), None, Some("Claude"), &[90], Some(4.0));
+    built_before(&projects, "Bistro", site(), None, Some("Codex"), &[60], Some(2.0));
+    built_before(&projects, "Snake", TargetRef::None, None, None, &[15], None);
     let mut a = demo::app(engine);
     a.backends.push(BackendConfig {
         name: "Other".into(),
@@ -2114,15 +2119,20 @@ fn make_estimates_a_build_from_earlier_builds_and_follows_the_choices() {
     let website = estimate_line(&h).expect("an estimate for a website");
     assert_ne!(website, fresh, "another kind, another estimate");
     assert!(label_with(&h, "about $").is_some(), "the websites reported a cost");
+    // Left on Automatic, it asks for the AI Automatic builds with (Claude): the website the person
+    // had Claude build and the one Automatic built with Claude, not Codex's.
+    assert!(h.state().state.make.ai.is_none(), "Make is on Automatic");
     let by_claude = label_with(&h, "earlier website build").expect("the basis");
-    assert!(by_claude.contains("Claude"), "the default builder is Claude, which built one of them: {by_claude}");
+    assert!(by_claude.contains("2 earlier") && by_claude.contains("Claude"), "Claude's two websites: {by_claude}");
 
-    // Another builder: none of the websites was built by it, so every website build counts.
+    // Another builder: none of the websites was built by it, so every website build counts, and
+    // no builder is named.
     h.state_mut().state.make.ai = Some("Other".into());
     settle(&mut h);
     let any_builder = label_with(&h, "earlier website build").expect("the basis");
     assert_ne!(any_builder, by_claude, "another builder, another basis");
-    assert!(!any_builder.contains("Other"), "no website was built with Other: {any_builder}");
+    assert!(any_builder.contains("3 earlier"), "every website: {any_builder}");
+    assert!(!any_builder.contains("Other") && !any_builder.contains("Claude") && !any_builder.contains("Codex"), "{any_builder}");
 }
 
 /// With nothing built on this computer there is no estimate, and no number pretends to be one.
@@ -7693,6 +7703,7 @@ mod side_tabs {
                 check: check.map(|round| RoundCheck { round, reused: false, results: Vec::new() }),
                 changes,
                 next: Vec::new(),
+                builder: None,
             };
             let item = |text: &str, matched| ChangeItem { text: text.into(), files: vec!["src".into()], matched };
             let checked =

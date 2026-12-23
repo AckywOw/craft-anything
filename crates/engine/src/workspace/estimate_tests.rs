@@ -20,7 +20,13 @@ fn round(start: u64, minutes: u64, ended: RoundEnd, cost: Option<(f64, bool)>) -
         check: None,
         changes: None,
         next: Vec::new(),
+        builder: None,
     }
+}
+
+/// [`round`], its builder turns run by `builder`.
+fn by(builder: &str, start: u64) -> RoundRecord {
+    RoundRecord { builder: Some(builder.into()), ..round(start, 10, RoundEnd::Checked, None) }
 }
 
 fn build(kind: MadeKind, builder: Option<&str>, minutes: u64, cost: Option<f64>) -> PastBuild {
@@ -103,11 +109,11 @@ fn a_build_sums_its_rounds_and_needs_one_that_ran_to_its_check() {
     assert!(PastBuild::of(MadeKind::App, None, &failed).is_none(), "nothing ran to its check");
     let mut rounds = failed.to_vec();
     rounds.push(round(MIN * 40, 20, RoundEnd::Checked, Some((2.0, true))));
-    let b = PastBuild::of(MadeKind::App, Some(" Claude Code ".into()), &rounds).unwrap();
+    let b = PastBuild::of(MadeKind::App, Some(" Claude Code "), &rounds).unwrap();
     assert!(b.time_ms > 20 * MIN, "every round's time counts, the failed one's too");
     assert!(b.cost_usd.unwrap() > 2.0, "the cost of every round that reported one");
     assert_eq!(b.builder.as_deref(), Some("Claude Code"));
-    assert!(PastBuild::of(MadeKind::App, Some("  ".into()), &rounds).unwrap().builder.is_none(), "a blank name is no builder");
+    assert!(PastBuild::of(MadeKind::App, Some("  "), &rounds).unwrap().builder.is_none(), "a blank name is no builder");
 }
 
 #[test]
@@ -198,4 +204,25 @@ fn a_projects_kind_comes_from_what_it_recorded() {
     assert_eq!(MadeKind::of(&ws.manifest), MadeKind::Fresh);
     ws.manifest.app_in_root = true;
     assert_eq!(MadeKind::of(&ws.manifest), MadeKind::Own);
+}
+
+#[test]
+fn a_builds_builder_is_the_one_that_ran_most_of_its_rounds_else_the_projects() {
+    let most = [by("Claude Code", 0), by("Claude Code", MIN * 20), by("Codex", MIN * 40)];
+    assert_eq!(PastBuild::of(MadeKind::App, Some("Codex"), &most).unwrap().builder.as_deref(), Some("Claude Code"), "the rounds say who built it");
+    let tie = [by("Claude Code", 0), by("Codex", MIN * 20)];
+    assert_eq!(PastBuild::builder_of(&tie).as_deref(), Some("Codex"), "a tie goes to the one that ran the latest round");
+    let before = [round(0, 10, RoundEnd::Checked, None)];
+    assert_eq!(PastBuild::of(MadeKind::App, Some("Codex"), &before).unwrap().builder.as_deref(), Some("Codex"), "rounds from before: the project's choice");
+    assert!(PastBuild::of(MadeKind::App, None, &before).unwrap().builder.is_none());
+}
+
+#[test]
+fn a_build_left_on_automatic_counts_for_the_builder_that_ran_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = project(dir.path(), "Site", TargetRef::Website { url: "https://example.com".into() });
+    assert!(ws.manifest.builder.is_none(), "Automatic: the project names no builder");
+    rounds::record(&ws.root, by("Claude Code", 0)).unwrap();
+    let e = History::gather(&[ws]).estimate(MadeKind::Website, Some("Claude Code"));
+    assert_eq!(e.found.map(|f| f.basis), Some(Basis::KindAndBuilder));
 }

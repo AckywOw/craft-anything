@@ -81,7 +81,8 @@ pub fn draft_kind(kinds: &craft_anything_ai::rebuild::KindRegistry, d: &MakeDraf
     }
 }
 
-/// What Make would build now: its kind, and the AI chosen or the one that builds by default.
+/// What Make would build now: its kind, and the AI chosen or, on Automatic, the one Automatic
+/// builds with (shown in brackets), which past rounds record by the same name.
 pub fn asked(app: &CraftApp) -> Asked {
     let d = &app.state.make;
     Asked { kind: draft_kind(&app.kinds, d), builder: d.ai.clone().filter(|a| !a.is_empty()).or_else(|| app.default_builder()) }
@@ -107,7 +108,7 @@ fn request(app: &mut CraftApp, asked: &Asked) {
 /// The words of an estimate, worked out apart from drawing so they can be tested.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Words {
-    /// "Usually 40m 00s – 1h 20m", the cost (or why it isn't known), and what it rests on.
+    /// "Usually 40m – 1h 20m", the cost (or why it isn't known), and what it rests on.
     Found { time: String, cost: Cost, basis: String, notes: Vec<String> },
     /// Nothing to go on: one line, no numbers.
     None(String),

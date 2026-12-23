@@ -103,3 +103,16 @@ fn only_the_newest_requests_answer_is_kept() {
     assert!(matches!(me.answer_for(&asked), Some(Ok(_))));
     assert!(me.answer_for(&Asked { kind: MadeKind::Game, builder: None }).is_none(), "not shown for another choice");
 }
+
+#[test]
+fn the_builder_is_named_only_when_the_estimate_rests_on_its_builds() {
+    let basis_for = |b: Basis| match words(&found(b, 3, None), MadeKind::Website, Some("Claude Code")) {
+        Words::Found { basis, .. } => basis,
+        Words::None(line) => panic!("{line}"),
+    };
+    assert!(basis_for(Basis::KindAndBuilder).contains("Claude Code"));
+    for wider in [Basis::Kind, Basis::Any] {
+        let basis = basis_for(wider);
+        assert!(!basis.contains("Claude Code"), "these builds weren't all by it: {basis}");
+    }
+}

@@ -819,11 +819,9 @@ fn estimate_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn
             let projects = engine.session().settings.projects_dir();
             let _ = std::fs::create_dir_all(&projects);
             for (i, (minutes, cost)) in builds.into_iter().enumerate() {
-                let Ok(mut ws) = Workspace::create(&projects, &format!("Site {i}"), "Recreate it", TargetRef::Website { url: "https://example.com".into() })
-                else {
+                let Ok(ws) = Workspace::create(&projects, &format!("Site {i}"), "Recreate it", TargetRef::Website { url: "https://example.com".into() }) else {
                     continue;
                 };
-                let _ = ws.set_person(|m| m.builder = Some("Claude".into()));
                 let mut usage = RoundUsage::default();
                 usage.add_turn(400_000, 20_000, false, cost, true);
                 let r = RoundRecord {
@@ -838,6 +836,7 @@ fn estimate_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn
                     check: None,
                     changes: None,
                     next: Vec::new(),
+                    builder: Some("Claude".into()),
                 };
                 let _ = rounds::record(&ws.root, r);
             }
@@ -937,6 +936,7 @@ fn rounds_project(root: &std::path::Path, pictures: bool) -> Option<craft_anythi
         check: check.map(|round| RoundCheck { round, reused: false, results: Vec::new() }),
         changes,
         next: Vec::new(),
+        builder: None,
     };
     let first = ChangeList {
         items: vec![

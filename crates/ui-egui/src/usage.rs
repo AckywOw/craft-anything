@@ -201,10 +201,20 @@ pub fn cost_range_words(low: f64, high: f64) -> String {
     if low == high { trf("about ${n}", &[("n", &low)]) } else { trf("about ${low} – ${high}", &[("low", &low), ("high", &high)]) }
 }
 
-/// "40m 00s – 1h 20m", or [`duration_words`] when the two times show the same.
+/// A rough time or a range of them: "40m – 1h 20m", one time when both ends show the same. Once
+/// either end is a minute or more both are in whole minutes (to the nearest), since seconds in an
+/// estimate are noise; under a minute, in seconds. The exact time spent is [`duration_words`].
 pub fn duration_range_words(low: Duration, high: Duration) -> String {
-    let (low, high) = (duration_words(low), duration_words(high));
+    let minutes = low.max(high).as_secs() >= 60;
+    let words = |d: Duration| if minutes { whole_minutes(d) } else { duration_words(d) };
+    let (low, high) = (words(low), words(high));
     if low == high { low } else { format!("{low} – {high}") }
+}
+
+/// "42m", "1h 20m": to the nearest minute, and at least one.
+fn whole_minutes(d: Duration) -> String {
+    let m = ((d.as_secs() + 30) / 60).max(1);
+    if m < 60 { format!("{m}m") } else { format!("{}h {:02}m", m / 60, m % 60) }
 }
 
 /// Below this, a difference between two amounts is rounding, not money.
@@ -558,5 +568,20 @@ mod tests {
         assert_eq!(duration_words(Duration::from_secs(45)), "45s");
         assert_eq!(duration_words(Duration::from_secs(725)), "12m 05s");
         assert_eq!(duration_words(Duration::from_secs(3840)), "1h 04m");
+    }
+
+    /// An estimate's times have no seconds once either end is a minute or more; under a minute,
+    /// seconds are all there is. The exact time spent keeps its seconds.
+    #[test]
+    fn rough_times_drop_seconds_from_a_minute_up() {
+        let secs = Duration::from_secs;
+        let has_seconds = |w: &str| w.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part.ends_with('s') && part.len() > 1);
+        for (low, high) in [(2_520, 4_800), (2_530, 2_530), (45, 125), (59, 61), (3_599, 3_601)] {
+            let words = duration_range_words(secs(low), secs(high));
+            assert!(!has_seconds(&words), "{low}s–{high}s: {words}");
+        }
+        assert!(has_seconds(&duration_range_words(secs(20), secs(45))), "under a minute, in seconds");
+        assert!(has_seconds(&duration_words(secs(2_520))), "the exact figure keeps its seconds");
+        assert_ne!(duration_range_words(secs(2_520), secs(4_800)), duration_range_words(secs(2_520), secs(2_520)), "a range is still a range");
     }
 }

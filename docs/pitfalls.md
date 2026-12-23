@@ -293,6 +293,13 @@ Set a person's field in a fixture with `Workspace::set_person`, and read a label
 kittest tree from its `value` (an egui label has no accessible `label`), limited to
 `Role::Label`, since each of its text runs carries the same words.
 
+**Rust edited through a PowerShell double-quoted string.** Doc comments written into a file from
+a `"…"` string lost their code marks: in PowerShell a backtick escapes the next character, so
+`` `rounds` `` became a carriage return and "ounds", `` `builder` `` a backspace and "uilder",
+and `` `name` `` a line break. rustc refused the bare CR; the other marks vanished silently.
+Write Rust through the Edit tool, a single-quoted here-string or a script file, never a
+double-quoted PowerShell string.
+
 ## Building and running
 
 **A documentation edit rebuilt dependencies in a separate cache.** A sequential review follow-up

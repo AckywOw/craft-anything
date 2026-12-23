@@ -19,6 +19,7 @@ fn record(round: u32, started_ms: u64, files: Option<u32>, check_round: Option<u
         check: check_round.map(|r| RoundCheck { round: r, reused: false, results: Vec::new() }),
         changes: None,
         next: Vec::new(),
+        builder: None,
     }
 }
 

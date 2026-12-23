@@ -450,6 +450,23 @@ fn a_rounds_file_saved_before_next_requests_were_kept_still_opens() {
     assert!(!std::fs::read_to_string(ws.root.join(ROUNDS_FILE)).unwrap().contains("\"next\""), "no empty field written");
 }
 
+#[test]
+fn a_round_keeps_the_builder_that_ran_it_and_older_files_still_open() {
+    let (_d, ws) = project();
+    let v1 = r#"{"version":1,"next_round":2,"rounds":[{"round":1,"started_ms":1,"ended_ms":2,"ended":{"how":"checked"},"builder_worked":true,
+        "usage":{"turns":1},"files":null,"check":null,"changes":null}]}"#;
+    std::fs::write(ws.root.join(ROUNDS_FILE), v1).unwrap();
+    assert!(read(&ws.root).unwrap()[0].builder.is_none(), "saved before it was kept: not known");
+    let r = record(&ws.root, OpenRound::start(&ws, &CancelToken::default()).by(" Claude Code ").finish(&ws, RoundEnd::Checked, None, &CancelToken::default()))
+        .unwrap();
+    assert_eq!(r.builder.as_deref(), Some("Claude Code"));
+    assert_eq!(read(&ws.root).unwrap().last().and_then(|r| r.builder.clone()).as_deref(), Some("Claude Code"), "saved with the round");
+    let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(ws.root.join(ROUNDS_FILE)).unwrap()).unwrap();
+    assert_eq!(doc["version"], ROUNDS_VERSION, "the file keeps its version");
+    let check_only = OpenRound::check_only().finish(&ws, RoundEnd::Stopped, None, &CancelToken::default());
+    assert!(check_only.builder.is_none(), "no builder turn, no builder");
+}
+
 fn check_with(round: u32, claims: Vec<crate::workspace::Claim>) -> CheckResult {
     CheckResult { claims, ..CheckResult::new(CheckResult::WEB_VISUAL, round, true, "compared") }
 }

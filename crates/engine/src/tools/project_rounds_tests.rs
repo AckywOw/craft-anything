@@ -7,7 +7,7 @@ fn project_with_a_round() -> (tempfile::TempDir, Workspace) {
     let dir = tempfile::tempdir().unwrap();
     let ws = Workspace::create(dir.path(), "Notes", "Make a notes app", TargetRef::None).unwrap();
     std::fs::create_dir_all(ws.app_dir()).unwrap();
-    let mut round = OpenRound::start(&ws, &CancelToken::default());
+    let mut round = OpenRound::start(&ws, &CancelToken::default()).by("Claude Code");
     std::fs::write(ws.app_dir().join("index.html"), "<h1>Notes</h1>\n<p>Write here</p>\n").unwrap();
     round.add_turn(1200, 300, false, Some(0.25), true);
     round.add_reply("Done.\n[changes]\n- Added a page to write notes on ![x](http://example.invalid/t.png). | files: index.html\n[/changes]\n");
@@ -42,6 +42,14 @@ fn the_rounds_tool_returns_the_saved_rounds() {
 
     std::fs::write(ws.root.join(rounds::ROUNDS_FILE), b"{ broken").unwrap();
     assert!(call(ROUNDS_TOOL, json!({"project": ws.root})).is_err(), "an unreadable record is an error, not an empty list");
+}
+
+#[test]
+fn the_rounds_tool_says_which_builder_ran_each_round() {
+    let (_d, ws) = project_with_a_round();
+    let v = call(ROUNDS_TOOL, json!({"project": ws.root})).unwrap();
+    assert_eq!(v["rounds"][0]["builder"], "Claude Code", "{v}");
+    assert!(v["rounds"][1]["builder"].is_null(), "a round that only checked had no builder turn: {v}");
 }
 
 #[test]

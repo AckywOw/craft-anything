@@ -63,8 +63,8 @@ impl MadeKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PastBuild {
     pub kind: MadeKind,
-    /// The builder the person chose for the project; none: it built with the default of the time,
-    /// which isn't recorded, so it matches no builder.
+    /// The AI that built it ([`PastBuild::builder_of`], else the project's choice); none when
+    /// neither says, so it matches no builder.
     pub builder: Option<String>,
     /// Time from each round's start to its end, added up.
     pub time_ms: u64,
@@ -75,8 +75,9 @@ pub struct PastBuild {
 }
 
 impl PastBuild {
-    /// A project's rounds as one build, or none when no round ran to its check.
-    pub fn of(kind: MadeKind, builder: Option<String>, rounds: &[RoundRecord]) -> Option<PastBuild> {
+    /// A project's rounds as one build, or none when no round ran to its check. `chosen` is the
+    /// builder the project recorded (`craft.json`'s `builder`), used only when no round says.
+    pub fn of(kind: MadeKind, chosen: Option<&str>, rounds: &[RoundRecord]) -> Option<PastBuild> {
         if !rounds.iter().any(|r| r.ended == RoundEnd::Checked) {
             return None;
         }
@@ -84,8 +85,28 @@ impl PastBuild {
         let costs: Vec<&RoundRecord> = rounds.iter().filter(|r| r.usage.cost_usd.is_some()).collect();
         let cost_usd = (!costs.is_empty()).then(|| costs.iter().filter_map(|r| r.usage.cost_usd).sum());
         let billed_usd = costs.iter().map(|r| r.usage.api_billed_usd).sum();
-        let builder = builder.map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
+        let builder = PastBuild::builder_of(rounds).or_else(|| chosen.map(str::trim).filter(|b| !b.is_empty()).map(str::to_string));
         Some(PastBuild { kind, builder, time_ms, cost_usd, billed_usd })
+    }
+
+    /// The builder that ran the most of `rounds` (rounds record it from now on); with a tie, the
+    /// one that ran the latest of them. None when no round records one: a project built before
+    /// rounds kept it.
+    pub fn builder_of(rounds: &[RoundRecord]) -> Option<String> {
+        let mut counts: Vec<(&str, usize, usize)> = Vec::new();
+        for (at, name) in rounds.iter().enumerate().filter_map(|(at, r)| Some((at, r.builder.as_deref()?.trim()))) {
+            if name.is_empty() {
+                continue;
+            }
+            match counts.iter_mut().find(|(n, ..)| *n == name) {
+                Some((_, count, last)) => {
+                    *count += 1;
+                    *last = at;
+                }
+                None => counts.push((name, 1, at)),
+            }
+        }
+        counts.into_iter().max_by_key(|&(_, count, last)| (count, last)).map(|(name, ..)| name.to_string())
     }
 }
 
@@ -185,7 +206,7 @@ impl History {
             match rounds::read(&ws.root) {
                 Ok(all) => {
                     h.projects_read += 1;
-                    h.builds.extend(PastBuild::of(MadeKind::of(&ws.manifest), ws.manifest.builder.clone(), &all));
+                    h.builds.extend(PastBuild::of(MadeKind::of(&ws.manifest), ws.manifest.builder.as_deref(), &all));
                 }
                 Err(_) => h.skipped += 1,
             }
