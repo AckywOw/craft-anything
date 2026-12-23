@@ -113,6 +113,58 @@ impl ReduceMotion {
     }
 }
 
+/// How the desktop app tells the person about something while they're away from it (Settings ›
+/// General › Tell me when it needs me). The words in config.toml are `off`, `flash` and `notify`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TellBy {
+    /// Nothing is said.
+    Off,
+    /// The app's button in the taskbar (or its icon in the dock) flashes.
+    Flash,
+    /// It flashes, and the system shows a notification where it can.
+    Notify,
+}
+
+impl TellBy {
+    /// Every choice, in the order Settings lists them.
+    pub const ALL: [TellBy; 3] = [TellBy::Off, TellBy::Flash, TellBy::Notify];
+
+    /// Its word in config.toml and `settings_set`.
+    pub fn name(self) -> &'static str {
+        match self {
+            TellBy::Off => "off",
+            TellBy::Flash => "flash",
+            TellBy::Notify => "notify",
+        }
+    }
+}
+
+/// What the desktop app tells the person about while they're away, each its own way (`[tell]`).
+/// A config.toml from before these were settings has none and gets what the app always did: a
+/// flash and a notification for everything but a build that seems stuck, which gets a flash (it
+/// was told before only in the side panel).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TellSettings {
+    /// A build's question or approval is waiting for the person.
+    pub needs_answer: TellBy,
+    /// A build finished: it's ready.
+    pub finished: TellBy,
+    /// A build stopped with a problem, or at one of its limits.
+    pub failed: TellBy,
+    /// Nothing has been heard from a build's builder for a while.
+    pub stuck: TellBy,
+    /// An answer on the Ask screen is ready, or ended with an error.
+    pub answer: TellBy,
+}
+
+impl Default for TellSettings {
+    fn default() -> Self {
+        TellSettings { needs_answer: TellBy::Notify, finished: TellBy::Notify, failed: TellBy::Notify, stuck: TellBy::Flash, answer: TellBy::Notify }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GhidraSettings {
@@ -228,6 +280,8 @@ pub struct Settings {
     /// The requests carry no personal information, but their servers see network metadata such as the
     /// public IP address; a failure is silent.
     pub check_for_updates: bool,
+    /// What the desktop app tells the person about while they're away, and how.
+    pub tell: TellSettings,
     /// Recently opened projects and targets.
     pub recent: Vec<PathBuf>,
     /// Where new projects are created; `None` = `Documents/Craft Anything`.
@@ -523,6 +577,7 @@ impl Default for Settings {
             questions: None,
             runtime_study: false,
             check_for_updates: true,
+            tell: TellSettings::default(),
             recent: Vec::new(),
             projects_dir: None,
             project_folders: Vec::new(),

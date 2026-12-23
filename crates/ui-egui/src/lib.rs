@@ -54,6 +54,7 @@ pub mod settings_ui;
 pub mod sidebar;
 pub mod slash;
 pub mod state;
+pub mod tell;
 pub mod theme;
 pub mod titlebar;
 pub mod try_next;
@@ -806,12 +807,14 @@ pub struct CraftApp {
     pub asking: std::collections::HashSet<PathBuf>,
     /// Projects whose Pause was pressed and whose build hasn't stopped yet (#551).
     pub pausing: std::collections::HashSet<PathBuf>,
-    /// A build asked something since the last frame: the taskbar flashes if the window is behind.
-    attention: bool,
-    /// What to say in a system notification, one line each, at the next tick.
-    notices: Vec<String>,
-    /// Show that as a system notification too. The desktop app turns it on; tests don't.
-    pub system_notices: bool,
+    /// What happened since the last frame that the person may want to be told about while they're
+    /// away (`tell`): told, each the way its setting says, at the next tick.
+    notices: Vec<tell::Told>,
+    /// How system notifications are shown. The desktop app uses the system's; tests and the
+    /// snapshot examples a stand-in, or none.
+    pub notifier: tell::Notifier,
+    /// Running builds whose stall was told.
+    stalls: tell::Stalls,
     /// The answer being worked on reported an error.
     chat_failed: bool,
     /// The person stopped the answer being worked on.
@@ -972,9 +975,9 @@ impl CraftApp {
             pausing: Default::default(),
             pending_consent: Default::default(),
             next_consent: 1,
-            attention: false,
             notices: Vec::new(),
-            system_notices: false,
+            notifier: Default::default(),
+            stalls: Default::default(),
             chat_failed: false,
             chat_stopped: false,
             chat_pending: 0,
@@ -2082,7 +2085,7 @@ impl CraftApp {
                     self.chat_pending = self.chat_pending.saturating_sub(1);
                     // Nothing to say about one the person stopped: they're here.
                     if !std::mem::take(&mut self.chat_stopped) {
-                        self.notices.push(if failed { i18n::tr("The answer ended with an error.") } else { i18n::tr("The answer is ready.") });
+                        self.notices.push(tell::Told::answer(failed));
                     }
                     self.session_usage.tokens_incomplete |= tokens_unknown;
                     self.session_usage.add_turn(input_tokens, output_tokens, cost_usd, cost_is_estimate);
@@ -2742,15 +2745,14 @@ impl CraftApp {
         }
         self.read_facts(ctx);
         self.flush_settings(ctx);
-        // Work ended or a question came while the window is behind others: flash it in the taskbar,
-        // and say what happened.
-        let (asked, mut notices) = (std::mem::take(&mut self.attention), std::mem::take(&mut self.notices));
-        if (asked || !notices.is_empty()) && !ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
+        // Work ended, a question came or a build went quiet while the window is behind others:
+        // flash it in the taskbar, and say what happened, each the way the person chose.
+        self.watch_stalls();
+        if self.tell(ctx.input(|i| i.viewport().focused.unwrap_or(true))) {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
-            notices.dedup();
-            if self.system_notices && !notices.is_empty() {
-                craft_anything_platform::notify::show(notices.join("\n"));
-            }
+        }
+        if self.notifier.poll() {
+            ctx.request_repaint_after(Duration::from_millis(250));
         }
         self.refresh_view();
         // A busy session needs another snapshot attempt even when the workbench is empty.
@@ -4126,7 +4128,7 @@ mod notice_tests {
         app.conversation = Some(Box::new(Answer(vec![vec![done]])));
         app.send("again", false);
         app.poll_conversation();
-        assert_eq!(app.notices, vec![i18n::tr("The answer is ready.")]);
+        assert_eq!(app.notices, vec![tell::Told::answer(false)]);
     }
 
     #[test]

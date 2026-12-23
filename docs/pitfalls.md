@@ -99,6 +99,17 @@ takes a frame to press and one to let go), past egui's 0.3 s double-click limit,
 never ran and the code looked broken. A test of a double-click needs a harness whose step is
 short (`with_step_dt(0.05)`), and its waits counted in enough steps for any slide to finish.
 
+**A click in the Settings dialog that a test never made.** kittest's `click()` on a segment in
+Settings, scrolled into view, changed nothing: a control inside an `egui::Modal` takes a click
+only once the pointer has been over it for a frame, as a mouse is. `hover()`, run a step or two,
+then `click()`; the same holds for the snapshot example's scenes that press a dialog's button.
+
+**A project status label listed as awaiting translation.** `cargo xtask i18n-coverage` sees only
+string literals inside `tr`, `trf` and the listed widget calls. A sidebar status such as "May be
+stuck" comes from `make::status_of` and is translated as `tr(label)`, so the check can't see it
+and refuses it in `awaiting.txt` ("isn't shown anywhere"). Leave such labels out of that list, as
+"Needs you" and "Interrupted" are; they show in English until storytold/craft-i18n adds them.
+
 **Invalid-byte filename fixtures gated only on Unix.** `cfg(unix)` includes Apple targets,
 where APFS rejects the fixture names before their assertions run. Keep filesystem tests that
 require invalid UTF-8 names off Apple targets, while retaining iterator-only coverage on Unix.

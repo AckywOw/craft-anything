@@ -223,7 +223,6 @@ A build stops and asks once API keys were billed this much for it. Only builds b
 Saving the last change…
 The answer is ready.
 The answer ended with an error.
-{name}: the builder has a question for you.
 {name}: the work is done.
 {name}: the build stopped and needs you.
 {builder} isn't billed to an API key, so its builds don't count against this limit.
@@ -461,3 +460,20 @@ up to {n} rounds
 Limits: {rounds}; it stops to ask once API keys are billed {amount}.
 Limits: {rounds}; no spending limit.
 Change limits
+Tell me when it needs me
+It needs an answer or an approval
+A build finishes
+A build stops with a problem
+A build seems stuck
+Flash
+Notify
+This system can't show notifications from Craft Anything, so it only flashes its icon in the taskbar or dock.
+The last notification couldn't be shown, so Notify may only flash. Check that the system allows notifications from Windows PowerShell, which shows them, then send a test.
+Only while the window is behind others. Flash makes its icon in the taskbar blink; Notify also shows a system notification that says what happened and the project's name, nothing else.
+Send a test notification
+The test notification was sent. If it didn't appear, the system's settings may keep it quiet.
+The test notification couldn't be shown. Check that the system allows notifications from Windows PowerShell, which shows them.
+This is how Craft Anything tells you something while you're away.
+{name}: the builder needs your answer or approval.
+{name}: nothing heard from the builder for a while. It may be stuck.
+An answer is ready

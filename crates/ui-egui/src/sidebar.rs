@@ -93,7 +93,7 @@ fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
             let m = &ws.manifest;
             let (label, fg, _) = status_shown(app, ws, &t);
             // What needs the person is said in words, not only a dot.
-            let urgent = matches!(label, "Needs you" | "Interrupted");
+            let urgent = matches!(label, "Needs you" | "Interrupted" | "May be stuck");
             let r = row(ui, crate::make::project_icon(m), &m.name, Some((fg, label, urgent)), open_root.as_ref() == Some(&ws.root)).on_hover_text(format!(
                 "{} · {}",
                 m.request,
@@ -206,7 +206,7 @@ fn row_with(ui: &mut Ui, icon: &str, label: &str, status: Option<(egui::Color32,
     match (pill, status) {
         (Some((color, g)), _) => {
             let r = egui::Rect::from_min_size(egui::pos2(rect.right() - 10.0 - g.size().x - 12.0, rect.center().y - 10.0), Vec2::new(g.size().x + 12.0, 20.0));
-            // What needs the person (Needs you, Interrupted) is said in the warning colour.
+            // What needs the person (Needs you, Interrupted, May be stuck) is said in the warning colour.
             ui.painter().rect_filled(r, r.height() / 2.0, t.warning_soft);
             ui.painter().galley(r.center() - g.size() / 2.0, g, color);
         }

@@ -703,11 +703,20 @@ pub fn status_of(app: &CraftApp, ws: &craft_anything_engine::workspace::Workspac
         ("Needs you", Status::NeedsYou)
     } else if app.runs.position(&ws.root).is_some() {
         ("Waiting", s)
+    } else if stuck(app, &ws.root) {
+        ("May be stuck", Status::NeedsYou)
     } else if crate::project::interrupted(app, ws) {
         ("Interrupted", Status::NeedsYou)
     } else {
         (s.label(), s)
     }
+}
+
+/// `root`'s build is running and has said nothing for a while: the side panel's measure, which
+/// `watch_stalls` tells too. It clears once the builder is heard from.
+pub(crate) fn stuck(app: &CraftApp, root: &std::path::Path) -> bool {
+    let quiet = app.runs.get(root).filter(|r| r.is_running()).map(craft_anything_ai::rebuild::RebuildRun::quiet_for);
+    crate::project_side::stalled(quiet, app.stall_after, app.asking.contains(root))
 }
 
 pub fn status_colors(t: &Tokens, s: Status) -> (egui::Color32, egui::Color32) {
