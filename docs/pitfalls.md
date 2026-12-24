@@ -1527,6 +1527,13 @@ out the right-hand parts first, then give the text what is left (`TextWrapping::
 or `Label::truncate` in a `ui.scope` with `set_max_width`), keep its whole words as its name and its
 tooltip, and test that the rects never meet.
 
+**A compact view of an approval that drops what is being approved.** "Needs you" drew an
+approval's title and the one field it could pick out of a JSON input (the path, the command), and
+replaced the feed's card, whose Details held the rest, with a one-line row; a file's content, the
+spending limit's sum and a tool's reason for consent could no longer be seen before Allow. A new
+place to answer a request shows at least all its old place showed: plain words visible, a long
+input under a named disclosure, and a test that every kind of request's words reach the person.
+
 ## Agent tooling
 
 **A tool that loosens what the person allows took any caller's word.** `project_approvals_set`

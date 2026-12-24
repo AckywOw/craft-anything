@@ -201,6 +201,38 @@ pub fn subject(r: &Request) -> Option<String> {
         .map(str::to_string)
 }
 
+/// What an approval's details add to its title and [`subject`], as its entry shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Body<'a> {
+    /// Nothing: no details, or only the one field the subject already shows.
+    Nothing,
+    /// Plain words (the spending limit's sum and what Allow does, a tool's reason for consent):
+    /// shown as they are, with nothing to open.
+    Words(&'a str),
+    /// The action's whole input (a file's content, an edit's old and new text, a command's
+    /// options): under a "Details" disclosure, as the feed's card has it.
+    Details(&'a str),
+}
+
+/// What an approval's details add to its title and [`subject`]. Nothing the engine posts is left
+/// out: an approval is never allowed on less than its card in the feed shows.
+pub fn body(r: &Request) -> Body<'_> {
+    let detail = r.detail.trim();
+    if detail.is_empty() {
+        return Body::Nothing;
+    }
+    match serde_json::from_str::<serde_json::Value>(detail) {
+        Ok(serde_json::Value::Object(input)) => {
+            let what = subject(r);
+            let only_the_subject =
+                input.len() == 1 && what.is_some() && input.values().next().and_then(serde_json::Value::as_str).map(str::trim) == what.as_deref();
+            if only_the_subject { Body::Nothing } else { Body::Details(detail) }
+        }
+        // Words that happen to read as JSON (a number, a quoted line) are still words.
+        _ => Body::Words(detail),
+    }
+}
+
 /// An approval the build waits on.
 #[derive(Debug, Clone)]
 pub struct Pending {
@@ -620,8 +652,8 @@ struct EntryState<'a> {
 }
 
 /// One request: a disclosure with its title (the first is open). Under an approval, what exactly
-/// is asked (once), what it does, its risk and the three choices; under a question, its details
-/// and its answers.
+/// is asked (once), the rest of what the request says ([`body`]), what it does, its risk and the
+/// three choices; under a question, its details and its answers.
 fn entry(ui: &mut Ui, root: &std::path::Path, p: &Pending, asked: Asked, e: EntryState, t: &Tokens) -> Option<(String, Answer, String)> {
     let EntryState { first, focus, sending, draft, cuts } = e;
     let r = &p.request;
@@ -674,6 +706,35 @@ fn entry(ui: &mut Ui, root: &std::path::Path, p: &Pending, asked: Asked, e: Entr
                     ui.add(egui::Label::new(RichText::new(what).font(theme::mono(theme::CODE)).color(t.text)).wrap());
                 },
             );
+        }
+        // Everything else the request says, so nothing is allowed on less than its card shows:
+        // plain words as they are, an action's whole input under Details.
+        match body(r) {
+            Body::Nothing => {}
+            Body::Words(words) => {
+                ui.add_space(theme::space::XS);
+                ui.add(egui::Label::new(RichText::new(words).color(t.text)).wrap());
+            }
+            Body::Details(input) => {
+                ui.add_space(theme::space::XS);
+                let header = egui::CollapsingHeader::new(RichText::new(tr("Details")).color(t.text_dim).size(theme::SMALL))
+                    .id_salt(("needs-you details", &p.id))
+                    .icon(widgets::disclosure_icon)
+                    .show_unindented(ui, |ui| {
+                        egui::Frame::new().fill(t.code_bg).stroke(egui::Stroke::new(1.0, t.card_border)).corner_radius(t.r_sm()).inner_margin(theme::pad::CHIP).show(
+                            ui,
+                            |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add(egui::Label::new(RichText::new(input).font(theme::mono(theme::CODE)).color(t.text)).wrap());
+                            },
+                        );
+                    });
+                // egui's header shows no keyboard focus of its own; named with the request, so
+                // each approval's Details can be told apart.
+                widgets::focus_ring(ui, &header.header_response, header.header_response.rect);
+                let name = trf("Details: {request}", &[("request", &title)]);
+                ui.ctx().accesskit_node_builder(header.header_response.id, |n| n.set_label(name));
+            }
         }
         ui.add_space(theme::space::XS);
         cuts.push(ui.min_rect().bottom());
@@ -1215,6 +1276,22 @@ mod tests {
         assert_eq!(subject(&with(r#"{"command": "  "}"#)), None);
     }
 
+    /// What the details add to the subject: plain words as words, an input with more than its
+    /// subject as Details, and nothing only when the subject already says it all.
+    #[test]
+    fn an_approvals_details_are_shown_unless_the_subject_says_them_all() {
+        let with = |detail: &str| Request { detail: detail.into(), ..approval(None) };
+        let words = "API keys have been billed $5.12. Allow to raise the limit to $10.00.";
+        assert_eq!(body(&with(words)), Body::Words(words));
+        assert_eq!(body(&with("42")), Body::Words("42"), "words that parse as a number are words");
+        let write = serde_json::to_string_pretty(&serde_json::json!({ "file_path": "/etc/hosts", "content": "1.2.3.4 x" })).unwrap_or_default();
+        assert_eq!(body(&with(&write)), Body::Details(write.as_str()));
+        let edit = r#"{"file_path": "/etc/hosts", "old_string": "a", "new_string": "b"}"#;
+        assert_eq!(body(&with(edit)), Body::Details(edit));
+        assert_eq!(body(&with("{\n  \"command\": \"curl x\"\n}")), Body::Nothing, "the command alone is its subject");
+        assert_eq!(body(&with("")), Body::Nothing);
+    }
+
     /// The oldest approval comes first, an answered one or a question isn't pending.
     #[test]
     fn what_waits_is_the_unanswered_approvals_then_questions_each_oldest_first() {
@@ -1734,6 +1811,62 @@ mod page_tests {
             .count();
         assert_eq!(shown, 1, "the command, once");
         h.get_by_role_and_label(Role::DisclosureTriangle, "Run a command? curl https://example.com/robots.txt");
+    }
+
+    /// The demo's waiting approval, asking for something else.
+    fn asking(a: &mut CraftApp, title: &str, detail: &str, action: Option<&str>) {
+        a.facts.open_questions.clear();
+        for item in a.state.feed.iter_mut() {
+            if let FeedItem::Ask { request, answer: None, .. } = item {
+                request.title = title.into();
+                request.detail = detail.into();
+                request.action = action.map(Into::into);
+            }
+        }
+    }
+
+    /// Labels inside the region whose words contain `text`.
+    fn shown_in_region(h: &Harness<'static, CraftApp>, text: &str) -> usize {
+        let region = h.get_by_role_and_label(Role::Group, NAME).rect();
+        h.query_all_by(|n| {
+            n.role() == Role::Label && n.live() != egui::accesskit::Live::Polite && n.label().or_else(|| n.value()).is_some_and(|l| l.contains(text))
+        })
+        .filter(|n| region.contains_rect(n.rect()))
+        .count()
+    }
+
+    /// Before anything is allowed, its entry shows all its request says, as the feed's card did:
+    /// plain words (the spending limit's sum and what Allow does, a tool's reason for consent) with
+    /// nothing to open, and an action's whole input (the content of a file written outside the
+    /// project) under Details, which the keyboard reaches and opens. Nothing is answered on the way.
+    #[test]
+    fn an_approvals_entry_shows_all_its_request_says() {
+        const BILLED: &str = "API keys have been billed $5.12 for this project's builds. Allow to raise the limit to $10.00 and carry on.";
+        const WHY: &str = "To try the rebuilt app on the phone, the builder wants to install it there.";
+        for (title, words, action) in [
+            ("Keep building past this project's $5.00 spending limit", BILLED, None),
+            ("Allow: Install an app on a connected phone", WHY, Some("tool:adb_install")),
+        ] {
+            for size in [(1280.0, 820.0), (760.0, 520.0)] {
+                let h = page(size, 1.0, Mode::Beginner, move |a| asking(a, title, words, action));
+                assert_eq!(shown_in_region(&h, words), 1, "{title}: its words show in Needs you at {size:?}, nothing to open");
+            }
+        }
+        let input = serde_json::json!({ "file_path": "/srv/shop/settings.toml", "content": "[server]\nhost = \"shop.test\"\n" });
+        let detail = serde_json::to_string_pretty(&input).unwrap_or_default();
+        let mut h = page((1280.0, 820.0), 1.0, Mode::Beginner, move |a| asking(a, "Write /srv/shop/settings.toml", &detail, Some("edit-outside")));
+        assert_eq!(shown_in_region(&h, "/srv/shop/settings.toml"), 1, "the file, under its title");
+        assert_eq!(shown_in_region(&h, "shop.test"), 0, "its content waits under Details");
+        let ctx = h.ctx.clone();
+        crate::palette::run_app_command(h.state_mut(), &ctx, crate::palette::AppCommand::NeedsYou);
+        h.run_steps(4);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        assert_eq!(focused_label(&h).as_deref(), Some("Details: Change a file outside the project?"), "Tab reaches Details before the choices");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(8);
+        assert_eq!(shown_in_region(&h, "shop.test"), 1, "opened, the content shows in Needs you");
+        assert_eq!(sent(h.state()), 0, "nothing answered");
     }
 
     /// Open questions are one quiet line: under an approval, and alone. It opens in place by

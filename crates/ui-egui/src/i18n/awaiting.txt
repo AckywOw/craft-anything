@@ -579,3 +579,4 @@ Options
 Approvals: {n} changed
 Lists
 Console
+Details: {request}
