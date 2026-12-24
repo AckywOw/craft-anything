@@ -2737,7 +2737,11 @@ impl Pass<'_> {
                         feed_view::speaker(ui, feed_view::Speaker::Builder(&self.builder));
                     }
                     // Without the builder's change list (R2.14), even half written as it streams.
-                    let words = craft_anything_engine::workspace::rounds::shown_reply(text);
+                    let words = if *streaming {
+                        craft_anything_engine::workspace::rounds::shown_streaming(text)
+                    } else {
+                        craft_anything_engine::workspace::rounds::shown_reply(text)
+                    };
                     let p = feed_view::prose(ui, prose, words.trim(), *streaming, !advanced, beside);
                     moving = p.moving;
                     if starrable {

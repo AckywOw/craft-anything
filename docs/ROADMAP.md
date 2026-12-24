@@ -3223,7 +3223,9 @@ branch and merged into that one after review and green checks.
       new build's estimate rests on each project's first build alone (each round now records the
       request it worked on), and says that its time includes waiting for the person, which the
       records can't tell apart; a build that ends ready with a request queued isn't told
-      finished while that request starts, only the last queued run's end is — branch
+      finished while that request starts, only the last queued run's end is; a builder reply
+      loses only the asked-for list and next requests at its very end (closed, outside code
+      blocks, only list items), and a saved conversation is no longer rewritten on load — branch
       `bugfix/r2.14-review-fixes`
 - [ ] Leave the time a build waited for the person's answers or approvals out of its estimate:
       record each wait (approvals and questions are answered in other processes too, so through

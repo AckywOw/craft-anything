@@ -785,8 +785,11 @@ fn section_of<'a>(reply: &'a str, open_line: &str, close_line: &str) -> Option<(
         lines.push((from + at, line));
         at += line.len();
     }
-    let open = lines.iter().rposition(|(_, l)| l.trim().eq_ignore_ascii_case(open_line))?;
-    let close = lines.iter().skip(open + 1).position(|(_, l)| l.trim().eq_ignore_ascii_case(close_line))? + open + 1;
+    // A line in a code block is what the builder quotes (a TOML `[next]` table), never the list.
+    let quoted = fenced(lines.iter().map(|(_, l)| *l));
+    let is = |i: usize, l: &str, want: &str| !quoted.get(i).copied().unwrap_or(true) && l.trim().eq_ignore_ascii_case(want);
+    let open = lines.iter().enumerate().rposition(|(i, (_, l))| is(i, l, open_line))?;
+    let close = lines.iter().enumerate().skip(open + 1).position(|(i, (_, l))| is(i, l, close_line))? + open + 1;
     let (start, open_line) = *lines.get(open)?;
     let (close_at, close_line) = *lines.get(close)?;
     let inner = reply.get(start + open_line.len()..close_at)?;
@@ -825,17 +828,85 @@ pub fn parse_change_list(reply: &str) -> Option<ParsedList> {
     Some(list)
 }
 
-/// The reply without its change list and its proposed next requests, for showing the builder's
-/// words on their own.
+/// The reply without its change list and its proposed next requests at its end, for showing the
+/// builder's words on their own ([`shown_reply`]).
 pub fn without_lists(reply: &str) -> String {
-    let mut out = std::borrow::Cow::Borrowed(reply);
-    for (open, close) in SECTIONS {
-        if let Some((start, end, _)) = section_of(&out, open, close) {
-            let rest = format!("{}{}", out.get(..start).unwrap_or_default(), out.get(end..).unwrap_or_default()).trim().to_string();
-            out = std::borrow::Cow::Owned(rest);
+    shown_reply(reply).trim().to_string()
+}
+
+/// For each of `lines`, whether it is in a fenced code block (opened and closed by a line starting
+/// with ```` ``` ```` or `~~~`), the fence lines included.
+fn fenced<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<bool> {
+    let mut inside = false;
+    lines
+        .map(|l| {
+            let t = l.trim_start();
+            if t.starts_with("```") || t.starts_with("~~~") {
+                inside = !inside;
+                true
+            } else {
+                inside
+            }
+        })
+        .collect()
+}
+
+/// Whether `line` is a list item or blank: all an asked-for block holds.
+fn listed(line: &str) -> bool {
+    let t = line.trim();
+    t.is_empty() || bullet(t).is_some()
+}
+
+/// The closing line of the section `line` opens, if it opens one.
+fn opens(line: &str) -> Option<&'static str> {
+    SECTIONS.iter().find(|(open, _)| line.trim().eq_ignore_ascii_case(open)).map(|(_, close)| *close)
+}
+
+/// How many of `lines` stay once the asked-for blocks at their end are taken off: the change list
+/// and the proposed next requests, in either order, each opened and closed by its own lines outside
+/// any code block, holding only list items, with nothing after them but blank lines. Anything else
+/// (a block with words in it, one followed by more words, a TOML table quoted in a code block) is
+/// the builder's text and stays.
+fn before_trailing_blocks(lines: &[&str], quoted: &[bool]) -> usize {
+    let outside = |i: usize| !quoted.get(i).copied().unwrap_or(true);
+    let mut keep = lines.len();
+    loop {
+        let mut end = keep;
+        while end > 0 && lines.get(end - 1).is_some_and(|l| l.trim().is_empty()) {
+            end -= 1;
         }
+        let Some(last) = end.checked_sub(1) else { break };
+        let closing = lines.get(last).map(|l| l.trim()).unwrap_or_default();
+        let Some((open, _)) = SECTIONS.iter().find(|(_, close)| closing.eq_ignore_ascii_case(close)) else { break };
+        if !outside(last) {
+            break;
+        }
+        let mut start = None;
+        for i in (0..last).rev() {
+            let line = lines.get(i).copied().unwrap_or_default();
+            if !outside(i) {
+                break;
+            }
+            if line.trim().eq_ignore_ascii_case(open) {
+                start = Some(i);
+                break;
+            }
+            if !listed(line) {
+                break;
+            }
+        }
+        let Some(start) = start else { break };
+        keep = start;
     }
-    out.into_owned()
+    keep
+}
+
+/// `lines[..keep]`, joined, without trailing white space; the reply itself when nothing goes.
+fn kept<'a>(reply: &'a str, lines: &[&str], keep: usize) -> std::borrow::Cow<'a, str> {
+    if keep >= lines.len() {
+        return std::borrow::Cow::Borrowed(reply);
+    }
+    std::borrow::Cow::Owned(lines.get(..keep).unwrap_or_default().concat().trim_end().to_string())
 }
 
 /// Read the next requests the builder proposes from the end of its reply. `None` when there is
@@ -934,39 +1005,44 @@ fn same_words(a: &str, b: &str) -> bool {
     key(a) == key(b)
 }
 
-/// The builder's words as a person reads them: every change list and every block of proposed
-/// next requests taken out, closed or not, and while a reply is still arriving, a last line that
-/// may be the start of one (`[chan`, `[ne`). A block still being written is hidden from its
-/// opening line on, so it never flashes up and goes. Their lines are the round's record
-/// (`add_reply`); a line that only mentions `[changes]` among other words stays.
+/// The builder's words as a person reads them, and as the feed keeps them: the asked-for change
+/// list and proposed next requests at the end of a finished reply taken off
+/// ([`before_trailing_blocks`]); their lines are the round's record (`add_reply`). Only a block
+/// that is unmistakably the asked-for one goes: closed, outside code blocks, only list items, and
+/// last. Everything else the builder wrote stays, a `[next]` line in a quoted TOML file or a line
+/// that only mentions `[changes]` among other words included.
 pub fn shown_reply(reply: &str) -> std::borrow::Cow<'_, str> {
-    // The closing line of the section a line opens.
-    let opens = |l: &str| SECTIONS.iter().find(|(open, _)| l.trim().eq_ignore_ascii_case(open)).map(|(_, close)| *close);
     let lines: Vec<&str> = reply.split_inclusive('\n').collect();
-    // A last line with no end yet that could still become an opening line.
+    let quoted = fenced(lines.iter().copied());
+    kept(reply, &lines, before_trailing_blocks(&lines, &quoted))
+}
+
+/// [`shown_reply`] for a reply still arriving, for showing only (never saved): also a block still
+/// being written at its end, from its opening line on while all after it is list items, and a
+/// last line that may become an opening or closing line (`[chan`, `[/ne`), so a block never
+/// flashes up and goes. Once the reply is finished, [`shown_reply`] decides what stays.
+pub fn shown_streaming(reply: &str) -> std::borrow::Cow<'_, str> {
+    let lines: Vec<&str> = reply.split_inclusive('\n').collect();
+    let quoted = fenced(lines.iter().copied());
+    let outside = |i: usize| !quoted.get(i).copied().unwrap_or(true);
+    let mut keep = lines.len();
+    // A last line with no end yet that could still become one of the blocks' lines.
     let partial = |l: &str| {
         let t = l.trim();
         !l.ends_with('\n')
             && t.starts_with('[')
-            && SECTIONS.iter().any(|(open, _)| t.len() < open.len() && open.get(..t.len()).is_some_and(|p| p.eq_ignore_ascii_case(t)))
+            && SECTIONS.iter().flat_map(|(open, close)| [*open, *close]).any(|w| t.len() < w.len() && w.get(..t.len()).is_some_and(|p| p.eq_ignore_ascii_case(t)))
     };
-    if !lines.iter().any(|l| opens(l).is_some()) && !lines.last().is_some_and(|l| partial(l)) {
-        return std::borrow::Cow::Borrowed(reply);
+    if keep > 0 && outside(keep - 1) && lines.get(keep - 1).is_some_and(|l| partial(l)) {
+        keep -= 1;
     }
-    let mut out = String::with_capacity(reply.len());
-    let mut inside: Option<&str> = None;
-    for (i, line) in lines.iter().enumerate() {
-        if let Some(close) = inside {
-            if line.trim().eq_ignore_ascii_case(close) {
-                inside = None;
-            }
-        } else if let Some(close) = opens(line) {
-            inside = Some(close);
-        } else if !(i + 1 == lines.len() && partial(line)) {
-            out.push_str(line);
-        }
+    if let Some(open) = (0..keep).rev().find(|&i| outside(i) && lines.get(i).is_some_and(|l| opens(l).is_some()))
+        && lines.get(open + 1..keep).unwrap_or_default().iter().all(|l| listed(l))
+    {
+        keep = open;
     }
-    std::borrow::Cow::Owned(out.trim_end().to_string())
+    let keep = before_trailing_blocks(lines.get(..keep).unwrap_or_default(), &quoted);
+    kept(reply, &lines, keep)
 }
 
 /// Where a suggested next request comes from.

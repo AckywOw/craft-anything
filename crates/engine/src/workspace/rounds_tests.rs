@@ -323,15 +323,42 @@ fn the_change_list_is_hidden_from_the_words_shown_whole_or_half_written() {
     // As it streams: the list's opening line arrives a few letters at a time, then its items.
     for cut in ["I made the change.\n\n[", "I made the change.\n\n[chan", "I made the change.\n\n[changes]", "I made the change.\n\n[changes]\n- Made the hea"]
     {
-        assert_eq!(shown_reply(cut), "I made the change.", "{cut:?}");
+        assert_eq!(shown_streaming(cut), "I made the change.", "{cut:?}");
     }
-    // Words after a closed list stay; a line that only mentions it among other words isn't one.
-    assert_eq!(shown_reply("A\n[changes]\n- x\n[/changes]\nB"), "A\nB");
+    // A list followed by more words isn't the asked-for one at the end: all of it stays. A line
+    // that only mentions it among other words isn't one.
+    let followed = "A\n[changes]\n- x\n[/changes]\nB";
+    assert_eq!(shown_reply(followed), followed);
     let mention = "I'll end with a [changes] list.";
     assert_eq!(shown_reply(mention), mention);
     // A last line that can't be the start of the list is shown as it comes.
-    assert_eq!(shown_reply("See [docs"), "See [docs");
-    assert_eq!(shown_reply("Done.\n[x"), "Done.\n[x");
+    assert_eq!(shown_streaming("See [docs"), "See [docs");
+    assert_eq!(shown_streaming("Done.\n[x"), "Done.\n[x");
+}
+
+/// Only the asked-for blocks at the end of a reply are taken off: a `[next]` or `[changes]` line
+/// in a code block, a block with words in it, an unclosed one in a finished reply, and the text
+/// after a block all stay. Reading the list and the next requests passes over quoted ones too.
+#[test]
+fn the_builders_own_text_is_never_taken_for_a_block() {
+    let toml = "Put this in settings.toml:\n\n```toml\n[server]\nport = 8080\n\n[next]\nopen_browser = true\n```";
+    assert_eq!(shown_reply(toml), toml, "a TOML table in a code block");
+    let unfenced = "Add this to the file:\n[next]\nopen_browser = true";
+    assert_eq!(shown_reply(unfenced), unfenced, "not closed, and not a list");
+    assert_eq!(shown_streaming(unfenced), unfenced, "words after the line: not a block being written");
+    let worded = "Done.\n[next]\nYou could add a footer.\n[/next]";
+    assert_eq!(shown_reply(worded), worded, "words, not items");
+    // The asked-for blocks after quoted ones: only they go.
+    let both = format!("{toml}\n\nI made the change.\n[changes]\n- Settings load. | files: settings.toml\n[/changes]\n[next]\n- Add a theme\n[/next]\n");
+    assert_eq!(shown_reply(&both), format!("{toml}\n\nI made the change."));
+    let arriving = format!("{toml}\n");
+    assert_eq!(shown_streaming(&arriving), arriving, "still arriving: a code block stays");
+    // The format quoted in a code block is not the round's list or requests.
+    let quoted = "The list looks like:\n```\n[changes]\n- Example. | files: a\n[/changes]\n[next]\n- Example\n[/next]\n```\n";
+    assert_eq!(parse_change_list(quoted), None);
+    assert_eq!(parse_next(quoted), None);
+    let real = format!("{quoted}\n[changes]\n- The real one.\n[/changes]\n");
+    assert_eq!(parse_change_list(&real).unwrap().items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["The real one."]);
 }
 
 // ---- the builder's proposed next requests, and the suggested ones -------------------------------
@@ -410,13 +437,14 @@ fn the_next_requests_are_hidden_from_the_words_shown_whole_or_half_written() {
     let listed = reply_with(&["Made the header blue."]);
     for tail in ["[", "[n", "[ne", "[nex", "[next", "[next]", "[next]\n- Add a fo", "[next]\n- Add a footer\n[/ne"] {
         let cut = format!("{listed}\n{tail}");
-        assert_eq!(shown_reply(&cut), "I made the change.", "{cut:?}");
+        assert_eq!(shown_streaming(&cut), "I made the change.", "{cut:?}");
     }
-    // Words after a closed block stay; a mention among other words isn't one.
-    assert_eq!(shown_reply("A\n[next]\n- x\n[/next]\nB"), "A\nB");
+    // A block followed by more words stays with them; a mention among other words isn't one.
+    let followed = "A\n[next]\n- x\n[/next]\nB";
+    assert_eq!(shown_reply(followed), followed);
     let mention = "I'll end with a [next] block.";
     assert_eq!(shown_reply(mention), mention);
-    assert_eq!(shown_reply("See [news"), "See [news");
+    assert_eq!(shown_streaming("See [news"), "See [news");
 }
 
 #[test]
@@ -528,7 +556,7 @@ fn with_nothing_unmet_and_no_proposals_nothing_is_suggested() {
 
 #[test]
 fn hostile_replies_never_break_the_readers() {
-    let pieces = ["[next]", "[/next]", "[changes]", "[/changes]", "- ", "1. ", "![", "](", ")", "<", ">", "<a", "é", "\u{202E}", "\n", "[", "]", "`", "*"];
+    let pieces = ["[next]", "[/next]", "[changes]", "[/changes]", "- ", "1. ", "![", "](", ")", "<", ">", "<a", "é", "\u{202E}", "\n", "[", "]", "`", "*", "```", "~~~"];
     let mut seed: u32 = 7;
     for _ in 0..400 {
         let mut reply = String::new();
@@ -538,6 +566,7 @@ fn hostile_replies_never_break_the_readers() {
         }
         let shown = shown_reply(&reply);
         assert!(shown.len() <= reply.len());
+        assert!(shown_streaming(&reply).len() <= reply.len());
         let _ = without_lists(&reply);
         let _ = parse_change_list(&reply);
         if let Some(next) = parse_next(&reply) {

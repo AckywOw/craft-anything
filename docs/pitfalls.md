@@ -1548,6 +1548,13 @@ just before it went on. When a decision starts work asynchronously, have it say 
 (`after_build` answers whether it is starting one), hold the notice until that work ends, and tell
 the held one if the start fails.
 
+**A display filter written back over what it filters.** `shown_reply` hid everything from any line
+reading `[next]` or `[changes]` to its closing line or the end, code blocks included, and loading a
+project saved the result over the builder's reply; a TOML `[next]` table it quoted was gone for good.
+Keep stored text as it came and filter when drawing; strip only what is unmistakably the asked-for
+markup (closed, outside code fences, only list items, at the end), and test with lookalikes
+(quoted formats, TOML tables, words after the block).
+
 ## Agent tooling
 
 **A tool that loosens what the person allows took any caller's word.** `project_approvals_set`
