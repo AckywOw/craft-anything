@@ -3204,6 +3204,9 @@ branch and merged into that one after review and green checks.
       the builder's questions) as named icons, with nothing left under the box; with too little
       room the hint goes first, then they fold into one Options menu — branch
       `feature/r2.14-prompt-box-options`
+- [x] A cost that is called an estimate no longer also says "about": "$3.21 (estimate)" in the
+      title bar, "$3.21" under "AI cost (estimate)", and the same in a new build's estimate; a
+      charged cost keeps "about" — branch `bugfix/r2.14-cost-wording`
 - [ ] The smallest window at 200%, left over: the workbench's right pane is cut off, and a long
       palette row runs into its shortcut
 - [ ] Try the whole redesign in the running app on Windows, macOS and Linux and with a screen

@@ -195,6 +195,18 @@ pub fn cost_words(usd: f64) -> String {
     trf("about ${n}", &[("n", &format!("{usd:.2}"))])
 }
 
+/// "$3.20": an amount beside words that already call it an estimate, where "about" would say the
+/// same thing twice.
+pub fn estimate_words(usd: f64) -> String {
+    trf("${n}", &[("n", &format!("{usd:.2}"))])
+}
+
+/// "$1.50 – $3.00" for a range that is called an estimate beside it; see [`estimate_words`].
+pub fn estimate_range_words(low: f64, high: f64) -> String {
+    let (low, high) = (format!("{low:.2}"), format!("{high:.2}"));
+    if low == high { trf("${n}", &[("n", &low)]) } else { trf("${low} – ${high}", &[("low", &low), ("high", &high)]) }
+}
+
 /// "about $1.50 – $3.00", or [`cost_words`] when the two amounts show the same.
 pub fn cost_range_words(low: f64, high: f64) -> String {
     let (low, high) = (format!("{low:.2}"), format!("{high:.2}"));
@@ -226,7 +238,7 @@ pub fn asset_cost_words(usd: f64) -> String {
 }
 
 /// How to show a project's cost. A coding agent's figure is an estimate and is called one: it's
-/// never shown as if it were what the person paid.
+/// never shown as if it were what the person paid. Called an estimate, it drops "about".
 #[derive(Debug, Clone, PartialEq)]
 pub struct CostStat {
     /// Translated when drawn.
@@ -242,14 +254,14 @@ pub fn cost_stat(u: &ProjectUsage) -> CostStat {
         return CostStat { label: "AI cost", value: cost_words(u.cost_usd), note: None };
     }
     if u.api_billed_usd < NOT_MONEY {
-        return CostStat { label: "AI cost (estimate)", value: cost_words(u.cost_usd), note: Some(ESTIMATE_NOTE) };
+        return CostStat { label: "AI cost (estimate)", value: estimate_words(u.cost_usd), note: Some(ESTIMATE_NOTE) };
     }
-    CostStat { label: "AI cost (part estimate)", value: cost_words(u.cost_usd), note: Some(ESTIMATE_NOTE) }
+    CostStat { label: "AI cost (part estimate)", value: estimate_words(u.cost_usd), note: Some(ESTIMATE_NOTE) }
 }
 
 /// The cost in few words, for the title bar.
 pub fn cost_short(u: &ProjectUsage) -> String {
-    if u.estimated_usd() < NOT_MONEY { cost_words(u.cost_usd) } else { trf("{cost} (estimate)", &[("cost", &cost_words(u.cost_usd))]) }
+    if u.estimated_usd() < NOT_MONEY { cost_words(u.cost_usd) } else { trf("{cost} (estimate)", &[("cost", &estimate_words(u.cost_usd))]) }
 }
 
 pub(crate) const ESTIMATE_NOTE: &str = "The coding agent's estimate at API prices, not your bill. A subscription isn't charged this.";
@@ -324,7 +336,7 @@ impl RunTally {
         self.run.turns
     }
 
-    /// "This run used 12k tokens, about $0.40 (estimate).", or nothing before its first turn ends.
+    /// "This run used 12k tokens, $0.40 (estimate).", or nothing before its first turn ends.
     pub fn words(&self) -> Option<String> {
         if self.run.turns == 0 {
             return None;
@@ -408,7 +420,9 @@ mod tests {
         std::fs::write(dir.path().join(craft_anything_engine::workspace::USAGE_FILE), br#"{"version":1,"cost_usd":1.5,"priced":true}"#).unwrap();
         c.saved_again(dir.path(), false);
         assert!(!c.unreadable);
-        assert_eq!(c.cost().unwrap().value, "about $1.50");
+        // Not billed through a key, so it is an estimate, and says so in its label.
+        let cost = c.cost().unwrap();
+        assert_eq!((cost.label, cost.value.as_str()), ("AI cost (estimate)", "$1.50"));
     }
 
     /// R5.3: once an unreadable record is set aside, its figures are lower bounds, never the whole.
@@ -442,9 +456,9 @@ mod tests {
         let mut agent = ProjectUsage::default();
         agent.add_turn(10, 10, Some(3.12), true);
         let stat = cost_stat(&agent);
-        assert_eq!((stat.label, stat.value.as_str()), ("AI cost (estimate)", "about $3.12"));
+        assert_eq!((stat.label, stat.value.as_str()), ("AI cost (estimate)", "$3.12"));
         assert!(stat.note.unwrap().contains("not your bill"));
-        assert_eq!(cost_short(&agent), "about $3.12 (estimate)");
+        assert_eq!(cost_short(&agent), "$3.12 (estimate)");
         assert!(explain(&agent, "x").contains("not your bill"));
 
         let mut key = ProjectUsage::default();
@@ -456,7 +470,7 @@ mod tests {
         // Both in one project: the total, said to be partly an estimate, and the charged part.
         key.add_turn(10, 10, Some(2.0), true);
         assert_eq!(cost_stat(&key).label, "AI cost (part estimate)");
-        assert_eq!(cost_stat(&key).value, "about $3.50");
+        assert_eq!(cost_stat(&key).value, "$3.50");
         assert!(explain(&key, "x").contains("about $1.50 was charged"));
     }
 

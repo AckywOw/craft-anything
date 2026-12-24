@@ -444,6 +444,8 @@ Only the {n} most recently changed projects were read.
 Cost not known: these builds didn't report a price.
 The cost is from {n} of these builds; the others didn't report a price.
 about ${low} – ${high}
+${n}
+${low} – ${high}
 website
 app
 game
