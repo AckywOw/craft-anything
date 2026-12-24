@@ -5,6 +5,7 @@
 use crate::i18n::{tr, trf};
 use crate::state::{GameFiles, GameJob, Modal, PendingPicture};
 use crate::theme::{self, Tokens};
+use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, Pick, icons, widgets};
 use craft_anything_engine::evidence::ToolError;
 use egui::{RichText, Sense, Ui, Vec2};
@@ -27,7 +28,7 @@ fn kind_label(kind: &str) -> (&'static str, &'static str, bool) {
 
 pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical().named(tr("Game files")).auto_shrink([false, false]).show(ui, |ui| {
         let full_w = ui.available_width();
         let w = full_w.min(1000.0) - 48.0;
         let pad = ((full_w - w) / 2.0).max(24.0);

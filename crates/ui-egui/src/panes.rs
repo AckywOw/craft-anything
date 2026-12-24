@@ -16,6 +16,7 @@
 use crate::i18n::tr;
 use crate::motion::{self, Motion};
 use crate::theme::{self, Tokens};
+use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, icons, widgets};
 use egui::{Id, Rangef, Rect, Sense, Ui, Vec2, pos2, vec2};
 
@@ -295,6 +296,17 @@ pub fn sidebar(app: &mut CraftApp, ui: &mut Ui, add: impl Fn(&mut CraftApp, &mut
     }
 }
 
+/// The side panel's scrolling contents, drawn by `add`. They leave the scroll bar's room on the
+/// right whether it shows or not, so they don't move when it appears, and the panel's margin is
+/// short of it on that side ([`theme::pad::ROOMY_SCROLLING`]): the same inset as on the left.
+fn scrolling(app: &mut CraftApp, ui: &mut Ui, add: impl FnOnce(&mut CraftApp, &mut Ui)) {
+    let width = (ui.available_width() - theme::SCROLL_ROOM).max(0.0);
+    egui::ScrollArea::vertical().named(tr("Side panel")).auto_shrink([false, true]).show(ui, |ui| {
+        ui.set_max_width(width);
+        add(app, ui);
+    });
+}
+
 /// A project's side panel, at the right of `ui` under its bar, with its tab and strip; in a
 /// narrow window it is folded and opens over `page`. `add` draws its contents.
 pub fn side(app: &mut CraftApp, ui: &mut Ui, page: Rect, add: impl Fn(&mut CraftApp, &mut Ui)) {
@@ -320,11 +332,11 @@ pub fn side(app: &mut CraftApp, ui: &mut Ui, page: Rect, add: impl Fn(&mut Craft
                 let panel = ui.max_rect();
                 let content = Rect::from_min_max(pos2(panel.right() - full, panel.top()), panel.max);
                 ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
-                    egui::Frame::new().inner_margin(theme::pad::ROOMY).show(ui, |ui| {
+                    egui::Frame::new().inner_margin(theme::pad::ROOMY_SCROLLING).show(ui, |ui| {
                         ui.set_min_height(ui.available_height());
                         // Full width, so the scroll bar runs at the pane's edge, not beside
                         // whatever is widest in it.
-                        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| add(app, ui));
+                        scrolling(app, ui, &add);
                     });
                 });
             })
@@ -374,7 +386,7 @@ fn over(ctx: &egui::Context, app: &mut CraftApp, pane: Pane, at: Over, add: impl
     }
     let (fill, margin) = match pane {
         Pane::Sidebar => (t.chrome, theme::pad::GUTTER),
-        Pane::Side => (t.canvas, theme::pad::ROOMY),
+        Pane::Side => (t.canvas, theme::pad::ROOMY_SCROLLING),
     };
     egui::Area::new(Id::unique(("pane-over", pane)))
         .order(egui::Order::Middle)
@@ -410,7 +422,7 @@ fn over(ctx: &egui::Context, app: &mut CraftApp, pane: Pane, at: Over, add: impl
                 Pane::Sidebar => add(app, &mut child),
                 Pane::Side => {
                     child.set_min_height(inner.height());
-                    egui::ScrollArea::vertical().auto_shrink([false, true]).show(&mut child, |ui| add(app, ui));
+                    scrolling(app, &mut child, add);
                 }
             }
             handle(ui, app, pane, edge, room.center().y);

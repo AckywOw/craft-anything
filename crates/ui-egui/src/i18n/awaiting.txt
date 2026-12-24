@@ -561,3 +561,15 @@ Approval
 {what}, {when}
 {what}, starred
 AI use this session: {n}
+Activity
+Dialog
+Commands
+Project feed
+Your request
+Settings sections
+Menu
+List
+Tabs
+Code
+Table
+Findings

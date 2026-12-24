@@ -19,6 +19,7 @@ use crate::icons::Meaning;
 use crate::motion::{self, Motion};
 use crate::state::{Feed, FeedItem, PlanStatus, PlanStep};
 use crate::theme::{self, Tokens};
+use crate::widgets::NamedScroll as _;
 use crate::{icons, widgets};
 use craft_anything_engine::Effects;
 use craft_anything_engine::feed::FeedId;
@@ -431,8 +432,14 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
             .accessibility_role(egui::accesskit::Role::Group)
             .accessibility_label(tr("Needs you"))
     };
-    let scroll =
-        |max: f32| egui::ScrollArea::vertical().id_salt(key(root, "scroll")).min_scrolled_height(0.0).max_height(max.max(0.0)).auto_shrink([false, true]);
+    let scroll = |max: f32| {
+        egui::ScrollArea::vertical()
+            .named(tr("Needs you"))
+            .id_salt(key(root, "scroll"))
+            .min_scrolled_height(0.0)
+            .max_height(max.max(0.0))
+            .auto_shrink([false, true])
+    };
     if pending.is_empty() {
         // Only open questions or suggested next requests: nothing is urgent, so no slide, no plan
         // and no accent; but the same box as when something waits, so the line reads as part of

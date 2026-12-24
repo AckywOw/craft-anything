@@ -46,11 +46,8 @@ const TILE_VALUE: f32 = theme::LEAD;
 /// The side panel: its tabs, and what the chosen one shows.
 pub fn show(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
     load_rounds(app, ws);
-    // egui sets aside only `allocated_width` for a floating scroll bar and no gap beside it: keep
-    // the rest of the bar's width and its inner margin clear, so no card or number runs under it.
-    let bar = ui.spacing().scroll;
-    let gutter = bar.bar_inner_margin + (bar.bar_width + bar.bar_outer_margin - bar.allocated_width()).max(0.0);
-    ui.set_max_width((ui.available_width() - gutter).max(0.0));
+    // The scroll bar's room, with a gap beside the content, is set aside by the scroll area
+    // (`theme::SCROLL_ROOM`).
     ui.add_space(theme::space::XS);
     // The outline is Advanced mode's: in Simple mode its tab isn't there, and the panel shows the
     // Overview in its place.

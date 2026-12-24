@@ -9,6 +9,7 @@
 use crate::i18n::{tr, trf};
 use crate::icons::Meaning;
 use crate::theme::{self, Tokens};
+use crate::widgets::NamedScroll as _;
 use crate::{icons, widgets};
 use egui::{Margin, RichText, Ui};
 use std::path::PathBuf;
@@ -260,7 +261,8 @@ pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBo
             let height = text_viewport_height(line, b.min_rows, ui.clip_rect().height(), b.viewport_height, b.text_height_limit);
             // The feed leaves the box only as much room as it used last frame. Allow the scroll
             // area to claim more than that as the draft grows. It still shrinks to fit short drafts.
-            let editor = egui::ScrollArea::vertical().id_salt(id.with("scroll")).min_scrolled_height(height).max_height(height).stick_to_bottom(true);
+            let editor =
+                egui::ScrollArea::vertical().named(tr(b.name)).id_salt(id.with("scroll")).min_scrolled_height(height).max_height(height).stick_to_bottom(true);
             let viewport = editor.show(ui, |ui| {
                 let r = ui.add(
                     egui::TextEdit::multiline(text)

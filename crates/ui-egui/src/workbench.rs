@@ -5,6 +5,7 @@ use crate::evidence_ui::{self, json_tree, truncate};
 use crate::i18n::tr;
 use crate::state::{BottomTab, CenterTab, Fill, RailKind, RightTab};
 use crate::theme::{self, Tokens};
+use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, Pick, Route, chat, icons, widgets};
 use craft_anything_engine::Consent;
 use egui::{Margin, RichText, Ui, Vec2};
@@ -259,7 +260,7 @@ fn rail_list(app: &mut CraftApp, ui: &mut Ui, kind: RailKind, fill: &Fill) {
             }
             let row_h = 34.0;
             let mut clicked = None;
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, idx.len(), |ui, range| {
+            egui::ScrollArea::vertical().named(tr("List")).auto_shrink([false, false]).show_rows(ui, row_h, idx.len(), |ui, range| {
                 for i in range {
                     let Some(r) = idx.get(i).and_then(|i| all.get(*i)).copied() else { continue };
                     let selected = app.state.selection.as_ref() == Some(r);
@@ -334,7 +335,7 @@ fn saved_list(app: &mut CraftApp, ui: &mut Ui, fill: &Fill) {
                 return;
             }
             let mut clicked = None;
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().named(tr("Saved")).auto_shrink([false, false]).show(ui, |ui| {
                 for r in records {
                     let id = r.get("evidence_id").and_then(Value::as_str);
                     let selected = id.is_some() && app.state.selected_evidence.as_deref() == id;
@@ -542,7 +543,7 @@ fn tab_strip(ui: &mut Ui, tabs: &[(&str, &str)], selected: usize) -> Option<usiz
         });
     };
     if scrolls {
-        egui::ScrollArea::horizontal().id_salt("tab_strip").show(ui, |ui| row(ui));
+        egui::ScrollArea::horizontal().named(tr("Tabs")).id_salt("tab_strip").show(ui, |ui| row(ui));
     } else {
         row(ui);
     }
@@ -666,7 +667,7 @@ fn render_result(ui: &mut Ui, v: &Value, tab: CenterTab) {
         table(ui, r, &t);
         return;
     }
-    egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| json_tree(ui, "result", v, 0));
+    egui::ScrollArea::both().named(tr("Result")).auto_shrink([false, false]).show(ui, |ui| json_tree(ui, "result", v, 0));
 }
 
 /// Monospace code with line numbers and light keyword colouring.
@@ -674,7 +675,7 @@ fn code_view(ui: &mut Ui, code: &str, t: &Tokens) {
     let lines: Vec<&str> = code.lines().collect();
     let row_h = 18.0;
     egui::Frame::new().fill(t.code_bg).corner_radius(t.r()).inner_margin(theme::pad::TIGHT).show(ui, |ui| {
-        egui::ScrollArea::both().auto_shrink([false, false]).show_rows(ui, row_h, lines.len(), |ui, range| {
+        egui::ScrollArea::both().named(tr("Code")).auto_shrink([false, false]).show_rows(ui, row_h, lines.len(), |ui, range| {
             for i in range {
                 let Some(line) = lines.get(i) else { continue };
                 ui.horizontal(|ui| {
@@ -760,7 +761,7 @@ fn table(ui: &mut Ui, rows: &[Value], t: &Tokens) {
             ui.add_sized(Vec2::new(150.0, 18.0), egui::Label::new(theme::label_text(c, theme::CAPTION).color(t.text_faint)));
         }
     });
-    egui::ScrollArea::both().auto_shrink([false, false]).show_rows(ui, row_h, rows.len().min(MAX_ROWS), |ui, range| {
+    egui::ScrollArea::both().named(tr("Table")).auto_shrink([false, false]).show_rows(ui, row_h, rows.len().min(MAX_ROWS), |ui, range| {
         for i in range {
             let Some(r) = rows.get(i) else { continue };
             ui.horizontal(|ui| {
@@ -811,7 +812,7 @@ fn hex_view(app: &mut CraftApp, ui: &mut Ui) {
     let rows = bytes.len().div_ceil(16);
     let row_h = 18.0;
     egui::Frame::new().fill(t.code_bg).corner_radius(t.r()).inner_margin(theme::pad::TIGHT).show(ui, |ui| {
-        let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
+        let mut area = egui::ScrollArea::both().named(tr("Hex")).auto_shrink([false, false]);
         if let Some(r) = scroll_to {
             area = area.vertical_scroll_offset(r as f32 * (row_h + ui.spacing().item_spacing.y));
         }
@@ -859,7 +860,7 @@ fn result_view(app: &mut CraftApp, ui: &mut Ui) {
         (Some(Fill::Blocked(m, r)), _) => widgets::empty_state(ui, "lock", &m, r.as_deref().unwrap_or("")),
         (Some(Fill::DeepNeeded), _) => crate::engine_ui::deep_needed(app, ui),
         (Some(Fill::Value(v)), None) => {
-            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| json_tree(ui, "result", &v, 0));
+            egui::ScrollArea::both().named(tr("Result")).auto_shrink([false, false]).show(ui, |ui| json_tree(ui, "result", &v, 0));
         }
         (_, Some(e)) => evidence_view(ui, &e, &t),
         (Some(Fill::Ready(e)), None) => evidence_view(ui, &e, &t),
@@ -873,7 +874,7 @@ fn result_view(app: &mut CraftApp, ui: &mut Ui) {
 }
 
 fn evidence_view(ui: &mut Ui, e: &craft_anything_engine::evidence::Evidence, t: &Tokens) {
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical().named(tr("Evidence")).auto_shrink([false, false]).show(ui, |ui| {
         evidence_ui::proof_card(ui, e, true, false);
         ui.add_space(theme::space::MD);
         if let Some(code) = code_text(&e.result) {
@@ -910,7 +911,7 @@ fn kv(ui: &mut Ui, k: &str, v: &str, t: &Tokens) {
 
 fn inspector(app: &mut CraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical().named(tr("Inspector")).auto_shrink([false, false]).show(ui, |ui| {
         if let Some(sel) = app.state.selection.clone() {
             widgets::panel(&t).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -978,7 +979,7 @@ fn ledger(app: &mut CraftApp, ui: &mut Ui) {
         return;
     }
     let mut pick = None;
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical().named(tr("Findings")).auto_shrink([false, false]).show(ui, |ui| {
         if !app.view.findings.is_empty() {
             panel_title(ui, "findings", Some(app.view.findings.len()));
             for finding in &app.view.findings {
@@ -1026,7 +1027,7 @@ fn unknowns(app: &mut CraftApp, ui: &mut Ui) {
         );
         return;
     }
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical().named(tr("Open questions")).auto_shrink([false, false]).show(ui, |ui| {
         for u in &app.view.unknowns {
             widgets::panel(&t).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -1106,7 +1107,7 @@ fn jobs(app: &mut CraftApp, ui: &mut Ui) {
     }
     let mut cancel = None;
     let mut clear = false;
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical().named(tr("Jobs")).auto_shrink([false, false]).show(ui, |ui| {
         for j in visible.iter().rev() {
             ui.horizontal(|ui| {
                 let (icon, col) = match &j.outcome {
@@ -1152,7 +1153,7 @@ fn jobs(app: &mut CraftApp, ui: &mut Ui) {
 fn log_view(app: &CraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let start = app.log.first().map(|l| l.at);
-    egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+    egui::ScrollArea::vertical().named(tr("Log")).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
         for l in &app.log {
             let secs = start.map(|s| l.at.duration_since(s).as_secs_f32()).unwrap_or(0.0);
             ui.horizontal(|ui| {

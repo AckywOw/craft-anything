@@ -7,6 +7,7 @@ use crate::notice::Notice;
 use crate::panes::{self, Pane};
 use crate::state::{Screen, SideTab};
 use crate::theme::{self, Tokens};
+use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, Pick, Route, icons, schema_form, widgets};
 use craft_anything_engine::{Consent, Mode};
 use egui::{RichText, Vec2};
@@ -181,7 +182,7 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
                     ui.label(RichText::new(hint).color(t.text_faint).size(theme::TINY));
                     return;
                 }
-                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().named(tr("Commands")).max_height(420.0).show(ui, |ui| {
                     if ranked.is_empty() {
                         ui.label(RichText::new(tr("Nothing matches.")).color(t.text_faint));
                     }

@@ -310,6 +310,32 @@ fn main() {
             a
         });
     }
+    // The feed's scroll bar with the pointer on it: wider, with its rail showing.
+    if want("zz-scroll-bar-hover") {
+        render_then(
+            &out,
+            "zz-scroll-bar-hover",
+            w,
+            h,
+            scale,
+            || {
+                let mut a = demo::app(demo::engine(Mode::Beginner, true));
+                demo::fill_project(&mut a);
+                a
+            },
+            |harness| {
+                use egui_kittest::kittest::Queryable as _;
+                let bar = harness.get_by_role_and_label(egui::accesskit::Role::ScrollBar, "Project feed").rect();
+                // Below the thumb, which sits at the feed's end: the rail shows there.
+                harness.hover_at(egui::pos2(bar.center().x, bar.top() + 24.0));
+                // The bar widens on the clock.
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                for _ in 0..12 {
+                    harness.step();
+                }
+            },
+        );
+    }
     // Notes sent while it builds, waiting under the conversation until the builder reads them.
     if want("project-notes") {
         render(&out, "project-notes", w, h, scale, || {

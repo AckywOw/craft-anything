@@ -1271,6 +1271,19 @@ impl ProgressBar {
     }
 }
 
+/// Names a scroll area's bars for screen readers (WCAG 4.1.2): they are read as "`name`, scroll
+/// bar". egui gives a bar no name of its own, so each scrolling region says what scrolls in it,
+/// translated: `.named(tr("Project feed"))`.
+pub trait NamedScroll {
+    fn named(self, name: String) -> Self;
+}
+
+impl NamedScroll for egui::ScrollArea {
+    fn named(self, name: String) -> Self {
+        self.horizontal_scroll_bar_label(name.clone()).vertical_scroll_bar_label(name)
+    }
+}
+
 impl egui::Widget for ProgressBar {
     fn ui(self, ui: &mut Ui) -> Response {
         let (rect, response) = ui.allocate_exact_size(self.size, Sense::hover());
@@ -1281,7 +1294,7 @@ impl egui::Widget for ProgressBar {
             info
         });
         if ui.is_rect_visible(rect) {
-            let track = ui.visuals().extreme_bg_color;
+            let track = Tokens::get(ui.ctx()).field;
             let color = self.color.unwrap_or_else(|| ui.visuals().selection.bg_fill);
             match fraction {
                 Some(f) => {

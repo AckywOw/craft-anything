@@ -5,6 +5,7 @@ use crate::i18n::{LANGUAGES, tr, trf};
 use crate::model_pick::{self, Ask, Slot};
 use crate::state::SettingsTab;
 use crate::theme::{self, ThemeKind, Tokens};
+use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, Pick, ServerForm, icons, widgets};
 use craft_anything_ai::{BackendConfig, BackendKind, BackendOptions, Billing, Detected};
 use craft_anything_engine::Mode;
@@ -41,7 +42,7 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
         if width < theme::breakpoint::SETTINGS_RAIL {
             // A rail would leave too little room for a control at high zoom. The same named,
             // focusable tabs scroll horizontally instead, without reducing the type size.
-            egui::ScrollArea::horizontal().id_salt("settings-tabs-horizontal").auto_shrink([false, true]).show(ui, |ui| {
+            egui::ScrollArea::horizontal().named(tr("Settings sections")).id_salt("settings-tabs-horizontal").auto_shrink([false, true]).show(ui, |ui| {
                 ui.horizontal(|ui| tabs(app, ui, true, 0.0));
             });
             ui.add_space(theme::space::SM);
@@ -53,12 +54,15 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
                 ui.set_max_height(h);
                 ui.vertical(|ui| {
                     ui.set_width(theme::SETTINGS_RAIL_W);
-                    egui::ScrollArea::vertical().id_salt("settings-tabs-vertical").auto_shrink([false, false]).min_scrolled_height(h).max_height(h).show(
-                        ui,
-                        |ui| {
+                    egui::ScrollArea::vertical()
+                        .named(tr("Settings sections"))
+                        .id_salt("settings-tabs-vertical")
+                        .auto_shrink([false, false])
+                        .min_scrolled_height(h)
+                        .max_height(h)
+                        .show(ui, |ui| {
                             tabs(app, ui, false, h);
-                        },
-                    );
+                        });
                 });
                 ui.add_space(theme::space::SM);
                 ui.separator();
@@ -152,31 +156,36 @@ fn page(app: &mut CraftApp, ui: &mut Ui, h: f32) {
 fn page_content(app: &mut CraftApp, ui: &mut Ui, h: f32) {
     let w = ui.available_width();
     ui.set_width(w);
+    // The page keeps its own inset beside the scroll bar, wider than the theme's gap.
+    ui.spacing_mut().scroll = theme::scroll_style_beside_inset();
     let content_w = (w - ui.spacing().scroll.allocated_width() - theme::SETTINGS_CONTENT_INSET).max(0.0);
     // A new save error starts in view, even if the person was editing near the page's end.
     let page_id = egui::Id::unique("settings-page").with((app.toast_error_revision, app.state.toasts.iter().rfind(|(_, error)| *error).map(|(text, _)| text)));
     // Fixed bounds across tabs, with the header outside the scrolling page.
-    egui::ScrollArea::vertical().id_salt(page_id).auto_shrink([false, false]).min_scrolled_height(h).max_height(h).max_width(w).show(ui, |ui| {
-        ui.set_max_width(content_w);
-        // Save errors belong inside the bounded page too: a long error must not push Close out.
-        if let Some(i) = app.state.toasts.iter().rposition(|(_, error)| *error) {
-            let text = app.state.toasts[i].0.clone();
-            // It appears away from the control that was changed, so it is said aloud.
-            if crate::notice::Notice::danger(&text).dismissable().announce().show(ui).dismissed {
-                app.state.toasts.remove(i);
+    egui::ScrollArea::vertical().named(tr("Settings")).id_salt(page_id).auto_shrink([false, false]).min_scrolled_height(h).max_height(h).max_width(w).show(
+        ui,
+        |ui| {
+            ui.set_max_width(content_w);
+            // Save errors belong inside the bounded page too: a long error must not push Close out.
+            if let Some(i) = app.state.toasts.iter().rposition(|(_, error)| *error) {
+                let text = app.state.toasts[i].0.clone();
+                // It appears away from the control that was changed, so it is said aloud.
+                if crate::notice::Notice::danger(&text).dismissable().announce().show(ui).dismissed {
+                    app.state.toasts.remove(i);
+                }
+                ui.add_space(theme::space::SM);
             }
-            ui.add_space(theme::space::SM);
-        }
-        match app.state.settings_tab {
-            SettingsTab::General => general(app, ui),
-            SettingsTab::Engines => engines(app, ui),
-            SettingsTab::Ai => ai(app, ui),
-            SettingsTab::Builds => builds(app, ui),
-            SettingsTab::Plugins => plugins(app, ui),
-            SettingsTab::Safety => safety(app, ui),
-            SettingsTab::About => about(ui),
-        }
-    });
+            match app.state.settings_tab {
+                SettingsTab::General => general(app, ui),
+                SettingsTab::Engines => engines(app, ui),
+                SettingsTab::Ai => ai(app, ui),
+                SettingsTab::Builds => builds(app, ui),
+                SettingsTab::Plugins => plugins(app, ui),
+                SettingsTab::Safety => safety(app, ui),
+                SettingsTab::About => about(ui),
+            }
+        },
+    );
 }
 
 /// Nested controls (notably dropdowns) measure a child UI before their parent can wrap it.

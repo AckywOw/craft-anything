@@ -4,6 +4,7 @@
 use crate::i18n::tr;
 use crate::state::{Modal, Screen};
 use crate::theme::{self, Tokens};
+use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, Pick, Route, icons, widgets};
 use craft_anything_engine::Consent;
 use egui::{RichText, Ui, Vec2};
@@ -50,22 +51,26 @@ pub static TUTORIALS: &[(&str, &str, &str, &[&str])] = &[
 pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     // Keep the content width stable while the scrollbar animates in and out.
     let full_w = (ui.available_width() - ui.spacing().scroll.allocated_width()).max(0.0);
-    egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).auto_shrink([false, false]).show(ui, |ui| {
-        let w = full_w.min(1000.0) - 48.0;
-        let pad = ((full_w - w) / 2.0).max(24.0);
-        // Tight enough that Start is in view at 900 px with every choice showing (tested).
-        ui.add_space(theme::space::XL);
-        ui.horizontal(|ui| {
-            ui.add_space(pad);
-            ui.vertical(|ui| {
-                ui.set_width(w);
-                #[cfg(not(target_arch = "wasm32"))]
-                update_notice(app, ui);
-                crate::make::hero(app, ui, w);
-                ui.add_space(theme::space::XXL);
+    egui::ScrollArea::vertical()
+        .named(tr("Home"))
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let w = full_w.min(1000.0) - 48.0;
+            let pad = ((full_w - w) / 2.0).max(24.0);
+            // Tight enough that Start is in view at 900 px with every choice showing (tested).
+            ui.add_space(theme::space::XL);
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                ui.vertical(|ui| {
+                    ui.set_width(w);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    update_notice(app, ui);
+                    crate::make::hero(app, ui, w);
+                    ui.add_space(theme::space::XXL);
+                });
             });
         });
-    });
 }
 
 /// One line saying a newer Craft Anything was found, with the way to get it; the person can wave
@@ -132,6 +137,7 @@ pub fn modals(app: &mut CraftApp, ctx: &egui::Context) {
             // allowance so a dialog that grows (an engine inventory arriving) can use it.
             ui.set_max_height(max_h);
             let scroll = egui::ScrollArea::vertical()
+                .named(tr("Dialog"))
                 .id_salt(("craft-modal-scroll", generation))
                 .min_scrolled_height(0.0)
                 .max_height(max_h)

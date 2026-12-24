@@ -4,6 +4,7 @@
 
 use crate::i18n::{tr, trf};
 use crate::theme::{self, Tokens};
+use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, icons, widgets};
 use craft_anything_ai::AgentEvent;
 use craft_anything_ai::raw::{RawEntry, RawFilter, RawKind, RawStreams};
@@ -118,7 +119,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     }
     ui.label(RichText::new(about).color(t.text_faint).size(theme::CAPTION));
     ui.add_space(theme::space::XS);
-    egui::ScrollArea::vertical().id_salt(("raw", &current)).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+    egui::ScrollArea::vertical().named(tr("Log")).id_salt(("raw", &current)).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
         if shown.is_empty() {
             ui.label(RichText::new(tr("Nothing here with these filters.")).color(t.text_faint));
         }

@@ -7,6 +7,7 @@ use crate::i18n::tr;
 use crate::make::{ago, status_shown};
 use crate::state::Screen;
 use crate::theme::{self, ControlSize, ThemeKind, Tokens};
+use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, icons, widgets};
 use egui::{RichText, Sense, Ui, Vec2};
 
@@ -80,7 +81,7 @@ fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
         app.refresh_projects();
     }
     ui.add_space(theme::space::XS);
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical().named(tr("Projects")).auto_shrink([false, false]).show(ui, |ui| {
         if app.projects.is_empty() && !fold {
             egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 8, top: 2, bottom: 2 }).show(ui, |ui| {
                 ui.label(RichText::new(tr("Nothing made yet. What you make shows up here.")).color(t.text_faint).size(theme::SMALL));
