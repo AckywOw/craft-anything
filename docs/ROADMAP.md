@@ -3222,7 +3222,9 @@ branch and merged into that one after review and green checks.
       nothing to open, an action's whole input under Details), as its card in the feed did; a
       new build's estimate rests on each project's first build alone (each round now records the
       request it worked on), and says that its time includes waiting for the person, which the
-      records can't tell apart — branch `bugfix/r2.14-review-fixes`
+      records can't tell apart; a build that ends ready with a request queued isn't told
+      finished while that request starts, only the last queued run's end is — branch
+      `bugfix/r2.14-review-fixes`
 - [ ] Leave the time a build waited for the person's answers or approvals out of its estimate:
       record each wait (approvals and questions are answered in other processes too, so through
       the project's inbox) and subtract it from the round's time

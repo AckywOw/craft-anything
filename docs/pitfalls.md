@@ -1541,6 +1541,13 @@ person; follow-ups made every later estimate longer and dearer. Before adding up
 holds the boundary of what is counted (here a request: `request_started_ms`), and say in the result
 what it can't tell apart (here waiting) instead of folding it in silently.
 
+**"Done" told in the same pass that started more work through a job.** A build's end was told as
+finished unless another run had already started, but a queued request starts only once its
+`project_follow_up_remove` job comes back, a frame later; the person was told the work was done
+just before it went on. When a decision starts work asynchronously, have it say so to the caller
+(`after_build` answers whether it is starting one), hold the notice until that work ends, and tell
+the held one if the start fails.
+
 ## Agent tooling
 
 **A tool that loosens what the person allows took any caller's word.** `project_approvals_set`

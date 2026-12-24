@@ -181,8 +181,10 @@ impl CraftApp {
     }
 
     /// A build this app watched ended on `root` and nothing else starts there: start the next
-    /// waiting request, or keep the list and remember why ([`follow_ups::next`]).
-    pub(crate) fn after_build(&mut self, root: &Path, ok: bool, paused: bool) {
+    /// waiting request, or keep the list and remember why ([`follow_ups::next`]). Answers whether
+    /// one is being started: then the end isn't told now, but the queued run's end is, or this
+    /// one's if it doesn't start (`follow_up_done`).
+    pub(crate) fn after_build(&mut self, root: &Path, ok: bool, paused: bool) -> bool {
         let ready = ok && Workspace::open(root).is_ok_and(|ws| ws.manifest.status == Status::Ready);
         let end = if paused {
             BuildEnd::Paused
@@ -202,26 +204,36 @@ impl CraftApp {
         match follow_ups::next(Some(end), needs_person, list.is_empty()) {
             Next::Nothing => {
                 self.follow_ups.held.remove(root);
+                false
             }
             Next::Start => {
                 self.follow_ups.held.remove(root);
-                if let Some(first) = list.first() {
-                    self.claim_follow_up(root, first.id, true);
-                }
+                list.first().is_some_and(|first| self.claim_follow_up(root, first.id, true))
             }
             Next::Hold(why) => {
                 self.follow_ups.held.insert(root.to_path_buf(), Held::Hold(why));
+                false
             }
         }
     }
 
     /// Take request `id` off `root`'s list to start it: only one window or process gets it.
-    fn claim_follow_up(&mut self, root: &Path, id: u32, automatic: bool) {
+    /// Answers whether this call is taking it (not when a start is already on its way there).
+    fn claim_follow_up(&mut self, root: &Path, id: u32, automatic: bool) -> bool {
         if self.follow_ups.jobs.values().any(|(r, p)| r == root && matches!(p, Purpose::Start { .. })) {
-            return;
+            return false;
         }
         let job = self.act(REMOVE_TOOL, json!({"project": root, "id": id}), tr("Send now"));
         self.follow_ups.jobs.insert(job, (root.to_path_buf(), Purpose::Start { automatic }));
+        true
+    }
+
+    /// A build ended ready and its queued request was to start, but didn't: its end is told now,
+    /// as it would have been with nothing queued.
+    fn tell_untold_end(&mut self, root: &Path, automatic: bool) {
+        if automatic {
+            self.notices.push(crate::tell::Told::project(crate::tell::Event::Finished, root));
+        }
     }
 
     /// A follow-up tool finished.
@@ -256,11 +268,16 @@ impl CraftApp {
             (Purpose::Remove, Err(e)) => self.toast(e.for_people(), true),
             (Purpose::Start { automatic }, Ok(v)) => match serde_json::from_value::<FollowUp>(v["removed"].clone()) {
                 Ok(item) => self.start_follow_up(&root, item, automatic),
-                Err(e) => self.toast(e.to_string(), true),
+                Err(e) => {
+                    self.tell_untold_end(&root, automatic);
+                    self.toast(e.to_string(), true);
+                }
             },
-            // Another window or process took it first, or it was removed: it runs there, or not at all.
-            (Purpose::Start { .. }, Err(e)) if e.code == ErrorCode::NotFound => {}
-            (Purpose::Start { .. }, Err(e)) => {
+            // Another window or process took it first, or it was removed: it runs there, or not at
+            // all. Nothing more starts here, so the build that ended is told.
+            (Purpose::Start { automatic }, Err(e)) if e.code == ErrorCode::NotFound => self.tell_untold_end(&root, automatic),
+            (Purpose::Start { automatic }, Err(e)) => {
+                self.tell_untold_end(&root, automatic);
                 self.follow_ups.held.insert(root, Held::StartFailed);
                 self.toast(e.for_people(), true);
             }
@@ -291,6 +308,11 @@ impl CraftApp {
             return;
         }
         let busy = self.runs.is_busy(root);
+        // Something else started there (the person's own message): its end is told. Else nothing
+        // runs, and the build that ended is told now.
+        if !busy {
+            self.tell_untold_end(root, automatic);
+        }
         if let Err(e) = follow_ups::put_back(root, item) {
             self.toast(e.for_people(), true);
         }

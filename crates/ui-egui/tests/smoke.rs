@@ -9799,6 +9799,41 @@ mod queued_follow_ups {
         assert!(h.query_by_role_and_label(Role::Button, QUEUE).is_none(), "no build runs: it is gone");
     }
 
+    /// With a request queued, a build that ends ready isn't told as done while the queued one
+    /// starts: the end of the last queued run is told, once. A build that ends with a problem is
+    /// told at once, queued request or not.
+    #[test]
+    fn work_is_told_done_only_after_the_queued_request_runs() {
+        use craft_anything_engine::settings::TellBy;
+        use craft_anything_ui_egui::tell::Notifier;
+        for ok in [true, false] {
+            let (_d, ws, runs, mut h) = building();
+            h.state_mut().notifier = Notifier::stand_in(None);
+            h.state_mut().settings.tell.finished = TellBy::Notify;
+            h.state_mut().settings.tell.failed = TellBy::Notify;
+            // The person is away: the window is behind others.
+            h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(false);
+            h.run_steps(2);
+            queue(&mut h, &ws, NEXT);
+            end(&runs, &ws, ok, false, true);
+            if !ok {
+                assert!(wait(&mut h, |app| !app.busy()));
+                h.run_steps(SETTLE);
+                assert_eq!(h.state().notifier.sent.len(), 1, "a problem is told at once");
+                assert_eq!(texts(&ws), [NEXT], "and the request waits");
+                continue;
+            }
+            assert!(wait(&mut h, |_| runs.started().len() == 2), "the queued request starts");
+            assert!(wait(&mut h, |app| !app.follow_ups.changing(&ws.root)));
+            h.run_steps(SETTLE);
+            assert!(h.state().notifier.sent.is_empty() && h.state().notifier.flashes == 0, "not told done while the queued request runs");
+            end(&runs, &ws, true, false, true);
+            assert!(wait(&mut h, |app| !app.busy()));
+            h.run_steps(SETTLE);
+            assert_eq!(h.state().notifier.sent.len(), 1, "the last run's end is told, once");
+        }
+    }
+
     /// While it builds, Pause and "Queue for after" join Send at the end of the prompt box's row:
     /// the approvals and the switches (or the Options button they fold into) are never over them,
     /// in a normal window, the smallest one, and that at 200%.
