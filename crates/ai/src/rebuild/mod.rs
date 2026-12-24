@@ -1151,7 +1151,11 @@ impl Worker {
         let mut fingerprints = AppFingerprintCache::default();
         // Try again has no message. Only an explicit new request starts another attempt on
         // unchanged files; restarting the app or resuming a paused run keeps the saved count.
-        if opts.message.as_deref().is_some_and(|m| !m.trim().is_empty()) {
+        let new_request = opts.message.as_deref().is_some_and(|m| !m.trim().is_empty());
+        // Its rounds say which request they work on, so the first build's can be told from a
+        // follow-up's (an estimate rests on the first build alone, R2.14).
+        let request_started = rounds::request_start(&ws.root, new_request, craft_anything_engine::inbox::now_ms());
+        if new_request {
             progress.reset();
             progress.save(&ws.root)?;
             // Ghidra, if the person stopped it for this project, may be used again (#948).
@@ -1384,7 +1388,7 @@ impl Worker {
                 if self.round.is_none() {
                     // The round keeps the AI that really runs it, picked or the default, so an
                     // estimate can tell builds by builder (R2.14).
-                    self.round = Some(rounds::OpenRound::start(ws, &self.stop).by(&builder_name));
+                    self.round = Some(rounds::OpenRound::start(ws, &self.stop).by(&builder_name).for_request(request_started));
                 }
                 // Every turn ends with the builder's list of what it changed (R2.14).
                 let sent = format!("{prompt}{}", rounds::CHANGE_LIST_ASK);
@@ -1472,7 +1476,7 @@ impl Worker {
             round += 1;
             // A run that only checks what an earlier run built has a round without a builder turn.
             if self.round.is_none() {
-                self.round = Some(rounds::OpenRound::check_only());
+                self.round = Some(rounds::OpenRound::check_only().for_request(request_started));
             }
             let checking = if ws.manifest.target == TargetRef::None { "Checking the build…" } else { "Checking the build against the original…" };
             self.step(ws, Step::Check, Status::Checking, checking)?;

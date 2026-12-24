@@ -1534,6 +1534,13 @@ spending limit's sum and a tool's reason for consent could no longer be seen bef
 place to answer a request shows at least all its old place showed: plain words visible, a long
 input under a named disclosure, and a test that every kind of request's words reach the person.
 
+**A figure summed over a record that doesn't mark the unit it is about.** Make's estimate called
+a project's every round "a build", but `rounds.json` numbered rounds across all of a project's
+requests and kept no request boundary, and a round's clock ran on while the build waited for the
+person; follow-ups made every later estimate longer and dearer. Before adding up a record, check it
+holds the boundary of what is counted (here a request: `request_started_ms`), and say in the result
+what it can't tell apart (here waiting) instead of folding it in silently.
+
 ## Agent tooling
 
 **A tool that loosens what the person allows took any caller's word.** `project_approvals_set`

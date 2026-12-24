@@ -3,8 +3,13 @@
 //! its `rounds.json` ([`super::rounds`]). There are no built-in averages and no price tables, so
 //! with no history there is no estimate, and the result says why.
 //!
-//! A build is one project's rounds summed: the time they took, and the cost of the rounds whose
-//! builder reported one. Only a project with at least one round that ran to its check counts. The
+//! A build is the rounds of one project's first build summed ([`first_build`]): the time they
+//! took, and the cost of the rounds whose builder reported one. A follow-up request's rounds are
+//! left out, so asking for more afterwards doesn't make a new build look longer and dearer; rounds
+//! saved before a round kept its request can't be told apart and count together, as the result
+//! says. A round's time includes any wait for the person's answers or approvals: the records
+//! don't tell it apart, and the result says that too ([`Estimate::limits`]). Only a build with at
+//! least one round that ran to its check counts. The
 //! estimate rests on the most specific history there is: builds of the same kind with the same
 //! builder, else of the same kind with any builder, else any build at all; it says which.
 //!
@@ -72,21 +77,38 @@ pub struct PastBuild {
     pub cost_usd: Option<f64>,
     /// The part of `cost_usd` charged to an API key; the rest is the coding agent's own estimate.
     pub billed_usd: f64,
+    /// Its rounds were saved before a round kept its request ([`first_build`]), so they may
+    /// include follow-up requests' rounds as well as the first build's.
+    pub unsplit: bool,
+}
+
+/// The rounds of a project's first build: those of the request its first kept round worked on
+/// (`request_started_ms`), so a follow-up request's rounds don't make a new build look longer and
+/// dearer. Rounds saved before a round kept its request can't be told apart: all of those count,
+/// up to the first round that names its request. With more than [`rounds::MAX_ROUNDS_KEPT`]
+/// rounds the oldest are gone, and the first kept request stands in for the first build.
+pub fn first_build(rounds: &[RoundRecord]) -> &[RoundRecord] {
+    let first = rounds.first().map(|r| r.request_started_ms);
+    let n = rounds.iter().take_while(|r| Some(r.request_started_ms) == first).count();
+    &rounds[..n]
 }
 
 impl PastBuild {
-    /// A project's rounds as one build, or none when no round ran to its check. `chosen` is the
-    /// builder the project recorded (`craft.json`'s `builder`), used only when no round says.
+    /// A project's first build ([`first_build`]), or none when none of its rounds ran to its
+    /// check. `chosen` is the builder the project recorded (`craft.json`'s `builder`), used only
+    /// when no round says.
     pub fn of(kind: MadeKind, chosen: Option<&str>, rounds: &[RoundRecord]) -> Option<PastBuild> {
+        let rounds = first_build(rounds);
         if !rounds.iter().any(|r| r.ended == RoundEnd::Checked) {
             return None;
         }
+        let unsplit = rounds.first().is_some_and(|r| r.request_started_ms.is_none());
         let time_ms = rounds.iter().map(|r| r.ended_ms.saturating_sub(r.started_ms)).fold(0_u64, u64::saturating_add);
         let costs: Vec<&RoundRecord> = rounds.iter().filter(|r| r.usage.cost_usd.is_some()).collect();
         let cost_usd = (!costs.is_empty()).then(|| costs.iter().filter_map(|r| r.usage.cost_usd).sum());
         let billed_usd = costs.iter().map(|r| r.usage.api_billed_usd).sum();
         let builder = PastBuild::builder_of(rounds).or_else(|| chosen.map(str::trim).filter(|b| !b.is_empty()).map(str::to_string));
-        Some(PastBuild { kind, builder, time_ms, cost_usd, billed_usd })
+        Some(PastBuild { kind, builder, time_ms, cost_usd, billed_usd, unsplit })
     }
 
     /// The builder that ran the most of `rounds` (rounds record it from now on); with a tie, the
@@ -161,7 +183,17 @@ pub struct Found {
     pub cost: Option<CostSpan>,
     /// What the cost is; none when there is no cost.
     pub cost_kind: Option<CostKind>,
+    /// How many of the builds were recorded before a round kept its request, so their time and
+    /// cost may include follow-up requests' rounds.
+    #[serde(default)]
+    pub unsplit_builds: usize,
 }
+
+/// What every estimate's time can't leave out, said in its result (`limits`).
+pub const WAITING_LIMIT: &str = "A build's time runs from each round's start to its end, so it includes any time the build waited for the person's answers or approvals: the records don't tell waiting apart from work.";
+/// Said when some builds may include follow-up requests ([`Found::unsplit_builds`]).
+pub const UNSPLIT_LIMIT: &str =
+    "Some of these builds were recorded before a round kept its request, so their time and cost may include follow-up requests' rounds as well as the first build's.";
 
 /// Why there is no estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -186,6 +218,10 @@ pub struct Estimate {
     pub skipped: usize,
     /// Projects past [`MAX_PROJECTS`], not read.
     pub left_out: usize,
+    /// What the estimate can't account for, in plain words ([`WAITING_LIMIT`], [`UNSPLIT_LIMIT`]);
+    /// empty when there is no estimate.
+    #[serde(default)]
+    pub limits: Vec<String>,
 }
 
 /// The builds read from the projects this computer knows.
@@ -231,7 +267,14 @@ impl History {
             (None, 0) => Some(NoneReason::NoProjects),
             (None, _) => Some(NoneReason::NoFinishedBuilds),
         };
-        Estimate { found, none_reason, projects_read: self.projects_read, skipped: self.skipped, left_out: self.left_out }
+        let mut limits = Vec::new();
+        if let Some(f) = &found {
+            limits.push(WAITING_LIMIT.to_string());
+            if f.unsplit_builds > 0 {
+                limits.push(UNSPLIT_LIMIT.to_string());
+            }
+        }
+        Estimate { found, none_reason, projects_read: self.projects_read, skipped: self.skipped, left_out: self.left_out, limits }
     }
 }
 
@@ -248,7 +291,8 @@ fn found(basis: Basis, builds: &[&PastBuild]) -> Option<Found> {
         (true, false) => CostKind::Estimate,
         (false, false) => CostKind::PartEstimate,
     });
-    Some(Found { basis, builds: builds.len(), time, cost_builds: priced.len(), cost, cost_kind })
+    let unsplit_builds = builds.iter().filter(|b| b.unsplit).count();
+    Some(Found { basis, builds: builds.len(), time, cost_builds: priced.len(), cost, cost_kind, unsplit_builds })
 }
 
 /// The range of `values`: with one, that one (low = high); with fewer than [`QUARTILES_FROM`],

@@ -2535,6 +2535,7 @@ fn built_before(
             changes: None,
             next: Vec::new(),
             builder: ran_by.map(str::to_string),
+            request_started_ms: None,
         };
         rounds::record(&ws.root, r).unwrap();
         start = ended_ms;
@@ -8484,6 +8485,7 @@ mod side_tabs {
                 changes,
                 next: Vec::new(),
                 builder: None,
+                request_started_ms: None,
             };
             let item = |text: &str, matched| ChangeItem { text: text.into(), files: vec!["src".into()], matched };
             let checked =

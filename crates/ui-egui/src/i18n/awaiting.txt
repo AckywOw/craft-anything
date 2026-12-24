@@ -580,3 +580,5 @@ Approvals: {n} changed
 Lists
 Console
 Details: {request}
+The time includes any wait for your answers or approvals during those builds.
+{n} of these builds were recorded before later requests were kept apart, so their time and cost may include those requests too.

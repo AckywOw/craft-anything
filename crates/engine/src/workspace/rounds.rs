@@ -142,6 +142,26 @@ pub struct RoundRecord {
     /// which stay version 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builder: Option<String>,
+    /// When the request this round worked on was started, in milliseconds since 1970 (UTC): the
+    /// project's first build, or a follow-up request the person sent. Every round of one request
+    /// has the same value, a run that carries it on (Continue, Try again) included, so the rounds
+    /// of the first build can be told from later requests'. None in files saved before it was
+    /// kept, which stay version 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_started_ms: Option<u64>,
+}
+
+/// When the request a new run works on started: `now` for a new request (the person sent one,
+/// or the project has no rounds yet), else the request of the last recorded round, which the run
+/// carries on (none when that round was saved before requests were kept).
+pub fn request_start(root: &Path, new_request: bool, now: u64) -> Option<u64> {
+    if new_request {
+        return Some(now);
+    }
+    match read(root).ok().and_then(|all| all.last().cloned()) {
+        Some(last) => last.request_started_ms,
+        None => Some(now),
+    }
 }
 
 /// How a round ended.
@@ -398,6 +418,8 @@ pub struct OpenRound {
     next: Vec<String>,
     /// The AI that ran its builder turns.
     builder: Option<String>,
+    /// When the request it works on started ([`request_start`]).
+    request_started_ms: Option<u64>,
 }
 
 impl OpenRound {
@@ -412,6 +434,7 @@ impl OpenRound {
             list: None,
             next: Vec::new(),
             builder: None,
+            request_started_ms: None,
         }
     }
 
@@ -419,6 +442,12 @@ impl OpenRound {
     pub fn by(mut self, name: &str) -> OpenRound {
         let name = name.trim();
         self.builder = (!name.is_empty()).then(|| name.to_string());
+        self
+    }
+
+    /// The round works on the request started at `started_ms` ([`request_start`]).
+    pub fn for_request(mut self, started_ms: Option<u64>) -> OpenRound {
+        self.request_started_ms = started_ms;
         self
     }
 
@@ -432,6 +461,7 @@ impl OpenRound {
             list: None,
             next: Vec::new(),
             builder: None,
+            request_started_ms: None,
         }
     }
 
@@ -490,6 +520,7 @@ impl OpenRound {
             changes,
             next: self.next,
             builder: self.builder,
+            request_started_ms: self.request_started_ms,
         }
     }
 }

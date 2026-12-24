@@ -1333,6 +1333,7 @@ fn estimate_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn
                     changes: None,
                     next: Vec::new(),
                     builder: Some("Claude".into()),
+                    request_started_ms: None,
                 };
                 let _ = rounds::record(&ws.root, r);
             }
@@ -1433,6 +1434,7 @@ fn rounds_project(root: &std::path::Path, pictures: bool) -> Option<craft_anythi
         changes,
         next: Vec::new(),
         builder: None,
+        request_started_ms: None,
     };
     let first = ChangeList {
         items: vec![
