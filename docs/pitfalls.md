@@ -104,6 +104,13 @@ Settings, scrolled into view, changed nothing: a control inside an `egui::Modal`
 only once the pointer has been over it for a frame, as a mouse is. `hover()`, run a step or two,
 then `click()`; the same holds for the snapshot example's scenes that press a dialog's button.
 
+**A snapshot scene that was meant to show a build running, and didn't.** `project-notes` starts
+a stand-in build on `demo::fill_project`'s workspace, but `RunSet::start` reloads the project
+from disk, and that one has no folder, so the start failed quietly and the picture showed a
+finished project with no Pause. A scene that needs a running build creates its project on disk
+(`Workspace::create` under the output folder) and keeps its `StandIns` alive for the whole render
+(a dropped one ends the build at once); then check the picture for Pause before trusting it.
+
 **A project status label listed as awaiting translation.** `cargo xtask i18n-coverage` sees only
 string literals inside `tr`, `trf` and the listed widget calls. A sidebar status such as "May be
 stuck" comes from `make::status_of` and is translated as `tr(label)`, so the check can't see it

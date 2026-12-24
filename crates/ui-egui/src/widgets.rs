@@ -897,6 +897,25 @@ pub fn segmented_icons_only_width(count: usize, text: f32, scale: f32) -> f32 {
     count as f32 * icon_segment_width(text, scale) + 2.0 * SEGMENT_INSET * scale
 }
 
+/// [`segmented_icons_only_scaled`] at a control size, for a row of icon controls: its icons are half
+/// as tall as the control, as a lone icon button's are. Each segment's tooltip is its words, then
+/// its entry in `tips` (when there is one), which screen readers also hear as its description.
+pub fn segmented_icons_only(ui: &mut Ui, segments: &[Segment], selected: usize, size: ControlSize, tips: &[String]) -> Option<usize> {
+    let labels: Vec<String> = segments.iter().map(|s| tr(s.label)).collect();
+    let segments: Vec<Segment> = segments.iter().zip(&labels).map(|(s, label)| Segment { icon: s.icon, label }).collect();
+    segments_drawn(ui, &segments, selected, Look { icons_only: true, tips, ..Look::new(size.height(), icons_only_text(size)) })
+}
+
+/// How wide [`segmented_icons_only`] draws `count` segments at `size`.
+pub fn segmented_icons_only_sized_width(count: usize, size: ControlSize) -> f32 {
+    segmented_icons_only_width(count, icons_only_text(size), 1.0)
+}
+
+/// The icon size of [`segmented_icons_only`] at a control size.
+fn icons_only_text(size: ControlSize) -> f32 {
+    (size.height() / 2.0).round()
+}
+
 /// A segment holding only its icon: the icon with room either side, never under the least target.
 fn icon_segment_width(text: f32, scale: f32) -> f32 {
     ((text * scale).round() + text * scale).max(24.0 * scale)
@@ -939,7 +958,8 @@ pub fn segmented_icons(ui: &mut Ui, segments: &[Segment], selected: usize, size:
 /// How [`segments_drawn`] draws a switch: its height, label size and scale, the width its segments
 /// share (or each as wide as its label), whether the chosen one can be picked again, what it
 /// is the choice for, said after each segment's words, whether it shows only its icons, and
-/// whether its segments are one under another (each `height` tall, all `width` wide).
+/// whether its segments are one under another (each `height` tall, all `width` wide), and what
+/// each icon-only segment's tooltip says after its words.
 struct Look<'a> {
     height: f32,
     text: f32,
@@ -949,11 +969,12 @@ struct Look<'a> {
     of: Option<&'a str>,
     icons_only: bool,
     stacked: bool,
+    tips: &'a [String],
 }
 
 impl Look<'_> {
     fn new(height: f32, text: f32) -> Self {
-        Look { height, text, scale: 1.0, width: None, again: false, of: None, icons_only: false, stacked: false }
+        Look { height, text, scale: 1.0, width: None, again: false, of: None, icons_only: false, stacked: false, tips: &[] }
     }
 }
 
@@ -997,13 +1018,22 @@ fn segments_drawn(ui: &mut Ui, options: &[Segment], selected: usize, look: Look)
         // An icon alone is a small mark: its target is the switch's whole height.
         let target = if look.icons_only { seg.expand2(Vec2::new(0.0, pad)) } else { seg };
         let resp = ui.interact(target, ui.scope_id().with(("seg", name)), Sense::click());
-        let resp = if look.icons_only { resp.on_hover_text(name) } else { resp };
+        let tip = look.tips.get(i).filter(|tip| look.icons_only && !tip.is_empty());
+        let resp = match tip {
+            Some(tip) => resp.on_hover_text(format!("{name}\n{tip}")),
+            None if look.icons_only => resp.on_hover_text(name),
+            None => resp,
+        };
         let on = i == selected;
         let said = match look.of {
             Some(of) => format!("{name}, {of}"),
             None => name.to_string(),
         };
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &said));
+        if let Some(tip) = tip {
+            let tip = tip.clone();
+            ui.ctx().accesskit_node_builder(resp.id, |n| n.set_description(tip));
+        }
         segments.push((seg, resp));
         if look.stacked {
             at.y += row;

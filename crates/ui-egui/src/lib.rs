@@ -48,6 +48,7 @@ pub mod project;
 pub mod project_bar;
 pub mod project_side;
 pub mod prompt_box;
+mod prompt_options;
 pub mod raw_view;
 pub mod report;
 mod requests_ui;
@@ -142,6 +143,7 @@ pub const USED_ICONS: &[&str] = &[
     "list-todo",
     "list-tree",
     "lock",
+    "message-circle-question",
     "message-square",
     "microscope",
     "minimize-2",
@@ -150,6 +152,7 @@ pub const USED_ICONS: &[&str] = &[
     "package",
     "pause",
     "pencil",
+    "pencil-line",
     "play",
     "plus",
     "puzzle",
@@ -164,6 +167,7 @@ pub const USED_ICONS: &[&str] = &[
     "send",
     "server",
     "settings",
+    "settings-2",
     "shield",
     "shield-check",
     "sliders-horizontal",

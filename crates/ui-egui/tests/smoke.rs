@@ -1818,16 +1818,33 @@ fn the_builders_questions_can_come_to_the_person_for_one_project() {
         a
     });
     h.run_steps(2);
-    // Auto mode is on by default, so the builder decides, and the switch under the box says so.
+    // Auto mode is on by default, so the builder decides, and the switch in the box says so.
     assert!(h.state().settings.auto_mode);
     let shown = |a: &craft_anything_ui_egui::CraftApp| a.settings.questions_in(a.workspace.as_ref().map(|w| &w.manifest));
     assert_eq!(shown(h.state()), Questions::Decide);
-    h.get_by_label("Decide yourself");
-    h.get_by_label("Ask me").click();
+    assert!(chosen(&h, "Builder's questions: Decide yourself"), "and says it is chosen");
+    h.get_by_label("Builder's questions: Ask me").click();
     assert!(wait(&mut h, |_| Workspace::open(&root).unwrap().manifest.questions == Some(Questions::Ask)), "saved in the project");
     h.run_steps(2);
     assert_eq!(shown(h.state()), Questions::Ask);
     assert!(h.state().settings.auto_mode, "Auto mode itself is unchanged");
+}
+
+/// The prompt box's control that opens the Approvals menu: Approvals itself, or in a row with no
+/// room for it, the Options button it folds into.
+fn approvals_opener(h: &Harness<'static, CraftApp>) -> egui::Rect {
+    h.query_by_label("Approvals").unwrap_or_else(|| h.get_by_role_and_label(egui::accesskit::Role::Button, "Options")).rect()
+}
+
+/// Opens the Approvals menu from the prompt box's row: with a click on Approvals, or on Options and
+/// then on Approvals in its menu.
+fn open_approvals(h: &mut Harness<'static, CraftApp>) {
+    if h.query_by_label("Approvals").is_none() {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Options").click();
+        h.run_steps(2);
+    }
+    h.get_by_label("Approvals").click();
+    h.run_steps(2);
 }
 
 /// #2435: the Approvals link sat right under Send, so a click a little low opened Approvals.
@@ -1837,7 +1854,7 @@ fn the_builders_questions_can_come_to_the_person_for_one_project() {
 fn the_approvals_link_is_clear_of_send() {
     use craft_anything_engine::workspace::{TargetRef, Workspace};
     // The smallest window the app allows, a normal one, and that at the highest zoom (640 points
-    // wide, so the switches take two rows). The smallest at 200% has its own test below.
+    // wide). The smallest at 200% has its own test below.
     for (size, zoom) in [((760.0, 520.0), 1.0), ((1280.0, 820.0), 1.0), ((1280.0, 820.0), 2.0)] {
         let d = tempfile::tempdir().unwrap();
         let ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
@@ -1849,7 +1866,7 @@ fn the_approvals_link_is_clear_of_send() {
         });
         h.ctx.set_zoom_factor(zoom);
         h.run_steps(4);
-        let at = |h: &Harness<'static, CraftApp>| (h.get_by_label("Send (Enter)").rect(), h.get_by_label("Approvals").rect());
+        let at = |h: &Harness<'static, CraftApp>| (h.get_by_label("Send (Enter)").rect(), approvals_opener(h));
         let (send, approvals) = at(&h);
         let case = format!("{size:?} at {zoom}x: Send {send:?}, Approvals {approvals:?}");
         // Not under Send or near it: a clear gap between them across the row.
@@ -1871,10 +1888,10 @@ fn the_approvals_link_is_clear_of_send() {
             h.get_by_label("Approvals").focus();
             h.run_steps(1);
             h.key_press(egui::Key::Enter);
+            h.run_steps(2);
         } else {
-            h.get_by_label("Approvals").click();
+            open_approvals(&mut h);
         }
-        h.run_steps(2);
         assert!(egui::Popup::is_id_open(&h.ctx, egui::Id::unique("project-approvals")), "the menu opened, {case}");
     }
 }
@@ -1901,7 +1918,8 @@ fn the_project_row_under_the_prompt_box_stays_reachable_at_200_percent() {
         let feed = h.ctx.data(|d| d.get_temp::<f32>(egui::Id::unique("project-feed-height"))).expect("the feed viewport was recorded");
         let clip = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("project-composer-clip"))).expect("the composer viewport was recorded");
         assert!(feed >= 60.0, "the feed viewport is only {feed} points tall, {case}");
-        for label in ["Send (Enter)", "Approvals", "Change it", "Just ask"] {
+        // There the approvals and the switches are folded into Options, in the box's row.
+        for label in ["Send (Enter)", "Options"] {
             let rect = h.get_by_label(label).rect();
             if !clip.contains_rect(rect) {
                 h.get_by_label(label).scroll_to_me();
@@ -1911,8 +1929,7 @@ fn the_project_row_under_the_prompt_box_stays_reachable_at_200_percent() {
             assert!(clip.contains_rect(rect), "{label} at {rect:?} is outside the composer {clip:?}, {case}");
             assert!(viewport.contains_rect(rect), "{label} at {rect:?} is outside {viewport:?}, {case}");
         }
-        h.get_by_label("Approvals").click();
-        h.run_steps(2);
+        open_approvals(&mut h);
         assert!(egui::Popup::is_id_open(&h.ctx, egui::Id::unique("project-approvals")), "the menu opened, {case}");
     }
 }
@@ -1950,8 +1967,9 @@ fn approvals_are_chosen_from_the_prompt_box_and_its_menu() {
     // The messages those left sit over the row under the box, where a click lands.
     h.state_mut().state.toasts.clear();
     h.run_steps(2);
-    // The menu under the box: one row per kind, and a click saves it.
-    h.get_by_label("Approvals").click();
+    // The menu in the box's row, named with the kind /approvals changed: one row per kind, and a
+    // click saves it.
+    h.get_by_label("Approvals: 1 changed").click();
     h.run_steps(2);
     assert!(egui::Popup::is_id_open(&h.ctx, egui::Id::unique("project-approvals")), "the menu opened");
     h.get_by_label("Reading the web");
@@ -6738,9 +6756,23 @@ fn a_long_status_note_in_the_work_rows_stays_in_the_window() {
     }
 }
 
-/// #983: in a longer language or a narrow window the two switches go on two lines, never over each other.
+/// The project prompt box's own controls in its bottom row, by name, with the paperclip and Send.
+const ROW_CONTROLS: [&str; 7] = [
+    "Attach pictures or videos (or drop them here; paste pictures)",
+    "Approvals",
+    "Change it",
+    "Just ask",
+    "Builder's questions: Ask me",
+    "Builder's questions: Decide yourself",
+    "Send (Enter)",
+];
+
+/// #983: in a longer language or a narrow window the two switches never went over each other. They
+/// are icons in the prompt box's bottom row now, side by side with Approvals and Send and never
+/// over any of them, or, with too little room, folded into one Options button; nothing of them is
+/// left under the box. The /btw hint, once beside them, is the "Just ask" tooltip.
 #[test]
-fn the_switches_under_the_prompt_box_never_overlap() {
+fn the_switches_in_the_prompt_box_never_overlap() {
     let d = tempfile::tempdir().unwrap();
     let ws = craft_anything_engine::workspace::Workspace::create(d.path(), "Notes", "A notes app", craft_anything_engine::workspace::TargetRef::None).unwrap();
     for (mode, width) in [(Mode::Experienced, 1600.0), (Mode::Beginner, 1600.0), (Mode::Beginner, 1000.0), (Mode::Beginner, 700.0), (Mode::Beginner, 560.0)] {
@@ -6752,19 +6784,146 @@ fn the_switches_under_the_prompt_box_never_overlap() {
             a
         });
         h.run_steps(3);
-        let sending = h.get_by_label("Just ask").rect();
-        let (asking, title) = (h.get_by_label("Ask me").rect(), h.get_by_label("Builder's questions:").rect());
-        assert!(!sending.intersects(title) && !sending.intersects(asking), "at {width}: {sending:?}, {title:?}, {asking:?}");
-        // The /btw hint is always shown whole, never cut to "or start with /b…": beside the
-        // switches when it fits, else on a line of its own, where it may wrap but loses nothing.
-        let hint = h.get_by_label("or start with /btw to just ask").rect();
-        let font = egui::FontId::proportional(craft_anything_ui_egui::theme::SMALL);
-        let one_line = h.ctx.fonts_mut(|f| f.layout_no_wrap("or start with /btw to just ask".into(), font, egui::Color32::WHITE)).size();
-        assert!(hint.width() >= one_line.x - 0.5 || hint.height() >= 1.5 * one_line.y, "at {width} the hint is cut short: {hint:?}, whole {one_line:?}");
-        assert!(!hint.intersects(title) && !hint.intersects(asking) && !hint.intersects(sending), "at {width}: {hint:?}, {title:?}, {asking:?}");
-        assert!(hint.right() <= width, "at {width} the hint stays in the window: {hint:?}");
-        assert!(title.left() >= 0.0 && asking.right() <= width, "at {width} they stay in the window: {title:?}, {asking:?}");
+        let rects: Vec<(&str, egui::Rect)> = ROW_CONTROLS.iter().filter_map(|l| h.query_by_label(l).map(|n| (*l, n.rect()))).collect();
+        let folded = h.query_by_role_and_label(egui::accesskit::Role::Button, "Options").map(|n| n.rect());
+        assert!(rects.len() == ROW_CONTROLS.len() || folded.is_some(), "at {width} each control or Options is there: {rects:?}");
+        let mut all = rects.clone();
+        all.extend(folded.map(|r| ("Options", r)));
+        for (i, (a, ra)) in all.iter().enumerate() {
+            assert!(ra.left() >= 0.0 && ra.right() <= width, "at {width} {a} stays in the window: {ra:?}");
+            for (b, rb) in &all[i + 1..] {
+                assert!(!overlap(*ra, *rb), "at {width} {a} {ra:?} is over {b} {rb:?}");
+            }
+        }
+        // Nothing of the old row under the box: its words are in tooltips and names now.
+        for gone in ["Builder's questions:", "or start with /btw to just ask"] {
+            assert!(h.query_by_label(gone).is_none(), "at {width} \"{gone}\" is still shown");
+        }
+        let send = h.get_by_label("Send (Enter)").rect();
+        for (name, r) in &all {
+            assert!(
+                r.bottom() <= send.bottom() + 0.5 && r.top() >= h.get_by_label("Ask for a change").rect().bottom(),
+                "at {width} {name} {r:?} is outside the box's row, Send {send:?}"
+            );
+        }
     }
+}
+
+/// The approvals menu and the two switches sit in the prompt box's bottom row, between the
+/// paperclip and Send: each is reached by its name, says which side is chosen, and changes the same
+/// state as before (the switch, `project_questions_set`, the approvals menu).
+#[test]
+fn the_prompt_box_row_holds_approvals_and_both_switches() {
+    use craft_anything_engine::workspace::{Questions, TargetRef, Workspace};
+    let d = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
+    let root = ws.root.clone();
+    let mut h = harness(move || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.workspace = Some(ws);
+        a.state.screen = Screen::Project;
+        a
+    });
+    h.run_steps(3);
+    let (clip, send, editor) = (h.get_by_label(ROW_CONTROLS[0]).rect(), h.get_by_label("Send (Enter)").rect(), h.get_by_label("Ask for a change").rect());
+    for name in &ROW_CONTROLS[1..6] {
+        let r = h.get_by_label(name).rect();
+        // In the row: under the text, on Send's line, between the paperclip and Send.
+        assert!(r.top() >= editor.bottom() && r.center().y > send.top() && r.center().y < send.bottom(), "{name} {r:?} is off Send's row {send:?}");
+        assert!(r.left() >= clip.right() && r.right() <= send.left(), "{name} {r:?} is not between the paperclip {clip:?} and Send {send:?}");
+    }
+    assert!(chosen(&h, "Change it") && !chosen(&h, "Just ask"));
+    h.get_by_label("Just ask").click();
+    h.run_steps(2);
+    assert!(h.state().state.just_ask, "Just ask is chosen");
+    assert!(chosen(&h, "Just ask") && !chosen(&h, "Change it"), "and says so");
+    h.get_by_label("Change it").click();
+    h.run_steps(2);
+    assert!(!h.state().state.just_ask);
+    h.get_by_label("Builder's questions: Ask me").click();
+    assert!(wait(&mut h, |_| Workspace::open(&root).unwrap().manifest.questions == Some(Questions::Ask)), "saved in the project");
+    h.run_steps(2);
+    assert!(chosen(&h, "Builder's questions: Ask me"));
+    // Approvals says when a kind is off Default without being opened.
+    open_approvals(&mut h);
+    assert!(egui::Popup::is_id_open(&h.ctx, egui::Id::unique("project-approvals")));
+    h.get_all_by_label("Refuse").next().unwrap().click();
+    assert!(wait(&mut h, |a| a.workspace.as_ref().is_some_and(|w| !w.manifest.approvals.is_empty())), "saved");
+    h.run_steps(2);
+    h.get_by_label("Approvals: 1 changed");
+}
+
+/// The keyboard meets the row's controls in the order they are seen: the text, the paperclip,
+/// Approvals, the two switches, then Send.
+#[test]
+fn tab_goes_through_the_prompt_box_row_in_order() {
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    let d = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
+    let mut h = harness(move || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.workspace = Some(ws);
+        a.state.screen = Screen::Project;
+        a.state.project_input = "Make the header blue".into();
+        a
+    });
+    h.run_steps(3);
+    h.get_by_label("Ask for a change").focus();
+    h.run_steps(2);
+    for name in ROW_CONTROLS {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        let focused = h.query_all_by(|n| n.is_focused()).find_map(|n| n.accesskit_node().label());
+        assert_eq!(focused.as_deref(), Some(name), "Tab reaches {name} next");
+    }
+}
+
+/// In the smallest window at 200% the approvals and the switches fold into one Options button in
+/// the row; its menu has the same three controls, with their words, and changes the same state.
+#[test]
+fn the_prompt_box_options_fold_into_one_menu_at_200_percent() {
+    use craft_anything_engine::workspace::{Questions, TargetRef, Workspace};
+    use egui::accesskit::Role;
+    let d = tempfile::tempdir().unwrap();
+    let ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
+    let root = ws.root.clone();
+    let mut h = harness_sized(egui::vec2(760.0, 520.0), move || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.workspace = Some(ws);
+        a.state.screen = Screen::Project;
+        a
+    });
+    h.ctx.set_zoom_factor(2.0);
+    h.run_steps(6);
+    for name in &ROW_CONTROLS[1..6] {
+        assert!(h.query_by_label(name).is_none(), "{name} is folded away");
+    }
+    h.get_by_label("Send (Enter)").scroll_to_me();
+    h.run_steps(3);
+    let (options, send) = (h.get_by_role_and_label(Role::Button, "Options").rect(), h.get_by_label("Send (Enter)").rect());
+    assert!(
+        options.center().y > send.top() && options.center().y < send.bottom() && options.right() < send.left(),
+        "Options {options:?} is in Send's row {send:?}"
+    );
+    let open_options = |h: &mut Harness<'static, CraftApp>| {
+        h.get_by_role_and_label(Role::Button, "Options").click();
+        h.run_steps(2);
+        assert!(egui::Popup::is_id_open(&h.ctx, egui::Id::unique("project-prompt-options")), "the Options menu opened");
+    };
+    open_options(&mut h);
+    h.get_by_label("Just ask").click();
+    h.run_steps(2);
+    assert!(h.state().state.just_ask, "Just ask from the menu");
+    h.get_by_label("Ask me").click();
+    assert!(wait(&mut h, |_| Workspace::open(&root).unwrap().manifest.questions == Some(Questions::Ask)), "saved in the project");
+    h.run_steps(2);
+    if !egui::Popup::is_id_open(&h.ctx, egui::Id::unique("project-prompt-options")) {
+        open_options(&mut h);
+    }
+    h.get_by_label("Approvals").click();
+    h.run_steps(2);
+    assert!(egui::Popup::is_id_open(&h.ctx, egui::Id::unique("project-approvals")), "Approvals opens in its place");
+    assert!(h.get_by_role_and_label(Role::Button, "Options").is_focused(), "with the keyboard back on Options");
 }
 
 #[test]
@@ -9473,6 +9632,42 @@ mod queued_follow_ups {
         h.run_steps(SETTLE);
         assert_eq!(runs.started().len(), 2, "nothing more was queued");
         assert!(h.query_by_role_and_label(Role::Button, QUEUE).is_none(), "no build runs: it is gone");
+    }
+
+    /// While it builds, Pause and "Queue for after" join Send at the end of the prompt box's row:
+    /// the approvals and the switches (or the Options button they fold into) are never over them,
+    /// in a normal window, the smallest one, and that at 200%.
+    #[test]
+    fn the_prompt_box_row_leaves_pause_queue_and_send_clear_while_building() {
+        let (_d, _ws, _runs, mut h) = building();
+        h.state_mut().state.project_input = NEXT.into();
+        for (size, zoom) in [((1280.0, 820.0), 1.0), ((760.0, 520.0), 1.0), ((760.0, 520.0), 2.0)] {
+            h.set_size(egui::vec2(size.0, size.1));
+            h.ctx.set_zoom_factor(zoom);
+            h.run_steps(6);
+            h.get_by_label("Send (Enter)").scroll_to_me();
+            h.run_steps(3);
+            let case = format!("{size:?} at {zoom}x");
+            // "Queue for after" keeps only its icon in a narrow row, its words leading its name.
+            let queue = h.get_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with(QUEUE)));
+            let end: Vec<egui::Rect> =
+                [h.get_by_role_and_label(Role::Button, "Pause"), queue, h.get_by_label("Send (Enter)")].iter().map(|n| n.rect()).collect();
+            let ours: Vec<(&str, egui::Rect)> = super::ROW_CONTROLS[..6]
+                .iter()
+                .copied()
+                .chain(["Options"])
+                .filter_map(|l| h.query_by_role_and_label(Role::Button, l).map(|n| (l, n.rect())))
+                .collect();
+            assert!(ours.len() >= 2, "the paperclip and at least Options are there, {case}: {ours:?}");
+            let window = h.ctx.content_rect();
+            assert!(end.iter().all(|e| window.contains_rect(*e)), "Pause, Queue and Send {end:?} stay in the window, {case}");
+            for (name, r) in &ours {
+                assert!(window.contains_rect(*r), "{name} {r:?} leaves the window, {case}");
+                for e in &end {
+                    assert!(!super::overlap(*r, *e), "{name} {r:?} is over {e:?}, {case}");
+                }
+            }
+        }
     }
 
     /// After a problem, a pause, or with a question waiting, the request stays on the list and

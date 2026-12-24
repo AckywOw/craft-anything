@@ -284,7 +284,7 @@ fn icon(kind: Kind, builder: &str, t: &Tokens, ink: egui::Color32) -> (&'static 
         Kind::Check { passed: true } => (icons::Meaning::Passed.icon(), t.success),
         Kind::Check { passed: false } => (icons::Meaning::Failed.icon(), t.warning),
         Kind::Problem => (icons::Meaning::Problem.icon(), t.danger),
-        Kind::Ask { approval: true } => ("shield", ink),
+        Kind::Ask { approval: true } => (icons::Meaning::Approval.icon(), ink),
         Kind::Ask { approval: false } => (icons::Meaning::Question.icon(), ink),
     }
 }

@@ -227,7 +227,7 @@ pub struct Mark {
 /// `who`'s mark: a person or the builder, by its picture, its name and its tint.
 pub fn mark(who: Speaker<'_>, t: &Tokens) -> Mark {
     match who {
-        Speaker::You => Mark { icon: "user", name: tr("You"), role: tr("Person"), tint: t.accent_ink },
+        Speaker::You => Mark { icon: crate::icons::Meaning::You.icon(), name: tr("You"), role: tr("Person"), tint: t.accent_ink },
         Speaker::Builder(name) => Mark { icon: "bot", name: name.to_string(), role: tr("Builder"), tint: t.icon },
     }
 }
