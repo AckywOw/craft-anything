@@ -376,6 +376,60 @@ fn a_set_follows_a_build_elsewhere_and_can_leave_it_working() {
     assert!(stop_path(&ws.root).exists());
 }
 
+/// Closing the app asks about, keeps or pauses only the followed builds that choice is about: ones
+/// in a runner. A build inside this process ends with the app (it's stopped, never offered to
+/// keep), one the command line runs itself is left alone, and an adopted runner another window
+/// still watches isn't paused from here. A runner this app started pauses even so.
+#[test]
+fn closing_reaches_only_the_builds_the_choice_is_about() {
+    let follow = |ws: &Workspace| RebuildRun::attach(ws, Wake::default()).unwrap();
+
+    // A tool started it in this process.
+    let (_d, ws) = project();
+    let _here = Elsewhere::start_as(&ws, "Make it blue", super::Owner::ThisProcess).unwrap();
+    let mut set = RunSet::new(1);
+    set.adopt(follow(&ws)).unwrap();
+    assert_eq!(set.get(&ws.root).and_then(RebuildRun::owner), Some(super::Owner::ThisProcess));
+    assert_eq!(set.followed(), 0, "not offered to keep building: it ends with the app");
+    set.close(false);
+    assert!(stop_path(&ws.root).exists(), "stopped even when keeping, as the app's own builds are");
+
+    // The command line runs it.
+    let (_d, ws) = project();
+    let _cli = Elsewhere::start_as(&ws, "Make it blue", super::Owner::Other).unwrap();
+    let mut set = RunSet::new(1);
+    set.adopt(follow(&ws)).unwrap();
+    assert_eq!(set.followed(), 0, "not this window's to keep or pause");
+    set.close(true);
+    assert!(!stop_path(&ws.root).exists(), "left alone by a Pause");
+
+    // A runner another window started, and still watches.
+    let (_d, ws) = project();
+    let _runner = Elsewhere::start(&ws, "Make it blue").unwrap();
+    let other_window = follow(&ws);
+    let mut set = RunSet::new(1);
+    set.adopt(follow(&ws)).unwrap();
+    assert_eq!(set.followed(), 1, "asked about: it goes on after the app closes");
+    set.close(true);
+    assert!(!stop_path(&ws.root).exists(), "the window still watching it decides");
+    drop(other_window);
+    set.adopt(follow(&ws)).unwrap();
+    set.close(true);
+    assert!(stop_path(&ws.root).exists(), "nobody else watches it: paused");
+
+    // A runner this app started pauses though another window watches it.
+    let (_d, ws) = project();
+    let _runner = Elsewhere::start(&ws, "Make it blue").unwrap();
+    let other_window = follow(&ws);
+    let mut set = RunSet::new(1);
+    set.adopt(starting(&ws, &RunOptions::default(), false, None, || Ok(())).unwrap()).unwrap();
+    assert_eq!(set.get(&ws.root).and_then(RebuildRun::owner), Some(super::Owner::StartedHere));
+    assert_eq!(set.followed(), 1);
+    set.close(true);
+    wait_for("this app's own build is asked to pause", || stop_path(&ws.root).exists());
+    drop(other_window);
+}
+
 /// A follower made on a worker isn't taken over for a project this set has queued.
 #[test]
 fn a_set_does_not_adopt_a_project_it_has_queued() {

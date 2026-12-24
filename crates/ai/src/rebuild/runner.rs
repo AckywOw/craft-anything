@@ -207,8 +207,13 @@ pub fn read_error(inbox: &Path) -> Option<ToolError> {
 
 /// Record that this process's build started, and remove an earlier failure's record.
 pub fn mark_started(inbox: &Path) {
+    mark_started_as(inbox, std::process::id());
+}
+
+/// [`mark_started`] for the runner process `pid` (a stand-in build names one of its own).
+pub(super) fn mark_started_as(inbox: &Path, pid: u32) {
     let _ = std::fs::remove_file(inbox.join(ERROR_FILE));
-    let record = RunStarted { version: RUNNER_VERSION, pid: std::process::id() };
+    let record = RunStarted { version: RUNNER_VERSION, pid };
     let written = serde_json::to_vec(&record)
         .map_err(|e| ToolError::internal(e.to_string()))
         .and_then(|bytes| craft_anything_platform::fs::write_atomic(&inbox.join(STARTED_FILE), &bytes));

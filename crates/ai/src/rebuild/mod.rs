@@ -632,6 +632,13 @@ impl RebuildRun {
         self.remote.is_some()
     }
 
+    /// For a follower ([`is_attached`](Self::is_attached)): who runs the build it follows, which
+    /// decides what closing the app does to it ([`attach::Owner`]). `None` for a run in this set's
+    /// own hands. Reads a small file, so not on every frame.
+    pub fn owner(&self) -> Option<attach::Owner> {
+        self.remote.as_ref().map(|r| r.owner(&self.root))
+    }
+
     /// The person chose to keep a run in another process building after this window closes: it
     /// goes on with nobody watching instead of pausing at its next turn ([`unwatched`]). It writes
     /// a small file; a run in this process ignores it. The next window to follow the run takes it

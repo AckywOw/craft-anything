@@ -118,17 +118,34 @@ pub struct Elsewhere {
     pub(super) notes: Arc<Mutex<Vec<Note>>>,
     pub(super) running: Arc<AtomicBool>,
     pub(super) control: attach::Control,
+    /// It plays a runner, with a started record of its own.
+    runner: bool,
 }
 
 impl Elsewhere {
-    /// Begin a build of `ws` that shows `shown` as the person's message. Fails when another
-    /// build holds the project.
+    /// Begin a build of `ws` that shows `shown` as the person's message, as a runner process
+    /// another window started would run it ([`attach::Owner::Runner`]). Fails when another build
+    /// holds the project.
     pub fn start(ws: &Workspace, shown: &str) -> Result<Elsewhere, ToolError> {
+        Elsewhere::start_as(ws, shown, attach::Owner::Runner)
+    }
+
+    /// [`Elsewhere::start`], for a build that `owner` runs: a runner in another process
+    /// ([`attach::Owner::Runner`], and [`attach::Owner::StartedHere`] is taken as it), the command
+    /// line or another window's own thread ([`attach::Owner::Other`]), or a build inside this
+    /// process ([`attach::Owner::ThisProcess`]).
+    pub fn start_as(ws: &Workspace, shown: &str, owner: attach::Owner) -> Result<Elsewhere, ToolError> {
         let lock = take_build_lock(ws)?;
-        let events = attach::EventLog::begin(&ws.root);
+        // A process that isn't this one, for a build "elsewhere".
+        let pid = if owner == attach::Owner::ThisProcess { std::process::id() } else { std::process::id().wrapping_add(1) };
+        let runner = matches!(owner, attach::Owner::Runner | attach::Owner::StartedHere);
+        let events = attach::EventLog::begin(&ws.root).as_process(pid);
         let feed = Arc::new(Mutex::new(feed::FeedLog::open(ws)));
         feed.lock().unwrap_or_else(PoisonError::into_inner).push(feed::FeedItem::User(feed::UserItem::new(shown.into(), Vec::new())));
         feed.lock().unwrap_or_else(PoisonError::into_inner).log_events(events, false);
+        if runner {
+            runner::mark_started_as(&ws.inbox_dir(), pid);
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         Ok(Elsewhere {
             lock: Some(lock),
@@ -140,6 +157,7 @@ impl Elsewhere {
             notes: Arc::default(),
             running: Arc::new(AtomicBool::new(true)),
             control: attach::Control::default(),
+            runner,
         })
     }
 
@@ -163,9 +181,13 @@ impl Elsewhere {
         self.notes.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Ends as the run does: the lock first, then the word.
+    /// Ends as the run does: the lock first, then the word (and a runner's started record, as
+    /// `rebuild-run` removes it after its run).
     pub fn finish(&mut self, ok: bool, message: &str, paused: bool) {
         self.lock = None;
+        if self.runner {
+            let _ = std::fs::remove_file(self.root.join("inbox").join(runner::STARTED_FILE));
+        }
         self.emit(RunEvent::Finished { ok, message: message.into(), paused });
         self.running.store(false, Ordering::SeqCst);
     }

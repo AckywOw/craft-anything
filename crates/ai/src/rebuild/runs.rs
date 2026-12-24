@@ -219,18 +219,54 @@ impl RunSet {
         Ok(())
     }
 
-    /// Runs followed from another process that are still working: closing the app leaves them
-    /// working or pauses them ([`detach_all`](Self::detach_all), [`stop_all`](Self::stop_all)).
+    /// Followed runs, still working, that go on in a runner process after the app closes (this
+    /// app's own, or one it adopted): what closing asks about, keeping them building or pausing
+    /// them ([`close`](Self::close)). A build inside this process, or one another program runs
+    /// itself, isn't counted ([`attach::Owner`]). Reads a small file per followed run.
     pub fn followed(&self) -> usize {
-        self.runs.values().filter(|r| r.is_attached() && r.is_running()).count()
+        self.outliving().count()
     }
 
-    /// The person chose to keep the runs followed from another process building after this
-    /// window closes ([`RebuildRun::keep_building`]); call it before [`detach_all`](Self::detach_all).
+    fn outliving(&self) -> impl Iterator<Item = &RebuildRun> {
+        self.runs.values().filter(|r| r.is_running() && matches!(r.owner(), Some(attach::Owner::StartedHere | attach::Owner::Runner)))
+    }
+
+    /// The person chose to keep the runs [`followed`](Self::followed) counts building after this
+    /// window closes ([`RebuildRun::keep_building`]); call it before [`close`](Self::close) or
+    /// [`detach_all`](Self::detach_all).
     pub fn keep_followed(&self) {
-        for r in self.runs.values().filter(|r| r.is_attached() && r.is_running()) {
+        for r in self.outliving() {
             r.keep_building();
         }
+    }
+
+    /// The app closes: every run in its own hands stops, as does a followed build inside this
+    /// process (it ends with the app anyway). Followed builds in a runner are left working, or with
+    /// `pause` asked to pause: one this app started always, one it adopted only when no other window
+    /// still watches it. A build another program runs itself is left alone.
+    pub fn close(&mut self, pause: bool) {
+        let mut adopted = Vec::new();
+        self.runs.retain(|root, r| match r.owner() {
+            None | Some(attach::Owner::ThisProcess) => true,
+            Some(attach::Owner::StartedHere) => {
+                if pause && r.is_running() {
+                    r.stop();
+                }
+                false
+            }
+            Some(attach::Owner::Runner) => {
+                if pause && r.is_running() {
+                    adopted.push(root.clone());
+                }
+                false
+            }
+            Some(attach::Owner::Other) => false,
+        });
+        // Their followers have gone, and with them this window's watch.
+        for root in adopted {
+            attach::pause_unless_watched(&root);
+        }
+        self.stop_all();
     }
 
     /// Forget every run followed from another process, leaving them working (closing the app

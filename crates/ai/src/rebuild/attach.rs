@@ -193,6 +193,8 @@ pub(super) struct EventLog {
     path: PathBuf,
     file: Option<BufWriter<std::fs::File>>,
     told: bool,
+    /// The process that runs the build: the run's name starts with it ([`run_pid`]).
+    pid: u32,
 }
 
 impl EventLog {
@@ -200,7 +202,7 @@ impl EventLog {
     /// followers left in control/ (a stop it never saw) goes.
     pub(super) fn begin(root: &Path) -> EventLog {
         let _ = std::fs::remove_dir_all(control_dir(root));
-        let mut log = EventLog { path: events_path(root), file: None, told: false };
+        let mut log = EventLog { path: events_path(root), file: None, told: false, pid: std::process::id() };
         match open_new(&log.path) {
             Ok(f) => log.file = Some(BufWriter::new(f)),
             Err(e) => log.failed(&e),
@@ -208,9 +210,15 @@ impl EventLog {
         log
     }
 
+    /// For a stand-in build ([`super::Elsewhere`]): the run names `pid` as the process running it.
+    pub(super) fn as_process(mut self, pid: u32) -> EventLog {
+        self.pid = pid;
+        self
+    }
+
     /// The header and the feed as it is when the run starts, `elapsed` into it.
     pub(super) fn start(&mut self, clean_room: bool, elapsed: Duration, base: &[FeedItem]) {
-        let run = format!("{}-{}-{:x}", std::process::id(), unix_ms(), {
+        let run = format!("{}-{}-{:x}", self.pid, unix_ms(), {
             use std::hash::{BuildHasher, Hasher};
             let mut h = std::collections::hash_map::RandomState::new().build_hasher();
             h.write_u64(unix_ms());
@@ -384,6 +392,32 @@ pub(super) struct Remote {
     /// The runner's start ([`RunOptions::start_token`]): a Pause asked before its run began is
     /// written for it at once, so it holds even if this process ends first.
     token: Option<String>,
+    /// This process started the run, in a runner ([`starting`]).
+    started_here: bool,
+    /// The run's name from its log ([`Header::run`]), once read.
+    run: Mutex<Option<String>>,
+}
+
+/// Who runs a build that a window follows, for what closing the window does to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    /// A runner this app started: it goes on after the app closes, and closing asks whether to
+    /// keep it building or pause it.
+    StartedHere,
+    /// A runner started by another window or an earlier copy of the app: it goes on after the
+    /// app closes too, so closing asks about it as well.
+    Runner,
+    /// A build inside this process (a tool started it here): it ends with the app, as the app's
+    /// own builds do, so closing stops it rather than offering to keep it.
+    ThisProcess,
+    /// A build another program runs itself (the command line's `rebuild`, or another window's
+    /// build on its own thread): closing this window leaves it alone.
+    Other,
+}
+
+/// The process a run's name ([`Header::run`]) says runs it.
+fn run_pid(run: &str) -> Option<u32> {
+    run.split('-').next()?.parse().ok()
 }
 
 impl Remote {
@@ -392,7 +426,21 @@ impl Remote {
     }
 
     fn starting(token: Option<String>) -> Remote {
-        Remote { token, ..Remote::default() }
+        Remote { token, started_here: true, ..Remote::default() }
+    }
+
+    /// Who runs the build (see [`Owner`]). Reads the runner's started record, so not while drawing
+    /// every frame. A run not read yet, or whose process can't be told, is [`Owner::Other`].
+    pub(super) fn owner(&self, root: &Path) -> Owner {
+        if self.started_here {
+            return Owner::StartedHere;
+        }
+        let pid = self.run.lock().unwrap_or_else(PoisonError::into_inner).as_deref().and_then(run_pid);
+        match pid {
+            Some(pid) if pid == std::process::id() => Owner::ThisProcess,
+            Some(pid) if super::runner::read_started(&root.join("inbox")).is_some_and(|s| s.pid == pid) => Owner::Runner,
+            _ => Owner::Other,
+        }
     }
 
     pub(super) fn preview_url(&self) -> Option<String> {
@@ -596,6 +644,7 @@ impl Parts {
     /// before this returns, so the feed is whole from the start.
     fn tail(&self, tx: Sender<RunEvent>, start: LogStart) -> Tail {
         let (reader, header, _, rest) = start;
+        *self.remote.run.lock().unwrap_or_else(PoisonError::into_inner) = Some(header.run.clone());
         let open = self.shown.is_some();
         let mut tail =
             Tail { parts: self.clone(), tx, run: header.run, reader, finished: false, gone_since: None, told_bad_line: false, open, refresh: false };
@@ -914,6 +963,15 @@ fn waiting_note(w: notes::Waiting) -> Note {
 fn write_stop(root: &Path) {
     if let Err(e) = craft_anything_platform::fs::write_atomic(&stop_path(root), b"") {
         log::warn!("Couldn't ask the build to pause: {}", e.message);
+    }
+}
+
+/// A window closing with "Pause" pauses a runner it adopted (one it didn't start) only when no
+/// other window watches that build: one that still does shows it, and pauses it from there. Call
+/// it once this window's follower has gone (its hold on the watchers lock with it).
+pub(super) fn pause_unless_watched(root: &Path) {
+    if !craft_anything_engine::workspace::watchers::watched(root) {
+        write_stop(root);
     }
 }
 
