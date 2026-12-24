@@ -4,6 +4,7 @@
 use crate::i18n::tr;
 use crate::state::{ChatItem, ConsentAnswer};
 use crate::theme::{self, Tokens};
+use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, evidence_ui, glossary, icons, widgets};
 use craft_anything_ai::AgentEvent;
 use craft_anything_engine::TargetKind;
@@ -268,7 +269,7 @@ pub fn remember_composer_height(ui: &mut Ui, id: egui::Id, used: f32, measured: 
 }
 
 fn history(app: &mut CraftApp, ui: &mut Ui, dense: bool, pad: f32, max_w: f32) {
-    egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+    egui::ScrollArea::vertical().named(tr("Conversation")).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.add_space(pad);
             ui.vertical(|ui| {

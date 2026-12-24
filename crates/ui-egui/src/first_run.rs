@@ -4,6 +4,7 @@
 use crate::i18n::tr;
 use crate::state::FirstRunStep;
 use crate::theme::{self, Tokens};
+use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, icons, widgets};
 use craft_anything_ai::{BackendKind, Detected};
 use craft_anything_engine::Mode;
@@ -21,9 +22,13 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     // its bar belongs at the edge of the window, not at the edge of the column.
     let mut scroll_ui = ui.new_child(egui::UiBuilder::new().id_salt("first-run-body").max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
     scroll_ui.set_clip_rect(ui.clip_rect().intersect(body));
-    egui::ScrollArea::vertical().id_salt(step.index()).auto_shrink([false, false]).max_height(body.height()).min_scrolled_height(0.0).show(
-        &mut scroll_ui,
-        |ui| {
+    egui::ScrollArea::vertical()
+        .named(tr("Welcome"))
+        .id_salt(step.index())
+        .auto_shrink([false, false])
+        .max_height(body.height())
+        .min_scrolled_height(0.0)
+        .show(&mut scroll_ui, |ui| {
             ui.add_space(((body.height() - 500.0) / 2.0).clamp(theme::space::SM, theme::space::XXL));
             let mut column = ui.available_rect_before_wrap();
             let width = (column.width() - 2.0 * theme::space::LG).clamp(1.0, 640.0);
@@ -41,8 +46,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                 }
             });
             ui.add_space(theme::space::MD);
-        },
-    );
+        });
 
     show_footer(app, ui, footer, step);
 }

@@ -6,6 +6,7 @@
 use crate::i18n::tr;
 use crate::state::Screen;
 use crate::theme::{self, Tokens};
+use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, icons, widgets};
 use craft_anything_engine::Mode;
 use egui::viewport::ResizeDirection;
@@ -564,7 +565,7 @@ fn more(app: &mut CraftApp, ui: &mut Ui, f: Fit, w: &Widths, parts: &Parts) {
     // bar. Measured from the button, not the menu's own place, which its first frame doesn't know.
     let room = (ui.ctx().content_rect().bottom() - button.rect.bottom() - 2.0 * theme::space::LG).max(CONTROL * s * 2.0);
     egui::Popup::menu(&button).id(id).align(egui::RectAlign::BOTTOM_END).show(|ui| {
-        let mut scroll = egui::ScrollArea::vertical();
+        let mut scroll = egui::ScrollArea::vertical().named(tr("Menu"));
         if !was_open {
             // Each opening starts at its first entry, not where the last one was scrolled to.
             scroll = scroll.vertical_scroll_offset(0.0);

@@ -9,6 +9,7 @@ use crate::make::{self, resolve_target};
 use crate::notice::Notice;
 use crate::state::{Feed, FeedItem, MakeDraft, Modal, PlanStatus, PlanStep, Screen, UserItem};
 use crate::theme::{self, Tokens};
+use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, Done, chat, feed_view, icons, prompt_box, widgets};
 use craft_anything_ai::AgentEvent;
 use craft_anything_ai::rebuild::activity::{Action, ActivityNow};
@@ -1180,6 +1181,7 @@ fn checklist(ui: &mut Ui, steps: &[PlanStep], t: &Tokens, began: Option<std::tim
         });
         ui.add_space(theme::space::SM);
         let list = egui::ScrollArea::vertical()
+            .named(tr("Plan"))
             .id_salt("plan-steps")
             .max_height(height)
             .min_scrolled_height(height)
@@ -1800,21 +1802,27 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         };
         let feed_area = ui.allocate_ui_with_layout(rest, egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_min_height(rest.y);
-            egui::ScrollArea::vertical().min_scrolled_height(0.0).max_height(rest.y).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
-                if scroll_by != 0.0 {
-                    ui.scroll_with_delta(Vec2::new(0.0, scroll_by));
-                }
-                ui.horizontal(|ui| {
-                    ui.add_space(pad);
-                    ui.vertical(|ui| {
-                        ui.set_width(max_w);
-                        feed(app, ui, &ws, &waiting);
-                        if jump {
-                            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
-                        }
+            egui::ScrollArea::vertical()
+                .named(tr("Project feed"))
+                .min_scrolled_height(0.0)
+                .max_height(rest.y)
+                .auto_shrink([false, false])
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    if scroll_by != 0.0 {
+                        ui.scroll_with_delta(Vec2::new(0.0, scroll_by));
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add_space(pad);
+                        ui.vertical(|ui| {
+                            ui.set_width(max_w);
+                            feed(app, ui, &ws, &waiting);
+                            if jump {
+                                ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                            }
+                        });
                     });
-                });
-            })
+                })
         });
         let view = feed_area.inner.inner_rect;
         crate::widgets::focus_ring(ui, &feed_pane, view.shrink(1.0));
@@ -1912,13 +1920,19 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             }
         }
         let room = ui.available_height().max(0.0);
-        let r = egui::ScrollArea::vertical().id_salt("project-composer").min_scrolled_height(0.0).max_height(room).auto_shrink([false, true]).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.add_space(pad);
-                ui.vertical(|ui| composer(app, ui, max_w, &t, waiting.last(), &limits)).inner
-            })
-            .inner
-        });
+        let r = egui::ScrollArea::vertical()
+            .named(tr("Your request"))
+            .id_salt("project-composer")
+            .min_scrolled_height(0.0)
+            .max_height(room)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    ui.vertical(|ui| composer(app, ui, max_w, &t, waiting.last(), &limits)).inner
+                })
+                .inner
+            });
         if (text_h - r.inner).abs() > 0.5 {
             ui.ctx().request_discard("the project draft changed height");
         }

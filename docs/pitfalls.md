@@ -1480,6 +1480,17 @@ starter ideas, the new one below the first screen and needing a sidebar link to 
 adding a section, look for the control that already does the job on that screen and give it the
 new content (here the samples became the ideas row, with a greeting for a newcomer).
 
+**A scroll bar's gap made up pane by pane.** egui leaves a floating scroll bar only
+`floating_allocated_width` and puts it flush against the region's edge, so with 8 pt for an 8 pt bar
+the content touched the bar under the pointer. The side panel added a gutter of its own inside a
+24 pt margin: its cards sat 4 pt from the bar, with 24 pt of empty pane beyond it. The room for the
+bar, its gap and its inset from the edge is one rule in the theme (`theme::SCROLL_ROOM`); a padded
+pane lets its scroll area reach its edge on the bar's side and keeps its inset inside it
+(`pad::ROOMY_SCROLLING`, `panes::scrolling`), so the bar sits by the edge and the padding goes
+between bar and content, and only a region that keeps a wider inset of its own uses
+`scroll_style_beside_inset`. A wider allocation can widen a dialog whose content already overflows
+its column (Settings' theme switch in Georgian): run `responsive_settings` when it changes.
+
 ## Agent tooling
 
 **A tool that loosens what the person allows took any caller's word.** `project_approvals_set`

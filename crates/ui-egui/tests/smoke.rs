@@ -297,6 +297,64 @@ fn settings_ai_opens_on_found_coding_agents_with_the_no_key_line() {
     assert!(h.query_by_label("Fixture key provider").is_none());
 }
 
+/// A page that scrolls tells a screen reader which scroll bar is whose: Settings, at the smallest
+/// window, has a scroll bar named for it.
+#[test]
+fn a_scrolling_page_has_a_named_scroll_bar() {
+    let mut h = harness_sized(egui::vec2(760.0, 520.0), || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.state.settings_open = true;
+        a
+    });
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::accesskit::Role::ScrollBar, "Settings");
+}
+
+/// The right edge of what's shown beside the scroll bar named `name` (the nodes left of it, level
+/// with it, that don't hold it), and the bar's rect at its widest.
+fn content_beside_scroll_bar(h: &Harness<'static, CraftApp>, name: &str, reach: f32) -> (f32, egui::Rect) {
+    use egui::accesskit::Role;
+    let bar = h.get_by_role_and_label(Role::ScrollBar, name).rect();
+    let right = h
+        .query_all(egui_kittest::kittest::By::new())
+        .filter(|n| !matches!(n.accesskit_node().role(), Role::ScrollBar | Role::Window))
+        .filter_map(|n| n.accesskit_node().bounding_box())
+        .map(|b| egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32)))
+        .filter(|r| !r.contains_rect(bar) && r.left() < bar.left() && r.left() > bar.left() - reach && r.top() < bar.bottom() && r.bottom() > bar.top())
+        .map(|r| r.right())
+        .fold(f32::MIN, f32::max);
+    (right, bar)
+}
+
+/// A scroll bar keeps clear of what scrolls: even at its widest, under the pointer, a clear gap
+/// (more than a hairline: at least the theme's small step) parts it from the Settings page's
+/// controls. The side panel's bar sits by the pane's edge, with its padding between the bar and
+/// the cards: more than the theme's least gap, and the bar nearer the edge than the cards.
+#[test]
+fn a_scroll_bar_keeps_a_gap_from_the_content_beside_it() {
+    use craft_anything_ui_egui::theme::{SCROLL_GAP, space::XS as CLEAR};
+    let mut h = harness_sized(egui::vec2(1280.0, 560.0), || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        demo::fill_project(&mut a);
+        a
+    });
+    h.run_steps(8);
+    let (right, bar) = content_beside_scroll_bar(&h, "Side panel", 600.0);
+    assert!(right > f32::MIN, "side panel: nothing found beside its scroll bar");
+    let (gap, edge) = (bar.left() - right, h.ctx.content_rect().right() - bar.right());
+    assert!(gap > SCROLL_GAP, "side panel: the cards end at {right}, only {gap} from the scroll bar {bar:?}");
+    assert!((0.0..gap).contains(&edge), "side panel: the bar {bar:?} is {edge} from the pane's edge and {gap} from the cards");
+    let mut h = harness_sized(egui::vec2(760.0, 520.0), || {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        a.state.settings_open = true;
+        a
+    });
+    h.run_steps(8);
+    let (right, bar) = content_beside_scroll_bar(&h, "Settings", 600.0);
+    assert!(right > f32::MIN, "Settings: nothing found beside its scroll bar");
+    assert!(bar.left() - right >= CLEAR - 0.5, "Settings: content ends at {right}, {} from its scroll bar {bar:?}", bar.left() - right);
+}
+
 /// A message (such as a server that couldn't be reached) shows on the first run too.
 #[test]
 fn first_run_shows_messages() {

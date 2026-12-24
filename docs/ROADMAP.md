@@ -3195,6 +3195,11 @@ branch and merged into that one after review and green checks.
       reference to what they are about, and a way back from the workbench to the conversation
 - [x] The smallest window at 200%: the title bar gives way by measured room into a More menu,
       Make's controls stack instead of running past the edge, and the widest dialogs fit — #3278
+- [x] Scroll bars: a thumb that reads at 3:1 on every surface at rest, and a rail that shows
+      only with the pointer on the bar (or while dragging), with a wider and stronger thumb, from
+      a theme token; a clear gap between the bar and what scrolls, and the side panel's content
+      as far in from its right edge as from its left; every scroll bar named for screen readers
+      by what scrolls in it — branch `bugfix/r2.14-scrollbar-rail`
 - [ ] The smallest window at 200%, left over: the workbench's right pane is cut off, and a long
       palette row runs into its shortcut
 - [ ] Try the whole redesign in the running app on Windows, macOS and Linux and with a screen

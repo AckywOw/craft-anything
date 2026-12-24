@@ -127,6 +127,10 @@ pub struct Tokens {
     /// A rule that parts things the eye must tell apart (the requests in "Needs you"): 3:1 against
     /// a card and a raised surface, where [Tokens::separator] is only a hint.
     pub divider: Color32,
+    /// A scroll bar's rail, shown with the pointer on the bar: the text colour, see-through, so it
+    /// reads as a groove on every surface it sits on. egui draws the rail in `extreme_bg_color`,
+    /// which [`apply`] sets to this; [`scroll_style`] hides it at rest.
+    pub scroll_rail: Color32,
     /// The colour every shadow is drawn in.
     pub shadow: Color32,
     /// Under something that sits just above its surface: the prompt box.
@@ -318,6 +322,7 @@ impl Tokens {
             on_accent: Color32::WHITE,
             separator: p.separator,
             divider: p.divider,
+            scroll_rail: p.text.gamma_multiply(SCROLL_RAIL),
             shadow: p.shadow,
             shadow_sm,
             shadow_md,
@@ -555,6 +560,11 @@ pub mod pad {
     pub const CARD: Margin = Margin::same(16);
     /// Dialogs, side panes and a screen's main card.
     pub const ROOMY: Margin = Margin::same(24);
+    /// [`ROOMY`] around a region that scrolls, open on the right: the scroll area reaches the
+    /// pane's edge, so its bar sits [`super::SCROLL_EDGE`] from it, and the content inside keeps
+    /// [`ROOMY`]'s right inset itself (see `panes::scrolling`), so the room left over goes between
+    /// the bar and the content.
+    pub const ROOMY_SCROLLING: Margin = Margin { right: 0, ..ROOMY };
     /// A card that holds one row.
     pub const ROW: Margin = Margin::symmetric(16, 12);
     /// A banner across the window.
@@ -654,31 +664,61 @@ pub fn label_text(text: &str, size: f32) -> egui::RichText {
     egui::RichText::new(text).font(medium(size))
 }
 
-/// Scroll bars that can always be seen and grabbed. egui's thin preset paints the thumb in the
-/// button fill and its track in the field colour, which here are the same, and narrows it to 2 px
-/// at rest, so it showed only on hover. The thumb is the text colour, see-through enough to stay
-/// quiet but 3:1 against the surfaces it sits on (WCAG 1.4.11), 6 px at rest and 10 px on hover.
+/// Scroll bars that can always be seen and grabbed: a pill-shaped thumb, 6 pt wide at rest, that
+/// widens to 8 pt on a rail the length of the scrolling region when the pointer is on the bar or
+/// the thumb is dragged. Content leaves [`SCROLL_ROOM`] for it: [`SCROLL_EDGE`] from the region's
+/// edge, the widest bar, and [`SCROLL_GAP`] beside the content (2 pt more at rest), so the bar
+/// never touches what scrolls and nothing moves when it widens.
+///
+/// Both are the text colour, see-through: the thumb at rest is 3:1 against every surface it sits
+/// on (WCAG 1.4.11), and stronger with the pointer over the scrolling region. The rail,
+/// [`Tokens::scroll_rail`] (egui draws it in `extreme_bg_color`), shows only with the pointer on
+/// the bar, together with the wider, stronger thumb, which stays 3:1 against it: one hover signal
+/// that is told by width as well as colour. egui gives the thumb under the pointer no colour of its
+/// own here (its widget states all share the text colour), so it looks the same anywhere on the
+/// bar. The width follows egui's animation time, which Reduce motion sets to zero, so then it
+/// changes at once.
 pub fn scroll_style() -> egui::style::ScrollStyle {
     egui::style::ScrollStyle {
         floating: true,
-        bar_width: 8.0,
+        bar_width: SCROLL_BAR_WIDE,
         floating_width: 6.0,
-        floating_allocated_width: 8.0,
+        // egui keeps a floating bar `bar_outer_margin` in from the region's edge, and leaves the
+        // content all but `floating_allocated_width` of the region.
+        bar_outer_margin: SCROLL_EDGE,
+        floating_allocated_width: SCROLL_ROOM,
         handle_min_length: space::XXL,
         foreground_color: true,
-        // No track: only the thumb shows, a pill that thickens a little under the pointer.
+        // Fractions of `Tokens::scroll_rail`: none until the pointer is on the bar.
         dormant_background_opacity: 0.0,
         active_background_opacity: 0.0,
-        interact_background_opacity: 0.0,
-        dormant_handle_opacity: SCROLL_THUMB_AT_REST,
+        interact_background_opacity: 1.0,
+        // Fractions of the text colour.
+        dormant_handle_opacity: 0.5,
         active_handle_opacity: 0.6,
         interact_handle_opacity: 0.8,
         ..egui::style::ScrollStyle::solid()
     }
 }
 
-/// How opaque a scroll bar's thumb is at rest (over the text colour).
-const SCROLL_THUMB_AT_REST: f32 = 0.5;
+/// [`scroll_style`] for a region whose content keeps an inset of its own beside the bar, at least
+/// [`SCROLL_GAP`] (the Settings page): it leaves room for the bar only, not the gap again.
+pub fn scroll_style_beside_inset() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle { floating_allocated_width: SCROLL_BAR_WIDE, ..scroll_style() }
+}
+
+/// How strong a scroll bar's rail is, over the text colour.
+const SCROLL_RAIL: f32 = 0.14;
+
+/// A scroll bar's width with the pointer on it.
+const SCROLL_BAR_WIDE: f32 = 8.0;
+/// The least room between a scroll bar, at its widest, and the content beside it.
+pub const SCROLL_GAP: f32 = space::XS + space::XXS;
+/// How far a scroll bar sits in from the edge of the region that scrolls, so it isn't flush
+/// against a pane's or a dialog's edge.
+pub const SCROLL_EDGE: f32 = space::XXS;
+/// The room a scrolling region's content leaves beside it for the scroll bar.
+pub const SCROLL_ROOM: f32 = SCROLL_EDGE + SCROLL_BAR_WIDE + SCROLL_GAP;
 
 /// How far one notch of the mouse wheel scrolls, in points. egui's own step is 40, which takes
 /// two or three turns for what a browser scrolls in one; it still eases to the new place.
@@ -699,7 +739,10 @@ pub fn apply(ctx: &egui::Context, kind: ThemeKind) {
     v.panel_fill = t.chrome;
     v.window_fill = t.card;
     v.window_stroke = Stroke::new(1.0, t.card_border);
-    v.extreme_bg_color = t.field;
+    // egui draws a scroll bar's rail in this; it also fills egui's own progress bar and canvas
+    // frame, which the app doesn't use (`widgets::ProgressBar` takes `field` itself), and text
+    // fields, which `text_edit_bg_color` below covers.
+    v.extreme_bg_color = t.scroll_rail;
     v.faint_bg_color = t.raised;
     v.code_bg_color = t.code_bg;
     v.override_text_color = Some(t.text);
@@ -1023,15 +1066,6 @@ mod tests {
         out
     }
 
-    /// WCAG relative luminance of an opaque colour.
-    fn luminance(c: Color32) -> f64 {
-        let ch = |v: u8| {
-            let s = f64::from(v) / 255.0;
-            if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
-        };
-        0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
-    }
-
     /// A subset of Noto Sans Devanagari for `नमस्ते दुनिया कि` (see ATTRIBUTION.md), so the shaping
     /// check runs on every host, with or without craft-fonts or an installed Devanagari font.
     static DEVANAGARI_TEST: &[u8] = include_bytes!("../tests/fixtures/fonts/NotoSansDevanagari-test.ttf");
@@ -1204,20 +1238,44 @@ mod tests {
         assert_hindi_shaping(&ctx, &FontId::proportional(BODY), "नमस्ते दुनिया");
     }
 
+    /// A scroll bar as egui paints it, in a theme with `extreme_bg_color` set by [`apply`]: the
+    /// rail over the surface, then the thumb over the rail. At rest the thumb alone stands out from
+    /// every surface; with the pointer on the bar a rail shows, the thumb stands out from it, and
+    /// the bar widens; nothing gets weaker as the pointer comes closer.
     #[test]
-    fn a_scroll_thumb_at_rest_stands_out_from_every_surface_in_every_theme() {
+    fn a_scroll_bar_stands_out_from_every_surface_in_every_theme_and_its_rail_shows_on_hover() {
         let style = scroll_style();
         assert!(style.floating_width >= 6.0 && style.foreground_color, "visible and wide enough to grab at rest");
+        assert!(style.bar_width > style.floating_width, "the bar widens under the pointer, not only changes colour");
+        assert!(style.bar_width <= style.floating_allocated_width, "the widened bar covers content the layout didn't leave for it");
+        // (rail, thumb) opacities: at rest, pointer over the region, pointer on the bar or dragging.
+        let states = [
+            ("at rest", style.dormant_background_opacity, style.dormant_handle_opacity),
+            ("over the region", style.active_background_opacity, style.active_handle_opacity),
+            ("on the bar", style.interact_background_opacity, style.interact_handle_opacity),
+        ];
+        assert!(states[0].1 < states[2].1, "the rail shows on hover and not at rest");
+        for pair in states.windows(2) {
+            assert!(pair[1].1 >= pair[0].1 && pair[1].2 >= pair[0].2, "{} is weaker than {}", pair[1].0, pair[0].0);
+        }
         for k in ThemeKind::ALL {
+            let ctx = egui::Context::default();
+            apply(&ctx, k);
+            let rail_colour = ctx.global_style().visuals.extreme_bg_color;
             let t = Tokens::for_kind(k);
-            for (name, surface) in [("chrome", t.chrome), ("canvas", t.canvas), ("card", t.card)] {
-                // The thumb is the text colour at that opacity, over the surface.
-                let a = f64::from(style.dormant_handle_opacity);
-                let mix = |f: u8, b: u8| (a * f64::from(f) + (1.0 - a) * f64::from(b)).round() as u8;
-                let thumb = Color32::from_rgb(mix(t.text.r(), surface.r()), mix(t.text.g(), surface.g()), mix(t.text.b(), surface.b()));
-                let (l1, l2) = (luminance(thumb), luminance(surface));
-                let ratio = (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05);
-                assert!(ratio >= 3.0, "{k:?} {name}: the thumb at rest is only {ratio:.2}:1");
+            for (name, surface) in [("chrome", t.chrome), ("canvas", t.canvas), ("card", t.card), ("raised", t.raised), ("field", t.field)] {
+                for (state, rail_opacity, thumb_opacity) in states {
+                    let rail = over(rail_colour.gamma_multiply(rail_opacity), surface);
+                    let thumb = over(t.text.gamma_multiply(thumb_opacity), rail);
+                    let c = contrast(thumb, surface);
+                    assert!(c >= 3.0, "{k:?} {name} {state}: the thumb is only {c:.2}:1 against the surface");
+                    if rail_opacity > 0.0 {
+                        let c = contrast(thumb, rail);
+                        assert!(c >= 3.0, "{k:?} {name} {state}: the thumb is only {c:.2}:1 against the rail");
+                        let c = contrast(rail, surface);
+                        assert!(c >= SURFACE_STEP, "{k:?} {name} {state}: the rail is only {c:.3}:1 against the surface");
+                    }
+                }
             }
         }
     }

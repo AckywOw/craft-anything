@@ -5,6 +5,7 @@
 
 use crate::i18n::{tr, trf};
 use crate::theme::{self, Tokens};
+use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, icons, widgets};
 use craft_anything_ai::rebuild::RebuildRun;
 use craft_anything_ai::rebuild::activity::{ActivityLine, LineKind};
@@ -82,6 +83,7 @@ fn lines(ui: &mut Ui, run: &RebuildRun, id: Id, wrap: bool, height: f32, fill: b
     // rows under it were drawn over it.
     ui.allocate_ui(Vec2::new(ui.available_width(), height), |ui| {
         let area = if wrap { egui::ScrollArea::vertical() } else { egui::ScrollArea::both() }
+            .named(tr("Activity"))
             .id_salt(id.with(if wrap { "wrapped" } else { "lines" }))
             .max_height(height)
             .auto_shrink([false, !fill])
