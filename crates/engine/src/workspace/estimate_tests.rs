@@ -21,7 +21,13 @@ fn round(start: u64, minutes: u64, ended: RoundEnd, cost: Option<(f64, bool)>) -
         changes: None,
         next: Vec::new(),
         builder: None,
+        request_started_ms: None,
     }
+}
+
+/// [`round`], working on the request started at `request`.
+fn of_request(request: u64, start: u64, minutes: u64, cost: Option<f64>) -> RoundRecord {
+    RoundRecord { request_started_ms: Some(request), ..round(start, minutes, RoundEnd::Checked, cost.map(|c| (c, false))) }
 }
 
 /// [`round`], its builder turns run by `builder`.
@@ -30,7 +36,57 @@ fn by(builder: &str, start: u64) -> RoundRecord {
 }
 
 fn build(kind: MadeKind, builder: Option<&str>, minutes: u64, cost: Option<f64>) -> PastBuild {
-    PastBuild { kind, builder: builder.map(str::to_string), time_ms: minutes * MIN, cost_usd: cost, billed_usd: 0.0 }
+    PastBuild { kind, builder: builder.map(str::to_string), time_ms: minutes * MIN, cost_usd: cost, billed_usd: 0.0, unsplit: false }
+}
+
+/// A follow-up request's rounds leave a project's build as its first build was: the same time and
+/// cost. A run that carries the first request on (Continue, Try again) is part of it.
+#[test]
+fn a_follow_up_requests_rounds_dont_count_toward_the_build() {
+    let first = [of_request(0, 0, 10, Some(1.0)), of_request(0, MIN * 15, 10, Some(1.0))];
+    let alone = PastBuild::of(MadeKind::Website, None, &first).unwrap();
+    let mut asked_more = first.to_vec();
+    asked_more.push(of_request(MIN * 120, MIN * 120, 45, Some(4.0)));
+    asked_more.push(of_request(MIN * 300, MIN * 300, 30, Some(2.0)));
+    let with_follow_ups = PastBuild::of(MadeKind::Website, None, &asked_more).unwrap();
+    assert_eq!((with_follow_ups.time_ms, with_follow_ups.cost_usd), (alone.time_ms, alone.cost_usd), "the follow-ups changed nothing");
+    assert!(!with_follow_ups.unsplit);
+    let carried_on =
+        [of_request(0, 0, 10, None), RoundRecord { ended: RoundEnd::Stopped, ..of_request(0, MIN * 15, 5, None) }, of_request(0, MIN * 60, 10, None)];
+    assert!(PastBuild::of(MadeKind::Website, None, &carried_on).unwrap().time_ms > alone.time_ms, "a carried-on run's rounds are the build's");
+}
+
+/// Rounds saved before a round kept its request can't be told apart: they count as one build, as
+/// before, and the estimate says its time and cost may include follow-ups. Every estimate says its
+/// time includes waiting for the person.
+#[test]
+fn rounds_saved_before_requests_were_kept_count_together_and_the_estimate_says_so() {
+    let old = [round(0, 10, RoundEnd::Checked, None), round(MIN * 100, 40, RoundEnd::Checked, None)];
+    let b = PastBuild::of(MadeKind::App, None, &old).unwrap();
+    assert!(b.unsplit && b.time_ms > 10 * MIN, "both old rounds count");
+    let mut then_new = old.to_vec();
+    then_new.push(of_request(MIN * 400, MIN * 400, 60, None));
+    assert_eq!(PastBuild::of(MadeKind::App, None, &then_new).unwrap().time_ms, b.time_ms, "a request recorded after them isn't added");
+    let unsplit = history(vec![b]).estimate(MadeKind::App, None);
+    assert_eq!(unsplit.found.as_ref().map(|f| f.unsplit_builds), Some(1));
+    assert!(unsplit.limits.iter().any(|l| l == UNSPLIT_LIMIT) && unsplit.limits.iter().any(|l| l == WAITING_LIMIT), "{:?}", unsplit.limits);
+    let split = history(vec![PastBuild::of(MadeKind::App, None, &[of_request(0, 0, 10, None)]).unwrap()]).estimate(MadeKind::App, None);
+    assert_eq!(split.limits, [WAITING_LIMIT], "split builds: only the waiting limit");
+    assert!(History::default().estimate(MadeKind::App, None).limits.is_empty(), "no estimate, nothing to qualify");
+}
+
+/// A run's rounds name the request it works on: a new one when the person sent one or nothing was
+/// recorded yet, else the last round's, which the run carries on.
+#[test]
+fn a_run_works_on_a_new_request_only_when_one_was_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = project(dir.path(), "Site", TargetRef::None);
+    assert_eq!(rounds::request_start(&ws.root, false, 5), Some(5), "nothing recorded yet: the first build starts now");
+    rounds::record(&ws.root, of_request(5, 5, 10, None)).unwrap();
+    assert_eq!(rounds::request_start(&ws.root, false, 900), Some(5), "Continue or Try again carries the request on");
+    assert_eq!(rounds::request_start(&ws.root, true, 900), Some(900), "a follow-up is a new request");
+    rounds::record(&ws.root, round(1000, 10, RoundEnd::Checked, None)).unwrap();
+    assert_eq!(rounds::request_start(&ws.root, false, 2000), None, "after a round saved without one, carried on as unknown");
 }
 
 fn history(builds: Vec<PastBuild>) -> History {

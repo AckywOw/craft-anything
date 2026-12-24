@@ -20,6 +20,7 @@ fn record(round: u32, started_ms: u64, files: Option<u32>, check_round: Option<u
         changes: None,
         next: Vec::new(),
         builder: None,
+        request_started_ms: None,
     }
 }
 

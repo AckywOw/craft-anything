@@ -3218,6 +3218,20 @@ branch and merged into that one after review and green checks.
       200% the page is 720 points wide, too narrow for the side panel beside it, so the panel
       opens over the dimmed page, as in any narrow window: what it covers is not a layout fault.
       The workbench rail's palette icon opens the palette and keeps it open (#3288) — #3290
+- [x] Review fixes: an approval in "Needs you" shows all its request says (plain words with
+      nothing to open, an action's whole input under Details), as its card in the feed did; a
+      new build's estimate rests on each project's first build alone (each round now records the
+      request it worked on), and says that its time includes waiting for the person, which the
+      records can't tell apart; a build that ends ready with a request queued isn't told
+      finished while that request starts, only the last queued run's end is; a builder reply
+      loses only the asked-for list and next requests at its very end (closed, outside code
+      blocks, only list items), and a saved conversation is no longer rewritten on load; a
+      request whose save comes back after its build ended is started or said to be held, from how
+      that build ended — branch
+      `bugfix/r2.14-review-fixes`
+- [ ] Leave the time a build waited for the person's answers or approvals out of its estimate:
+      record each wait (approvals and questions are answered in other processes too, so through
+      the project's inbox) and subtract it from the round's time
 - [ ] The side panel's tab takes clicks 8 points into the page beside it, and a scroll bar by the
       page's right edge (the project feed's, beside the open side panel) is under that strip by a
       few points: give the tab's target and the bars room apart without changing the page's width

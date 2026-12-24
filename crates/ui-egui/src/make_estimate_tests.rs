@@ -12,11 +12,13 @@ fn found(basis: Basis, builds: usize, cost: Option<(f64, f64, CostKind)>) -> Est
             cost_builds: if cost.is_some() { builds } else { 0 },
             cost: cost.map(|(low_usd, high_usd, _)| CostSpan { low_usd, high_usd }),
             cost_kind: cost.map(|c| c.2),
+            unsplit_builds: 0,
         }),
         none_reason: None,
         projects_read: builds,
         skipped: 0,
         left_out: 0,
+        limits: Vec::new(),
     }
 }
 
@@ -63,9 +65,27 @@ fn one_build_and_a_wider_basis_say_so() {
     assert!(!basis.contains("website") && basis.contains("other kinds"), "builds of other kinds aren't called websites: {basis}");
 }
 
+/// What the records can't tell apart is said with the estimate: the time always includes waiting
+/// for the person, and builds recorded before requests were kept apart may include later ones.
+#[test]
+fn the_estimate_says_what_its_records_cant_tell_apart() {
+    let notes = |e: &Estimate| match words(e, MadeKind::Website, None) {
+        Words::Found { notes, .. } => notes,
+        Words::None(line) => panic!("{line}"),
+    };
+    let split = notes(&found(Basis::Kind, 3, None));
+    assert!(split.iter().any(|n| n.contains("wait for your answers")), "{split:?}");
+    let mut mixed = found(Basis::Kind, 3, None);
+    if let Some(f) = mixed.found.as_mut() {
+        f.unsplit_builds = 2;
+    }
+    let mixed = notes(&mixed);
+    assert!(mixed.len() > split.len() && mixed.iter().any(|n| n.contains('2') && n.contains("later requests")), "{mixed:?}");
+}
+
 #[test]
 fn with_no_history_one_line_and_no_number() {
-    let e = Estimate { found: None, none_reason: Some(NoneReason::NoProjects), projects_read: 0, skipped: 0, left_out: 0 };
+    let e = Estimate { found: None, none_reason: Some(NoneReason::NoProjects), projects_read: 0, skipped: 0, left_out: 0, limits: Vec::new() };
     let Words::None(line) = words(&e, MadeKind::Website, Some("Claude Code")) else { panic!("no history gives no numbers") };
     assert!(!has_digit(&line) && !line.contains('$'), "{line}");
 }

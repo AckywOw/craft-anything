@@ -1527,6 +1527,41 @@ out the right-hand parts first, then give the text what is left (`TextWrapping::
 or `Label::truncate` in a `ui.scope` with `set_max_width`), keep its whole words as its name and its
 tooltip, and test that the rects never meet.
 
+**A compact view of an approval that drops what is being approved.** "Needs you" drew an
+approval's title and the one field it could pick out of a JSON input (the path, the command), and
+replaced the feed's card, whose Details held the rest, with a one-line row; a file's content, the
+spending limit's sum and a tool's reason for consent could no longer be seen before Allow. A new
+place to answer a request shows at least all its old place showed: plain words visible, a long
+input under a named disclosure, and a test that every kind of request's words reach the person.
+
+**A figure summed over a record that doesn't mark the unit it is about.** Make's estimate called
+a project's every round "a build", but `rounds.json` numbered rounds across all of a project's
+requests and kept no request boundary, and a round's clock ran on while the build waited for the
+person; follow-ups made every later estimate longer and dearer. Before adding up a record, check it
+holds the boundary of what is counted (here a request: `request_started_ms`), and say in the result
+what it can't tell apart (here waiting) instead of folding it in silently.
+
+**"Done" told in the same pass that started more work through a job.** A build's end was told as
+finished unless another run had already started, but a queued request starts only once its
+`project_follow_up_remove` job comes back, a frame later; the person was told the work was done
+just before it went on. When a decision starts work asynchronously, have it say so to the caller
+(`after_build` answers whether it is starting one), hold the notice until that work ends, and tell
+the held one if the start fails.
+
+**A display filter written back over what it filters.** `shown_reply` hid everything from any line
+reading `[next]` or `[changes]` to its closing line or the end, code blocks included, and loading a
+project saved the result over the builder's reply; a TOML `[next]` table it quoted was gone for good.
+Keep stored text as it came and filter when drawing; strip only what is unmistakably the asked-for
+markup (closed, outside code fences, only list items, at the end), and test with lookalikes
+(quoted formats, TOML tables, words after the block).
+
+**A check made before an async change, its answer given after it.** "Queue for after" checked
+that a build ran, saved the request on a worker, and said "It runs when this build finishes" when
+the save came back; a build that ended meanwhile had already found the list empty, so the request
+never started and the person was told it would. When an async change lands, check the state it
+depends on again (here: is the build still running?) and redo the decision the state change made
+without it (`after_build`, from the last build end), rather than trusting what held when it began.
+
 ## Agent tooling
 
 **A tool that loosens what the person allows took any caller's word.** `project_approvals_set`

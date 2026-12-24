@@ -794,15 +794,12 @@ pub fn load_for_write(ws: &Workspace) -> LoadedFeed {
             return LoadedFeed { items, not_loaded: Some(error), damaged: None };
         }
     };
-    // Nothing is streaming any more after a restart, and the builder's change lists and proposed
-    // next requests (R2.14) are the rounds' records, not words to show; a reply saved part-way may
-    // still hold one.
+    // Nothing is streaming any more after a restart. A reply's words are kept as saved: what is
+    // shown of them is decided when they are drawn (`rounds::shown_reply`), so a rule that reads
+    // them is never written back over the builder's text.
     for item in feed.iter_mut() {
-        if let FeedItem::Agent { streaming, text } = item {
+        if let FeedItem::Agent { streaming, .. } = item {
             *streaming = false;
-            if let std::borrow::Cow::Owned(shown) = crate::workspace::rounds::shown_reply(text) {
-                *text = shown;
-            }
         }
     }
     number_saved_checks(&mut feed, &ws.manifest.checks);
@@ -1531,6 +1528,25 @@ mod tests {
         save(&ws.root, &[FeedItem::User(UserItem::Text("A game".into())), FeedItem::Plan(steps)]).unwrap();
         let loaded = load(&ws);
         assert!(matches!(visible_plan(&loaded), Some(p) if p.iter().any(|s| s.status == PlanStatus::Stopped)));
+    }
+
+    /// A saved reply is loaded, and saved again, word for word: what is shown of it is decided when
+    /// it is drawn, so a `[next]` table quoted in a code block, or a block left open, is never lost.
+    #[test]
+    fn a_saved_reply_is_loaded_and_saved_again_word_for_word() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "x", "Clone it", TargetRef::None).unwrap();
+        let replies = [
+            "Put this in settings.toml:\n\n```toml\n[server]\nport = 8080\n\n[next]\nopen_browser = true\n```\n\nThen run it.",
+            "Add this to the file:\n[next]\nopen_browser = true",
+        ];
+        let items: Vec<FeedItem> = replies.iter().map(|r| FeedItem::Agent { text: (*r).into(), streaming: false }).collect();
+        save(&ws.root, &items).unwrap();
+        let mut loaded = load_for_write(&ws);
+        let texts = |f: &[FeedItem]| f.iter().filter_map(|i| if let FeedItem::Agent { text, .. } = i { Some(text.clone()) } else { None }).collect::<Vec<_>>();
+        assert_eq!(texts(&loaded), replies, "loaded as saved");
+        super::save(&ws.root, &mut loaded).unwrap();
+        assert_eq!(texts(&load(&ws)), replies, "and saved again as it was");
     }
 
     #[test]

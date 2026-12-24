@@ -129,7 +129,15 @@ pub fn words(e: &Estimate, kind: MadeKind, builder: Option<&str>) -> Words {
     let span = |ms: u64| Duration::from_millis(ms);
     let range = usage::duration_range_words(span(f.time.low_ms), span(f.time.high_ms));
     let time = if f.builds == 1 { trf("Took {time} last time", &[("time", &range)]) } else { trf("Usually {time}", &[("time", &range)]) };
-    let mut notes = Vec::new();
+    // What the records can't tell apart, said rather than hidden in the numbers.
+    // Built with `Vec::from`, not `vec!`: the translation check doesn't read inside macros.
+    let mut notes = Vec::from([tr("The time includes any wait for your answers or approvals during those builds.")]);
+    if f.unsplit_builds > 0 {
+        notes.push(trf(
+            "{n} of these builds were recorded before later requests were kept apart, so their time and cost may include those requests too.",
+            &[("n", &f.unsplit_builds.to_string())],
+        ));
+    }
     if e.skipped > 0 {
         notes.push(trf("{n} projects' records of their rounds couldn't be read, so they were left out.", &[("n", &e.skipped.to_string())]));
     }

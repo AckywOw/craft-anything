@@ -256,6 +256,7 @@ const PLUMBING: &[(&str, &str)] = &[
     ("claim_follow_up", "part of after_build and send_follow_up_now: project_follow_up_remove, which one caller gets"),
     ("follow_up_done", "shows the follow-up tools' results and starts a claimed request"),
     ("start_follow_up", "part of follow_up_done: sends a claimed request as send_message does"),
+    ("tell_untold_end", "part of follow_up_done: tells a build's end held for a queued request that didn't start"),
     ("star_done", "shows the star tools' results for set_star"),
     ("start_follow_up_elsewhere","part of start_follow_up for a project that isn't open, as poll_run starts its notes"),
     ("renderer_choice_set_aside", "native startup says the chosen renderer was set aside; the start decides it, not a document action"),

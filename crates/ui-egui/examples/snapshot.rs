@@ -1090,6 +1090,104 @@ fn main() {
     side_scenes(&out, w, h, scale, &want);
     estimate_scenes(&out, w, h, scale, &want);
     outline_scenes(&out, w, h, scale, &want);
+    needs_you_scenes(&out, w, h, scale, &want);
+}
+
+/// "Needs you" holding each kind of approval in place of the demo's command: a file written
+/// outside the project (its content under Details), the spending limit and a tool's consent (both
+/// plain words), and the command; the file write also at the smallest window and at 200% there.
+fn needs_you_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn Fn(&str) -> bool) {
+    use craft_anything_ui_egui::state::FeedItem;
+    fn with(request: Option<(&'static str, String, Option<&'static str>)>) -> CraftApp {
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        demo::fill_project(&mut a);
+        a.facts.open_questions.clear();
+        if let Some((title, detail, action)) = request {
+            for item in a.state.feed.iter_mut() {
+                if let FeedItem::Ask { request: r, answer: None, .. } = item {
+                    r.title = title.into();
+                    r.detail = detail.clone();
+                    r.action = action.map(Into::into);
+                }
+            }
+        }
+        a
+    }
+    let write = || {
+        let input = serde_json::json!({
+            "file_path": "~/.config/shop/settings.toml",
+            "content": "[server]\nport = 8080\nhost = \"0.0.0.0\"\n\n[next]\nopen_browser = true\n",
+        });
+        Some(("Write ~/.config/shop/settings.toml, outside the project", serde_json::to_string_pretty(&input).unwrap_or_default(), Some("edit-outside")))
+    };
+    let spending = || {
+        Some((
+            "Keep building past this project's $5.00 spending limit",
+            "API keys have been billed $5.12 for this project's builds. Allow to raise the limit to $10.00 and carry on; don't allow to stop the build here."
+                .to_string(),
+            None,
+        ))
+    };
+    let consent = || {
+        Some((
+            "Allow: Install an app on a connected phone",
+            "To try the rebuilt app on the phone the original runs on, the builder wants to install it there.".to_string(),
+            Some("tool:adb_install"),
+        ))
+    };
+    if want("zz-needs-you-write") {
+        render(out, "zz-needs-you-write", w, h, scale, move || with(write()));
+    }
+    if want("zz-needs-you-write-details") {
+        render_then(
+            out,
+            "zz-needs-you-write-details",
+            w,
+            h,
+            scale,
+            move || with(write()),
+            |h| {
+                use egui_kittest::kittest::Queryable as _;
+                if let Some(d) = h.query_by(|n| n.role() == egui::accesskit::Role::DisclosureTriangle && n.label().is_some_and(|l| l.starts_with("Details"))) {
+                    d.click();
+                }
+                for _ in 0..12 {
+                    h.step();
+                }
+            },
+        );
+    }
+    if want("zz-needs-you-spending") {
+        render(out, "zz-needs-you-spending", w, h, scale, move || with(spending()));
+    }
+    if want("zz-needs-you-consent") {
+        render(out, "zz-needs-you-consent", w, h, scale, move || with(consent()));
+    }
+    if want("zz-needs-you-command") {
+        render(out, "zz-needs-you-command", w, h, scale, || with(None));
+    }
+    if want("zz-needs-you-smallest") {
+        render(out, "zz-needs-you-smallest", 760.0, 520.0, scale, move || with(write()));
+    }
+    if want("zz-needs-you-smallest-spending") {
+        render(out, "zz-needs-you-smallest-spending", 760.0, 520.0, scale, move || with(spending()));
+    }
+    if want("zz-needs-you-smallest-200") {
+        render_then(
+            out,
+            "zz-needs-you-smallest-200",
+            760.0,
+            520.0,
+            scale,
+            move || with(write()),
+            |h| {
+                h.ctx.set_zoom_factor(2.0);
+                for _ in 0..24 {
+                    h.step();
+                }
+            },
+        );
+    }
 }
 
 /// Advanced mode's outline of the conversation and its starred messages (R2.14): the outline over
@@ -1235,6 +1333,7 @@ fn estimate_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn
                     changes: None,
                     next: Vec::new(),
                     builder: Some("Claude".into()),
+                    request_started_ms: None,
                 };
                 let _ = rounds::record(&ws.root, r);
             }
@@ -1335,6 +1434,7 @@ fn rounds_project(root: &std::path::Path, pictures: bool) -> Option<craft_anythi
         changes,
         next: Vec::new(),
         builder: None,
+        request_started_ms: None,
     };
     let first = ChangeList {
         items: vec![

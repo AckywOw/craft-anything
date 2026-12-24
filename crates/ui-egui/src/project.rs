@@ -776,6 +776,10 @@ impl CraftApp {
             return;
         }
         self.refresh_projects();
+        // Projects whose queued request is being taken off the list to start now: the work isn't
+        // done, so their end isn't told; the queued run's own end is (or this one's, if it doesn't
+        // start: `follow_ups`).
+        let mut next_starting = Vec::new();
         for (Ending { root, ok, paused, .. }, replaced) in &finished {
             // The drafts and notes there now are the newer run's.
             if *replaced {
@@ -815,15 +819,18 @@ impl CraftApp {
             }
             // With no note going next, a request lined up for after the build may start now
             // (`crate::follow_ups`); a note's run comes first, and the queue waits for it.
-            if left.is_empty() {
-                self.after_build(&root, *ok, *paused);
+            if left.is_empty() && self.after_build(&root, *ok, *paused) {
+                next_starting.push(root);
             }
         }
-        // Said only once nothing more is coming: a note left for the builder starts another run.
+        // Said only once nothing more is coming: a note left for the builder starts another run,
+        // and so does a queued request. A build that didn't end ready never starts one, so a
+        // problem is told at once.
         for (Ending { root, ok, paused, run, .. }, replaced) in finished {
             // Not one the person paused: they're here.
             let again = self.runs.get(&root).map(RebuildRun::started) != run;
-            if !paused && !replaced && !again && self.runs.position(&root).is_none() {
+            let queued_next = ok && next_starting.contains(&root);
+            if !paused && !replaced && !again && !queued_next && self.runs.position(&root).is_none() {
                 let event = if ok { crate::tell::Event::Finished } else { crate::tell::Event::Failed };
                 self.notices.push(crate::tell::Told::project(event, &root));
             }
@@ -2730,7 +2737,11 @@ impl Pass<'_> {
                         feed_view::speaker(ui, feed_view::Speaker::Builder(&self.builder));
                     }
                     // Without the builder's change list (R2.14), even half written as it streams.
-                    let words = craft_anything_engine::workspace::rounds::shown_reply(text);
+                    let words = if *streaming {
+                        craft_anything_engine::workspace::rounds::shown_streaming(text)
+                    } else {
+                        craft_anything_engine::workspace::rounds::shown_reply(text)
+                    };
                     let p = feed_view::prose(ui, prose, words.trim(), *streaming, !advanced, beside);
                     moving = p.moving;
                     if starrable {
