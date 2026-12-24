@@ -646,8 +646,8 @@ fn the_widest_dialogs_fit_the_smallest_window_at_200_percent() {
 /// pane ran past the window): they are shown one at a time. Each pane's switch is inside the
 /// window, named, says whether it is the one shown, and shows its pane, by pointer and by
 /// keyboard; what the pane shows is inside the window too. Every icon on the rail, the palette's
-/// and the projects' at its foot included, can be scrolled into the window, and a list's icon
-/// shows its list.
+/// and the projects' at its foot included, can be scrolled into the window; the palette's opens
+/// the palette and leaves it open, by pointer and by keyboard; and a list's icon shows its list.
 #[test]
 fn the_workbench_shows_its_panes_one_at_a_time_in_the_smallest_window_at_200_percent() {
     use craft_anything_ui_egui::state::WorkbenchPane;
@@ -696,6 +696,27 @@ fn the_workbench_shows_its_panes_one_at_a_time_in_the_smallest_window_at_200_per
         h.run_steps(3);
         let rect = h.get_by_role_and_label(Role::Button, label).rect();
         assert!(view.contains_rect(rect) && rect.top() >= bar, "the rail's {label} at {rect:?} scrolls into {view:?}");
+    }
+    // The palette's icon opens the palette, which stays open, by pointer and by keyboard: the click
+    // that opened it is not one outside it, nor the Enter a pick of its first row (#3288).
+    let palette = "Command palette (Ctrl/⌘ K)";
+    for by_keys in [false, true] {
+        let how = if by_keys { "Enter" } else { "a click" };
+        h.get_by_role_and_label(Role::Button, palette).scroll_to_me();
+        h.run_steps(3);
+        if by_keys {
+            h.get_by_role_and_label(Role::Button, palette).focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+        } else {
+            h.get_by_role_and_label(Role::Button, palette).click();
+        }
+        h.run_steps(4);
+        assert!(h.state().state.palette.open, "{how} on the palette's icon left the palette open");
+        assert!(h.state().state.modal.is_none(), "{how} on the palette's icon ran none of its commands: {:?}", h.state().state.modal);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(!h.state().state.palette.open, "Esc closes it again");
     }
     // A list's icon, by pointer, shows the list.
     h.get_by_role_and_label(Role::Button, "Details").click();
@@ -8360,7 +8381,8 @@ fn the_panes_and_their_tabs_fit_the_smallest_window_and_200_percent() {
         }
         assert!(!bar.intersects(side), "the tabs overlap, {case}");
         for label in ["Send (Enter)", "Ask for a change", "Settings"] {
-            let r = rect(&h, label);
+            // The control, not a scroll bar named after it (the prompt box's text scrolls at 200%).
+            let r = h.get_by(|n| n.label().as_deref() == Some(label) && n.role() != egui::accesskit::Role::ScrollBar).rect();
             assert!(!r.intersects(bar) && !r.intersects(side), "a tab covers {label} {r:?}, {case}");
         }
         // Opened over the page where there's no room beside it, the side panel fits the window.
@@ -10171,5 +10193,74 @@ mod outline_and_stars {
         let saved = feed::load(&ws);
         let starred = saved.entries().find(|e| e.id.number() == Some(starred_ids(&ws)[0])).map(|e| e.item.clone());
         assert!(matches!(starred, Some(FeedItem::User(u)) if u.text() == words), "the one the keyboard was in");
+    }
+}
+
+/// At 200% a project's conversation and prompt box fit the page between the panes. In the smallest
+/// window and at 1440 x 900, both too narrow for the side panel beside the page, it is folded to
+/// its tab, and nothing of the conversation, what needs the person or the prompt box is under that
+/// tab or past the window: their words and controls (the prompt box's Send included) stay clear of
+/// where the tab takes a click, and their scroll bars of the tab itself. They ran under it, by
+/// their scroll bars' room and by a check card's title that didn't wrap, and while a build ran the
+/// prompt box's row (Pause, "Queue for after" and Send) did too. Checked while a project builds
+/// and with the demo project's cards.
+#[test]
+fn a_project_page_fits_between_the_panes_at_200_percent() {
+    use craft_anything_engine::workspace::{TargetRef, Workspace};
+    use egui::accesskit::Role;
+    fn check(h: &mut Harness<'static, CraftApp>, case: &str) {
+        h.get_by_label("Send (Enter)").scroll_to_me();
+        h.run_steps(3);
+        let view = h.ctx.content_rect();
+        let target = h
+            .query_by_role_and_label(Role::Button, "Show the side panel")
+            .unwrap_or_else(|| panic!("{case}: the side panel is folded to its tab, \"Show the side panel\""))
+            .rect();
+        assert!(view.contains_rect(target), "{case}: the side panel is folded to its tab, at {target:?}");
+        // The tab as drawn: its target widened on the page's side.
+        let tab = egui::Rect::from_min_max(egui::pos2(target.right() - craft_anything_ui_egui::panes::TAB.x, target.top()), target.max);
+        let feed = h.get_by_role_and_label(Role::Group, "Conversation").rect();
+        // Everything on the page under its bar: the conversation, "Needs you" and the prompt box.
+        let parts: Vec<(Role, String, egui::Rect)> = h
+            .query_all_by(|n| n.bounding_box().is_some())
+            .map(|n| (n.accesskit_node().role(), n.accesskit_node().label().or(n.accesskit_node().value()).unwrap_or_default().to_string(), n.rect()))
+            .filter(|(_, _, r)| r.top() >= feed.top() - 0.5 && r.left() >= feed.left() - 0.5 && r.width() > 0.0 && *r != target)
+            .collect();
+        for wanted in ["Project feed", "Send (Enter)", "Ask for a change"] {
+            assert!(parts.iter().any(|(_, name, _)| name == wanted), "{case}: {wanted} is on the page: {parts:?}");
+        }
+        for (role, name, r) in &parts {
+            let clear_of = if *role == Role::ScrollBar { tab } else { target };
+            assert!(
+                r.right() <= clear_of.left() + 0.5 && r.right() <= view.right(),
+                "{case}: {role:?} {name} at {r:?} runs under the side panel's tab {clear_of:?}"
+            );
+        }
+    }
+    for size in [(760.0, 520.0), (1440.0, 900.0)] {
+        // Building, in Simple mode: Pause and "Queue for after" join Send in the prompt box's row.
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Alpha", "A notes app", TargetRef::None).unwrap();
+        let runs = craft_anything_ai::rebuild::StandIns::new();
+        let (dir, r) = (d.path().to_path_buf(), runs.clone());
+        let mut h = harness_sized(egui::vec2(size.0, size.1), move || stand_in_app(dir, &r));
+        h.run_steps(2);
+        h.state_mut().open_workspace(ws);
+        h.state_mut().follow_up(Some("Add tags".into()));
+        assert!(wait_for_user(&mut h, "Add tags"));
+        h.state_mut().state.project_input = "Make the header blue".into();
+        h.ctx.set_zoom_factor(2.0);
+        h.run_steps(8);
+        assert!((h.ctx.content_rect().width() - size.0 / 2.0).abs() < 1.0, "the window is {:?} at 2x", h.ctx.content_rect());
+        check(&mut h, &format!("building, {size:?} at 2x"));
+        // The demo project in Advanced mode: its work, its check and its question as cards.
+        let mut h = harness_sized(egui::vec2(size.0, size.1), || {
+            let mut a = demo::app(demo::engine(Mode::Experienced, true));
+            demo::fill_project(&mut a);
+            a
+        });
+        h.ctx.set_zoom_factor(2.0);
+        h.run_steps(8);
+        check(&mut h, &format!("the demo project, {size:?} at 2x"));
     }
 }

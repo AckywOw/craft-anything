@@ -484,6 +484,10 @@ pub enum Modal {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PaletteState {
     pub open: bool,
+    /// The palette was drawn open on the frame before: on the frame it opens, the click or the
+    /// Enter that opened it belongs to the control that opened it (`palette::show`).
+    #[serde(skip)]
+    pub shown: bool,
     pub query: String,
     pub selected: usize,
     /// The tool whose params form is open.

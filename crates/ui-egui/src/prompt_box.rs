@@ -346,9 +346,9 @@ pub fn show_with(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: Pro
                 // With the caller's controls the row gives way in steps, measured: the hint (shown
                 // whole or not at all) goes first, then the controls fold into one button, and
                 // only then does "Queue for after" give up its words.
-                let row = extras.as_deref().map(|x| {
+                let widths = extras.as_deref().map(|x| (x.width(ui, false) + gap, x.width(ui, true) + gap));
+                let row = widths.map(|(whole, folded)| {
                     let hint = widgets::label_galley(ui, &hint_text, theme::CAPTION, t.text_faint).size().x + gap;
-                    let (whole, folded) = (x.width(ui, false) + gap, x.width(ui, true) + gap);
                     let end = stop_w + queue_full + send_w;
                     if whole + end + hint <= room {
                         Row { folded: false, hint: true, queue_icon_only: false }
@@ -363,6 +363,20 @@ pub fn show_with(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: Pro
                     None => b.queue.is_some() && room < stop_w + queue_full + send_w + MIN_HINT,
                 };
                 let queue_w = if queue_icon_only { queue_icon_w } else { queue_full };
+                // Last, Pause (or Stop) gives up its words, which stay its name and tooltip, rather
+                // than pushing Send out of the box (the smallest window at 200%, while it builds).
+                let extras_w = match (widths, &row) {
+                    (Some((whole, folded)), Some(r)) => {
+                        if r.folded {
+                            folded
+                        } else {
+                            whole
+                        }
+                    }
+                    _ => 0.0,
+                };
+                let stop_icon_only = stop.is_some() && extras_w + stop_w + queue_w + send_w > room;
+                let stop_w = if stop_icon_only { theme::ControlSize::Medium.height() + gap } else { stop_w };
                 if let (Some(x), Some(r)) = (extras, &row) {
                     x.show(ui, r.folded);
                 }
@@ -376,7 +390,11 @@ pub fn show_with(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: Pro
                 });
                 let hint_hidden = row.as_ref().is_some_and(|r| !r.hint);
                 if let Some((pause, label, icon)) = stop {
-                    let button = widgets::secondary(ui, Some(icon.icon()), label);
+                    let button = if stop_icon_only {
+                        icons::button(ui, icon.icon(), theme::ControlSize::Medium, false, label)
+                    } else {
+                        widgets::secondary(ui, Some(icon.icon()), label)
+                    };
                     let button =
                         if pause { button.on_hover_text(tr("Pauses the build. Its work so far is kept, and Continue carries it on.")) } else { button };
                     if button.clicked() && !b.stopping {

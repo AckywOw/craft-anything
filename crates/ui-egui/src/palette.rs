@@ -121,9 +121,15 @@ pub fn score(hay: &str, query: &str) -> Option<i32> {
 
 pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
     if !app.state.palette.open {
+        app.state.palette.shown = false;
         ctx.data_mut(|d| d.remove::<Vec<Row>>(rows_id()));
         return;
     }
+    // The palette is drawn after the page, so on the frame it opens, the click or the Enter that
+    // opened it (the workbench rail's icon, say) is still in the input: that click is not one
+    // outside it, and that Enter is not a pick of its first row (#3288). Whatever opens it, it
+    // reads the pointer and Enter from the next frame on.
+    let opening = !std::mem::replace(&mut app.state.palette.shown, true);
     let t = Tokens::get(ctx);
     if let Some(tool) = app.state.palette.form_tool.clone() {
         form(app, ctx, &tool);
@@ -268,10 +274,10 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
                 ui.label(RichText::new(tr("↑↓ to move · Enter to run · Esc to close")).color(t.text_faint).size(theme::TINY));
             });
     });
-    if enter && n > 0 {
+    if enter && n > 0 && !opening {
         chosen = Some(app.state.palette.selected);
     }
-    if resp.response.clicked_elsewhere() && chosen.is_none() {
+    if resp.response.clicked_elsewhere() && chosen.is_none() && !opening {
         app.state.palette.open = false;
     }
     let Some(i) = chosen else { return };

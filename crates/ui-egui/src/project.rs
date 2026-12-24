@@ -1683,8 +1683,15 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     let margin = crate::panes::clear_of_tabs(chat::PANE_MARGIN);
     egui::CentralPanel::default().frame(egui::Frame::new().fill(t.canvas).inner_margin(margin)).show(ui, |ui| {
         let width = ui.available_width();
-        let max_w = width.min(720.0);
-        let pad = ((width - max_w) / 2.0).max(0.0);
+        // The feed and the prompt box scroll, and a scroll area keeps `SCROLL_ROOM` beside its
+        // content for its bar: a column as wide as the page puts the bar in the page's right
+        // margin. Beside the side panel the margin holds it clear of the panel's tab; with the
+        // panel folded, its tab stands further into the margin and the bar ran under it (the
+        // smallest window at 200%), so the column leaves what the margin can't. In a wide page
+        // it is centred as before.
+        let bar_room = (theme::SCROLL_ROOM - (f32::from(margin.right) - crate::panes::side_tab_reach(app))).max(0.0);
+        let max_w = (width - bar_room).clamp(0.0, 720.0);
+        let pad = ((width - max_w) / 2.0).min(width - bar_room - max_w).max(0.0);
         // The feed gets what the prompt box leaves; the box grows with its text, so its height
         // is measured each frame and used on the next. It keeps a few lines even when a tall
         // composer needs the room, and the composer scrolls instead.
@@ -3052,7 +3059,8 @@ fn check_card(app: &mut CraftApp, ui: &mut Ui, ctx: &egui::Context, ws: &Workspa
         ui.horizontal(|ui| {
             icons::show(ui, "scan-search", theme::icon::LG, t.accent_ink);
             let title = check_title(c);
-            ui.label(RichText::new(title).font(theme::semibold(theme::BODY)));
+            // Wrapped: on one line it was wider than a narrow feed (the smallest window at 200%).
+            ui.add(egui::Label::new(RichText::new(title).font(theme::semibold(theme::BODY))).wrap());
         });
         // The per-width measurements are for Advanced mode; a failed check's reason always shows.
         if !app.beginner() || c.similarity.is_none() {

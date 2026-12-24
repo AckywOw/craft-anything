@@ -751,6 +751,19 @@ groups when narrow. Test the real modal bounds on every tab, then inspect render
 also check normal desktop proportions. Render the whole app to catch duplicate error overlays;
 a new save-error occurrence must return into view without resetting ordinary scrolling.
 
+**An overlay read the input that opened it.** The command palette is drawn after the page, so
+when the workbench rail's icon opened it, the same frame's click was a click outside the palette
+and the same Enter picked its first row: it closed at once (#3288). An overlay drawn after its
+opener ignores the pointer and Enter on the frame it opens, in the overlay, not in each opener;
+test each way in (click and focus plus Enter) ending with it open and nothing run.
+
+**A column as wide as its scroll area pushed the bar out.** egui keeps `floating_allocated_width`
+(our `SCROLL_ROOM`) beside a scroll area's content; a column `set_width` to the whole area made the
+area grow by that much, and its bar ran into the margin a folded pane's tab stands in. A title in
+a `ui.horizontal` that doesn't `.wrap()` widened a feed card the same way. Size a column inside a
+scroll area to the room left beside the bar, and check narrow layouts by the bars' and controls'
+rects against the panes' tabs, not only the window.
+
 **A source inventory limit came after expansion.** Taking five thousand names after collecting
 every source path copied a large `sourceRoot` into every entry first. Count retained entries and
 expanded UTF-8 bytes before allocating each path, share the budget across indexed sections and
