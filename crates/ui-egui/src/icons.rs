@@ -118,10 +118,22 @@ pub enum Meaning {
     Simple,
     /// Advanced mode: every tool, the evidence and the logs.
     Advanced,
+    /// An approval: what the builder may do without asking, or its request to do something.
+    Approval,
+    /// The person using the app: their messages, what is theirs, and what comes to them to answer.
+    You,
+    /// The builder decides by itself instead of asking the person.
+    BuilderDecides,
+    /// What is sent asks for a change to the build.
+    Change,
+    /// What is sent is only a question about the build: nothing changes.
+    JustAsk,
+    /// A few choices folded into one menu, for a row with no room for them.
+    Options,
 }
 
 impl Meaning {
-    pub const ALL: [Meaning; 43] = [
+    pub const ALL: [Meaning; 49] = [
         Meaning::Close,
         Meaning::Delete,
         Meaning::Fold,
@@ -165,6 +177,12 @@ impl Meaning {
         Meaning::Ai,
         Meaning::Simple,
         Meaning::Advanced,
+        Meaning::Approval,
+        Meaning::You,
+        Meaning::BuilderDecides,
+        Meaning::Change,
+        Meaning::JustAsk,
+        Meaning::Options,
     ];
 
     /// The one icon for this meaning.
@@ -213,6 +231,12 @@ impl Meaning {
             Meaning::Ai => "brain",
             Meaning::Simple => "sprout",
             Meaning::Advanced => "sliders-horizontal",
+            Meaning::Approval => "shield",
+            Meaning::You => "user",
+            Meaning::BuilderDecides => "wand-sparkles",
+            Meaning::Change => "pencil-line",
+            Meaning::JustAsk => "message-circle-question",
+            Meaning::Options => "settings-2",
         }
     }
 }

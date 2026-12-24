@@ -571,7 +571,7 @@ fn item_ui(ui: &mut Ui, item: &ChatItem, beginner: bool, dense: bool, open: bool
             egui::Frame::new().fill(t.card).stroke(egui::Stroke::new(1.5, t.warning)).corner_radius(t.r_lg()).inner_margin(theme::pad::CARD).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    icons::show(ui, "shield", theme::icon::LG, t.warning);
+                    icons::show(ui, crate::icons::Meaning::Approval.icon(), theme::icon::LG, t.warning);
                     ui.label(RichText::new(crate::i18n::trf("May I run \"{title}\"?", &[("title", title)])).font(theme::semibold(theme::BODY)));
                 });
                 ui.label(RichText::new(explanation).color(t.text_dim));

@@ -1,6 +1,6 @@
 //! What the builder may do without asking, per kind of action, in the open project
-//! (`project_approvals_set`): a menu under the prompt box, and `/approvals <kind> <choice>` typed in
-//! it. A kind left on Default follows Auto mode.
+//! (`project_approvals_set`): a menu in the prompt box's bottom row, and `/approvals <kind> <choice>`
+//! typed in it. A kind left on Default follows Auto mode.
 
 use crate::i18n::{tr, trf};
 use crate::slash::{self, Command, Typed};
@@ -8,8 +8,9 @@ use crate::theme::{self, Tokens};
 use crate::{CraftApp, widgets};
 use craft_anything_engine::evidence::ToolError;
 use craft_anything_engine::workspace::{ACTION_KINDS, ActionKind, Approval};
-use egui::{RichText, Ui};
+use egui::RichText;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Each kind as the person reads it.
@@ -123,16 +124,33 @@ impl CraftApp {
     }
 }
 
-/// Under the prompt box: a menu with one row per kind of action and what it gets in this project.
-pub(crate) fn menu(app: &mut CraftApp, ui: &mut Ui, root: &Path) {
-    let Some(ws) = &app.workspace else { return };
-    let chosen = ws.manifest.approvals.clone();
-    let t = Tokens::get(ui.ctx());
+/// The menu's id, named so tests (and anything else) can tell whether it's open.
+pub(crate) fn menu_id() -> egui::Id {
+    egui::Id::unique("project-approvals")
+}
+
+/// The menu's name: "Approvals", and how many kinds are off Default when any are, so the row says
+/// it without being opened.
+pub(crate) fn menu_name(chosen: &BTreeMap<ActionKind, Approval>) -> String {
+    match chosen.len() {
+        0 => tr("Approvals"),
+        n => trf("Approvals: {n} changed", &[("n", &n.to_string())]),
+    }
+}
+
+/// What the menu is for, for its tooltip.
+pub(crate) fn menu_tip() -> String {
+    tr("What the builder may do without asking you, in this project.")
+}
+
+/// In the prompt box's bottom row: a menu with one row per kind of action and what it gets in this
+/// project, under `anchor` while it's open. `toggle` opens or closes it; it otherwise stays as it
+/// is. Returns the kind and the choice picked in it.
+pub(crate) fn menu(anchor: &egui::Response, chosen: &BTreeMap<ActionKind, Approval>, toggle: bool) -> Option<(ActionKind, Option<Approval>)> {
+    let t = Tokens::get(&anchor.ctx);
     let names: Vec<&str> = CHOICES.iter().map(|(n, _)| *n).collect();
-    let button = widgets::link_sized(ui, "Approvals", theme::SMALL).on_hover_text(tr("What the builder may do without asking you, in this project."));
     let mut picked = None;
-    // A named id, so tests (and anything else) can tell whether it's open.
-    let popup = egui::Popup::from_toggle_button_response(&button).id(egui::Id::unique("project-approvals"));
+    let popup = egui::Popup::from_response(anchor).id(menu_id()).open_memory(toggle.then_some(egui::SetOpenCommand::Toggle));
     popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         egui::Grid::new("approvals").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             for row in ACTION_KINDS {
@@ -152,9 +170,7 @@ pub(crate) fn menu(app: &mut CraftApp, ui: &mut Ui, root: &Path) {
         let note = tr("Default follows Auto mode: with it on, what can be undone goes ahead and the rest is refused; with it off, the builder asks.");
         ui.add(egui::Label::new(RichText::new(note).size(theme::SMALL).line_height(Some(theme::leading(theme::SMALL))).color(t.text_faint)).wrap());
     });
-    if let Some((kind, choice)) = picked {
-        app.set_approval(root, kind, choice);
-    }
+    picked
 }
 
 #[cfg(test)]

@@ -52,6 +52,15 @@ pub struct PromptBox<'a> {
     pub font_size: f32,
 }
 
+/// Controls a caller adds to the box's bottom row after the paperclip (the project page's approvals
+/// and switches), so the box itself knows nothing of them. In a narrow box the hint gives way
+/// first, then they fold into one button; the paperclip and the buttons at the end never go.
+pub trait RowExtras {
+    /// How wide they are drawn, whole or `folded` into one button, the gaps between them included.
+    fn width(&self, ui: &Ui, folded: bool) -> f32;
+    fn show(&mut self, ui: &mut Ui, folded: bool);
+}
+
 /// How much text the editor can show before it scrolls.
 pub enum ViewportHeight {
     /// Docked in a scrollable region. Size against the full pane above that region.
@@ -153,6 +162,11 @@ pub struct PromptOut {
 }
 
 pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBox) -> PromptOut {
+    show_with(ui, text, attachments, b, None)
+}
+
+/// [`show`] with `extras` in its bottom row, after the paperclip.
+pub fn show_with(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBox, extras: Option<&mut dyn RowExtras>) -> PromptOut {
     let t = Tokens::get(ui.ctx());
     let mut out = PromptOut::default();
     let id = ui.make_persistent_id(("prompt-box", b.name));
@@ -327,14 +341,40 @@ pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBo
                     .as_ref()
                     .map_or(0.0, |_| widgets::Button::new(widgets::ButtonKind::Secondary, QUEUE).icon(Some(Meaning::Queue.icon())).width(ui) + gap);
                 let room = ui.available_width();
-                let queue_icon_only = b.queue.is_some() && room < stop_w + queue_full + send_w + MIN_HINT;
-                let queue_w = if queue_icon_only { theme::ControlSize::Medium.height() + gap } else { queue_full };
-                let hint_w = (room - stop_w - queue_w - send_w - gap).max(0.0);
+                let queue_icon_w = theme::ControlSize::Medium.height() + gap;
+                let hint_text = tr("Enter to send · Shift+Enter for a new line");
+                // With the caller's controls the row gives way in steps, measured: the hint (shown
+                // whole or not at all) goes first, then the controls fold into one button, and
+                // only then does "Queue for after" give up its words.
+                let row = extras.as_deref().map(|x| {
+                    let hint = widgets::label_galley(ui, &hint_text, theme::CAPTION, t.text_faint).size().x + gap;
+                    let (whole, folded) = (x.width(ui, false) + gap, x.width(ui, true) + gap);
+                    let end = stop_w + queue_full + send_w;
+                    if whole + end + hint <= room {
+                        Row { folded: false, hint: true, queue_icon_only: false }
+                    } else if whole + end <= room {
+                        Row { folded: false, hint: false, queue_icon_only: false }
+                    } else {
+                        Row { folded: true, hint: false, queue_icon_only: b.queue.is_some() && folded + end > room }
+                    }
+                });
+                let queue_icon_only = match &row {
+                    Some(r) => r.queue_icon_only,
+                    None => b.queue.is_some() && room < stop_w + queue_full + send_w + MIN_HINT,
+                };
+                let queue_w = if queue_icon_only { queue_icon_w } else { queue_full };
+                if let (Some(x), Some(r)) = (extras, &row) {
+                    x.show(ui, r.folded);
+                }
+                let hint_w = (ui.available_width() - stop_w - queue_w - send_w - gap).max(0.0);
                 ui.allocate_ui_with_layout(egui::vec2(hint_w, 0.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.set_width(hint_w);
-                    let hint = RichText::new(tr("Enter to send · Shift+Enter for a new line")).size(theme::CAPTION).color(t.text_faint);
-                    ui.add(egui::Label::new(hint).truncate());
+                    if row.as_ref().is_none_or(|r| r.hint) {
+                        let hint = RichText::new(hint_text.as_str()).size(theme::CAPTION).color(t.text_faint);
+                        ui.add(egui::Label::new(hint).truncate());
+                    }
                 });
+                let hint_hidden = row.as_ref().is_some_and(|r| !r.hint);
                 if let Some((pause, label, icon)) = stop {
                     let button = widgets::secondary(ui, Some(icon.icon()), label);
                     let button =
@@ -351,7 +391,7 @@ pub fn show(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: PromptBo
                 }
                 if b.send {
                     let ready = !text.trim().is_empty();
-                    if send_button(ui, ready).clicked() && ready {
+                    if send_button(ui, ready, hint_hidden.then_some(hint_text.as_str())).clicked() && ready {
                         out.send = true;
                     }
                 }
@@ -472,7 +512,8 @@ fn queue_button(ui: &mut Ui, icon_only: bool, why_not: Option<&str>) -> egui::Re
     if enabled { resp } else { resp.on_disabled_hover_text(tip) }
 }
 
-fn send_button(ui: &mut Ui, ready: bool) -> egui::Response {
+/// Send; `hint` is the row's keyboard hint when the row had no room for it, said in the tooltip instead.
+fn send_button(ui: &mut Ui, ready: bool, hint: Option<&str>) -> egui::Response {
     let t = Tokens::get(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(SEND_SIZE), egui::Sense::click());
     let fill = if ready { crate::theme::mix(t.accent, t.accent_hover, widgets::hover_t(ui, &resp)) } else { t.raised };
@@ -480,7 +521,18 @@ fn send_button(ui: &mut Ui, ready: bool) -> egui::Response {
     icons::paint(ui, rect, crate::icons::Meaning::Send.icon(), theme::icon::MD, if ready { t.on_accent } else { t.text_faint });
     widgets::focus_ring(ui, &resp, rect);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Send (Enter)")));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Send (Enter)"))
+    let tip = match hint {
+        Some(hint) => format!("{}\n{hint}", tr("Send (Enter)")),
+        None => tr("Send (Enter)"),
+    };
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip)
+}
+
+/// How the bottom row gives way, with a caller's controls in it.
+struct Row {
+    folded: bool,
+    hint: bool,
+    queue_icon_only: bool,
 }
 
 /// "(2 pictures attached)", "(1 video attached)" or "(1 picture and 1 video attached)" for the

@@ -61,7 +61,7 @@ impl Risk {
     fn icon(self) -> &'static str {
         match self {
             Risk::Low => "shield-check",
-            Risk::Medium => "shield",
+            Risk::Medium => Meaning::Approval.icon(),
             Risk::High => Meaning::Warning.icon(),
         }
     }
@@ -746,7 +746,7 @@ pub fn feed_row(ui: &mut Ui, title: &str, approval: bool) -> egui::Response {
     ui.painter().rect_stroke(rect, t.r_lg(), egui::Stroke::new(1.0, colour), egui::StrokeKind::Inside);
     let first_row = galley.rows.first().map_or(icon, |r| r.height());
     let at = egui::pos2(rect.left() + pad, rect.top() + pad + (first_row - icon).max(0.0) / 2.0);
-    icons::paint(ui, Rect::from_min_size(at, Vec2::splat(icon)), if approval { "shield" } else { Meaning::Question.icon() }, icon, colour);
+    icons::paint(ui, Rect::from_min_size(at, Vec2::splat(icon)), if approval { Meaning::Approval.icon() } else { Meaning::Question.icon() }, icon, colour);
     ui.painter().galley(egui::pos2(rect.left() + pad + icon + gap, rect.top() + pad), galley, t.text);
     widgets::focus_ring(ui, &resp, rect);
     let name = format!("{title}: {waiting}");
@@ -807,7 +807,7 @@ fn unknown_list(ui: &mut Ui, root: &std::path::Path, questions: &[String], cuts:
                 // The engine has no command to leave one question to the builder: this writes the
                 // note asking it to, for the person to send, and says so.
                 let hint = tr("Writes a note to the builder in the box below; send it when ready.");
-                let decide = widgets::secondary(ui, Some("wand-sparkles"), "You decide");
+                let decide = widgets::secondary(ui, Some(Meaning::BuilderDecides.icon()), "You decide");
                 ui.ctx().accesskit_node_builder(decide.id, |n| {
                     n.set_label(trf("You decide: {q}", &[("q", q)]));
                     n.set_description(hint.clone());

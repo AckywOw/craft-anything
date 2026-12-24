@@ -459,7 +459,7 @@ fn purpose(app: &mut CraftApp, ui: &mut Ui, width: f32) {
 fn purpose_icon(p: craft_anything_engine::project::Purpose) -> &'static str {
     use craft_anything_engine::project::Purpose::*;
     match p {
-        OwnOrAuthorized => "user",
+        OwnOrAuthorized => crate::icons::Meaning::You.icon(),
         Education => "graduation-cap",
         Interoperability => "link",
         Security => "shield-check",

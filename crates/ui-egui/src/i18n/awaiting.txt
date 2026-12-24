@@ -573,3 +573,5 @@ Tabs
 Code
 Table
 Findings
+Options
+Approvals: {n} changed

@@ -3200,6 +3200,10 @@ branch and merged into that one after review and green checks.
       a theme token; a clear gap between the bar and what scrolls, and the side panel's content
       as far in from its right edge as from its left; every scroll bar named for screen readers
       by what scrolls in it — branch `bugfix/r2.14-scrollbar-rail`
+- [x] The prompt box's bottom row holds Approvals and the two switches (what sending does, and
+      the builder's questions) as named icons, with nothing left under the box; with too little
+      room the hint goes first, then they fold into one Options menu — branch
+      `feature/r2.14-prompt-box-options`
 - [ ] The smallest window at 200%, left over: the workbench's right pane is cut off, and a long
       palette row runs into its shortcut
 - [ ] Try the whole redesign in the running app on Windows, macOS and Linux and with a screen

@@ -355,6 +355,64 @@ fn main() {
             a
         });
     }
+    // The prompt box's bottom row with its approvals and switches: while a build runs (Pause and
+    // "Queue for after" beside Send), in the smallest window, at 200%, and folded with its Options
+    // menu open.
+    let building_root = out.join("demo-building");
+    let building = move || {
+        use craft_anything_ai::rebuild::{RunOptions, RunSet, StandIns};
+        use craft_anything_engine::workspace::{TargetRef, Workspace};
+        let mut a = demo::app(demo::engine(Mode::Beginner, true));
+        demo::fill_project(&mut a);
+        a.state.feed.retain(|i| !matches!(i, craft_anything_ui_egui::state::FeedItem::Ask { .. }));
+        // A build needs its project on disk.
+        let _ = std::fs::remove_dir_all(&building_root);
+        if let Ok(ws) = Workspace::create(&building_root, "Notes", "A notes app", TargetRef::None) {
+            a.workspace = Some(ws);
+        }
+        let runs = StandIns::new();
+        a.runs = RunSet::new(1).with_starter(runs.starter());
+        if let Some(ws) = a.workspace.clone() {
+            let _ = a.runs.start(&a.hub, ws, RunOptions::default());
+        }
+        // The stand-in build runs as long as its sender lives: for the whole picture.
+        std::mem::forget(runs);
+        a.state.project_input = "Make the header blue".into();
+        a
+    };
+    let zoomed = |harness: &mut egui_kittest::Harness<'static, CraftApp>| {
+        use egui_kittest::kittest::Queryable as _;
+        harness.ctx.set_zoom_factor(2.0);
+        for _ in 0..12 {
+            harness.step();
+        }
+        // The composer scrolls in a window this small: its bottom row into view.
+        harness.get_by_label(&craft_anything_ui_egui::i18n::tr("Send (Enter)")).scroll_to_me();
+        for _ in 0..12 {
+            harness.step();
+        }
+    };
+    if want("zz-prompt-row-building") {
+        render(&out, "zz-prompt-row-building", w, h, scale, building.clone());
+    }
+    if want("zz-prompt-row-smallest") {
+        render(&out, "zz-prompt-row-smallest", 760.0, 520.0, scale, building.clone());
+    }
+    if want("zz-prompt-row-200") {
+        render_then(&out, "zz-prompt-row-200", 760.0, 520.0, scale, building.clone(), zoomed);
+    }
+    if want("zz-prompt-row-options-open") {
+        render_then(&out, "zz-prompt-row-options-open", 760.0, 520.0, scale, building, move |harness| {
+            use egui_kittest::kittest::Queryable as _;
+            zoomed(harness);
+            harness.get_by_role_and_label(egui::accesskit::Role::Button, &craft_anything_ui_egui::i18n::tr("Options")).click();
+            harness.step();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            for _ in 0..12 {
+                harness.step();
+            }
+        });
+    }
     // A build the app closed on mid-way: the Continue card.
     if want("project-interrupted") {
         render(&out, "project-interrupted", w, h, scale, || {
