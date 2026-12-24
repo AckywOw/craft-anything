@@ -3217,8 +3217,7 @@ branch and merged into that one after review and green checks.
       card's title wraps, and Pause gives up its word before Send leaves the box. At 1440 x 900 at
       200% the page is 720 points wide, too narrow for the side panel beside it, so the panel
       opens over the dimmed page, as in any narrow window: what it covers is not a layout fault.
-      The workbench rail's palette icon opens the palette and keeps it open (#3288) — branch
-      `bugfix/r2.14-palette-icon-and-zoomed-feed`
+      The workbench rail's palette icon opens the palette and keeps it open (#3288) — #3290
 - [ ] The side panel's tab takes clicks 8 points into the page beside it, and a scroll bar by the
       page's right edge (the project feed's, beside the open side panel) is under that strip by a
       few points: give the tab's target and the bars room apart without changing the page's width
