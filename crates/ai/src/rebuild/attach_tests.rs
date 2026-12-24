@@ -87,6 +87,9 @@ fn a_follower_sees_every_event_and_ends_with_the_runs_feed() {
     }
     // Answered in the run's own process: the follower's feed says so too.
     owner.feed.lock().unwrap().answered(&id, "Teal");
+    // The run's preview is its own address while it works.
+    wait_for("the run's preview address", || run.preview_url().is_some());
+    assert_eq!(run.preview_url().as_deref(), Some("http://127.0.0.1:1234/"));
     owner.finish(true, "Ready.", false);
 
     let seen = follow_to_the_end(&mut run);
@@ -94,7 +97,8 @@ fn a_follower_sees_every_event_and_ends_with_the_runs_feed() {
     assert_eq!(run.feed_now(), owner.items(), "the same feed");
     assert!(run.feed_now().iter().any(|i| matches!(i, feed::FeedItem::Ask { answer: Some(a), .. } if a == "Teal")));
     assert_eq!(run.feed_now().iter().filter(|i| matches!(i, feed::FeedItem::Plan(_))).count(), 1, "the earlier checklist was updated in place");
-    assert_eq!(run.preview_url().as_deref(), Some("http://127.0.0.1:1234/"));
+    // Its server went with the run's process, so the address isn't offered once it ended.
+    assert_eq!(run.preview_url(), None, "a finished run elsewhere serves nothing");
     let mine = owner.feed.lock().unwrap().activity();
     assert_eq!(texts(run.activity_lines(0..run.activity_len())), texts(mine.lines_in(0..mine.len())), "the same activity");
     assert!(woke.load(Ordering::SeqCst) > 0, "the window was woken");

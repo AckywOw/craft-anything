@@ -666,9 +666,12 @@ impl RebuildRun {
         self.root.join(craft_anything_engine::workspace::ACTIVITY_LOG)
     }
 
+    /// Where the built website is served now, if this run serves it. A run in another process
+    /// serves it from there, so once that run has ended (and its process with it) its address is
+    /// dead: none is given, and the caller starts a preview of its own.
     pub fn preview_url(&self) -> Option<String> {
         if let Some(remote) = &self.remote {
-            return remote.preview_url();
+            return remote.preview_url().filter(|_| self.is_running());
         }
         self.preview.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(StaticServer::url)
     }
