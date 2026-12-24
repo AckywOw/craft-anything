@@ -533,6 +533,17 @@ fn wait_for_log(root: &Path) -> Result<LogStart, ToolError> {
     }
 }
 
+/// The app's session, for a run this app started in a runner: what the app shows of the build's
+/// investigation (findings, open questions, the ledger) comes from it. A run started inside the
+/// app opens its investigation there and reads it again as its tools change it ([`Worker::attach`],
+/// `refresh_investigation`); a runner does that in its own process, so the follower does it here.
+#[derive(Clone)]
+struct Shown {
+    engine: std::sync::Weak<Engine>,
+    /// The project's investigation folder.
+    dir: PathBuf,
+}
+
 /// What a follower ([`RebuildRun`]) shares with the thread that reads its run's log.
 #[derive(Clone)]
 struct Parts {
@@ -543,11 +554,12 @@ struct Parts {
     remote: Arc<Remote>,
     notes: Arc<Mutex<Vec<Note>>>,
     wake: Wake,
+    shown: Option<Shown>,
 }
 
 impl Parts {
     /// A follower's parts, its feed `items` until the run's log says otherwise.
-    fn new(root: &Path, items: Vec<FeedItem>, activity: Arc<Activity>, remote: Remote, wake: Wake) -> Parts {
+    fn new(root: &Path, items: Vec<FeedItem>, activity: Arc<Activity>, remote: Remote, wake: Wake, shown: Option<Shown>) -> Parts {
         Parts {
             root: root.to_path_buf(),
             feed: Arc::new(Mutex::new(feed::FeedLog::mirror(root, items, activity.clone()))),
@@ -556,6 +568,7 @@ impl Parts {
             remote: Arc::new(remote),
             notes: Arc::default(),
             wake,
+            shown,
         }
     }
 
@@ -583,8 +596,11 @@ impl Parts {
     /// before this returns, so the feed is whole from the start.
     fn tail(&self, tx: Sender<RunEvent>, start: LogStart) -> Tail {
         let (reader, header, _, rest) = start;
-        let mut tail = Tail { parts: self.clone(), tx, run: header.run, reader, finished: false, gone_since: None, told_bad_line: false };
+        let open = self.shown.is_some();
+        let mut tail =
+            Tail { parts: self.clone(), tx, run: header.run, reader, finished: false, gone_since: None, told_bad_line: false, open, refresh: false };
         tail.take(rest);
+        tail.show();
         tail.refresh_notes();
         tail
     }
@@ -618,10 +634,20 @@ fn follow(mut tail: Tail, quit: &CancelToken) {
     while !tail.finished && !quit.is_cancelled() {
         std::thread::sleep(FOLLOW_EVERY);
         if quit.is_cancelled() || !tail.step() {
-            return;
+            break;
         }
     }
+    // What the run's last tools wrote still reaches the app's view, but a busy session isn't
+    // waited on for long.
+    let until = Instant::now() + SHOW_LAST_WAIT;
+    while tail.showing() && !quit.is_cancelled() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+        tail.show();
+    }
 }
+
+/// How long a follower that has finished tries to show what the run's last tools found.
+const SHOW_LAST_WAIT: Duration = Duration::from_secs(1);
 
 /// A follower's copy of a run: it reads the log and keeps the parts every run has up to date.
 struct Tail {
@@ -633,9 +659,44 @@ struct Tail {
     /// When the lock was first seen free without the run saying it finished.
     gone_since: Option<Instant>,
     told_bad_line: bool,
+    /// The run's investigation is still to be opened in the app's session ([`Shown`]).
+    open: bool,
+    /// The run's tools changed its investigation since the app's session last read it.
+    refresh: bool,
 }
 
 impl Tail {
+    /// Something is still to be shown in the app's session.
+    fn showing(&self) -> bool {
+        self.parts.shown.is_some() && (self.open || self.refresh)
+    }
+
+    /// Open the run's investigation in the app's session, or read it again there, as a run in the
+    /// app does ([`Shown`]). It never waits on that session (a tool there may hold it for long):
+    /// what's due is tried again at the next look.
+    fn show(&mut self) {
+        if !self.showing() {
+            return;
+        }
+        let Some(shown) = &self.parts.shown else { return };
+        let Some(engine) = shown.engine.upgrade() else {
+            (self.open, self.refresh) = (false, false);
+            return;
+        };
+        let Some(mut session) = engine.try_session() else { return };
+        if self.open {
+            // The run makes it as it begins its work; until then there's nothing to show.
+            let Ok(project) = Project::open(&shown.dir) else { return };
+            if let Err(e) = session.open_project(project) {
+                log::warn!("Couldn't show the build's investigation: {}", e.message);
+            }
+            self.open = false;
+        } else {
+            refresh_investigation_at(&mut session, &shown.dir);
+        }
+        self.refresh = false;
+    }
+
     /// Take in complete lines; true when any changed something.
     fn take(&mut self, lines: Vec<Vec<u8>>) -> bool {
         let mut changed = false;
@@ -649,6 +710,11 @@ impl Tail {
                         *self.parts.remote.preview.lock().unwrap_or_else(PoisonError::into_inner) = Some(url.clone());
                     }
                     let done = matches!(event, RunEvent::Finished { .. });
+                    // Read again before the event goes, so the app's view refreshed for it has it.
+                    if done || matches!(event, RunEvent::Agent(AgentEvent::ToolFinished { .. } | AgentEvent::TurnDone { .. })) {
+                        self.refresh = true;
+                        self.show();
+                    }
                     self.send(event, Duration::from_millis(at_ms));
                     if done {
                         self.end();
@@ -719,6 +785,7 @@ impl Tail {
             }
             changed |= self.refresh_notes();
         }
+        self.show();
         if changed || self.finished {
             self.parts.wake.call();
         }
@@ -755,7 +822,7 @@ impl RebuildRun {
         let header = start.1.clone();
         let began = Instant::now().checked_sub(Duration::from_millis(unix_ms().saturating_sub(header.started_ms))).unwrap_or_else(Instant::now);
         let activity = Arc::new(Activity::began_at(vec![ws.app_dir(), root.clone()], began));
-        let parts = Parts::new(&root, start.2.clone(), activity, Remote::following(), wake);
+        let parts = Parts::new(&root, start.2.clone(), activity, Remote::following(), wake, None);
         let (tx, rx) = std::sync::mpsc::channel();
         let tail = parts.tail(tx, start);
         // Cancelled when the follower is dropped: it ends the reading thread, not the build.
@@ -782,10 +849,15 @@ impl RebuildRun {
 ///
 /// `opts.start_token` names this start: a pause asked for before the run began is also written
 /// at once for it (`run-stop.json`), so it holds even if this process ends before the run begins.
+///
+/// `app`: the engine whose session shows the build (the app's), as it shows a run started inside
+/// the app: the run's investigation is opened there once the run has made it, and read again as
+/// the run's tools change it ([`Shown`]).
 pub(super) fn starting<H: Send + 'static>(
     ws: &Workspace,
     opts: &RunOptions,
     clean_room: bool,
+    app: Option<&Arc<Engine>>,
     start: impl FnOnce() -> Result<H, ToolError> + Send + 'static,
 ) -> Result<RebuildRun, ToolError> {
     let root = ws.root.clone();
@@ -794,7 +866,8 @@ pub(super) fn starting<H: Send + 'static>(
     if let Some(shown) = &opts.shown {
         items.push(FeedItem::User(feed::UserItem::new(shown.clone(), opts.shown_pictures.clone())));
     }
-    let parts = Parts::new(&root, items, activity, Remote::starting(opts.start_token.clone()), opts.wake.clone());
+    let shown = app.map(|engine| Shown { engine: Arc::downgrade(engine), dir: ws.investigation_dir() });
+    let parts = Parts::new(&root, items, activity, Remote::starting(opts.start_token.clone()), opts.wake.clone(), shown);
     let (tx, rx) = std::sync::mpsc::channel();
     let stop = CancelToken::default();
     let (p, quit) = (parts.clone(), stop.clone());

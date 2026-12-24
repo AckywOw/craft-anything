@@ -243,7 +243,7 @@ fn a_pause_asked_while_the_runner_starts_holds_after_the_app_is_gone() {
     // ended: the stop it remembers in memory can't be delivered before then, as when the app's
     // process is gone.
     let (pid_tx, pid_rx) = std::sync::mpsc::channel();
-    let run = attach::starting(&b.ws, &opts, true, move || {
+    let run = attach::starting(&b.ws, &opts, true, None, move || {
         let launched = spawn_in(&cli(), &staging, &ws, &options, &config)?;
         let _ = pid_tx.send(launched.pid());
         let deadline = Instant::now() + Duration::from_secs(60);

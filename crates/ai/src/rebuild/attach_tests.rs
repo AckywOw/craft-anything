@@ -238,6 +238,28 @@ fn an_answer_given_while_following_is_recorded_by_the_run() {
     follow_to_the_end(&mut run);
 }
 
+/// A build this app started in a runner shows its investigation in the app's session, as a build
+/// inside the app does: opened once the run has made it, and read again as its tools finish.
+#[test]
+fn a_run_started_from_the_app_shows_its_investigation_in_the_apps_session() {
+    use craft_anything_evidence::{Severity, Unknown};
+    let (_d, ws) = project();
+    let mut owner = Owner::start(&ws, "Make it blue").unwrap();
+    let engine = Arc::new(Engine::new(craft_anything_engine::testing::session()));
+    let run = starting(&ws, &RunOptions::default(), false, Some(&engine), || Ok(())).unwrap();
+    // The run makes its investigation as it begins its work.
+    let investigation = Project::create(&ws.investigation_dir(), "Notes", Purpose::default()).unwrap();
+    let open = || engine.session().project.as_ref().map(|p| p.root.clone());
+    wait_for("the app's session opens the run's investigation", || open() == Some(ws.investigation_dir()));
+    investigation.store_unknown(&Unknown::new("Which font does the header use?", "ui", Severity::Low)).unwrap();
+    let asks = || engine.session().unknowns().any(|u| u.question == "Which font does the header use?");
+    assert!(!asks(), "what a tool wrote shows once the tool is done");
+    owner.emit(RunEvent::Agent(AgentEvent::ToolFinished { call_id: "u".into(), tool: "core_unknown_add".into(), ok: true, summary: String::new(), evidence_id: None }));
+    wait_for("the app's session reads it again", asks);
+    owner.finish(true, "Ready.", false);
+    drop(run);
+}
+
 #[test]
 fn a_run_whose_program_ended_without_a_word_ends_its_follower() {
     let (_d, ws) = project();

@@ -296,7 +296,8 @@ pub fn start_in_runner(hub: &AiHub, ws: Workspace, mut opts: RunOptions, cli: &P
     let options = RunnerOptions::new(&opts, deep);
     let config_dir = hub.settings_path().parent().map_or_else(craft_anything_engine::settings::config_dir, Path::to_path_buf);
     let (cli, staging, runner_ws) = (cli.to_path_buf(), staging.to_path_buf(), ws.clone());
-    super::attach::starting(&ws, &opts, !deep, move || spawn_in(&cli, &staging, &runner_ws, &options, &config_dir))
+    // The app's session shows the build's investigation, as it does for a build inside the app.
+    super::attach::starting(&ws, &opts, !deep, Some(&hub.engine), move || spawn_in(&cli, &staging, &runner_ws, &options, &config_dir))
 }
 
 /// A token no other start has: this process, the time, and a random number.

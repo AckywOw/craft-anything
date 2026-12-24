@@ -1811,7 +1811,12 @@ fn left_notes_are_a_request(ws: &mut Workspace) {
 /// Read the investigation again after the builder's tools changed it; a view refresh, so a failure
 /// is only logged.
 fn refresh_investigation(session: &mut craft_anything_engine::Session, ws: &Workspace) {
-    let project = session.project.clone().filter(|project| project.root == ws.investigation_dir());
+    refresh_investigation_at(session, &ws.investigation_dir());
+}
+
+/// [`refresh_investigation`] for the investigation in `dir`, when it's the one the session has open.
+fn refresh_investigation_at(session: &mut craft_anything_engine::Session, dir: &Path) {
+    let project = session.project.clone().filter(|project| project.root == dir);
     if let Some(project) = project
         && let Err(error) = session.open_project(project)
     {
