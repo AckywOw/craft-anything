@@ -721,13 +721,15 @@ fn entry(ui: &mut Ui, root: &std::path::Path, p: &Pending, asked: Asked, e: Entr
                     .id_salt(("needs-you details", &p.id))
                     .icon(widgets::disclosure_icon)
                     .show_unindented(ui, |ui| {
-                        egui::Frame::new().fill(t.code_bg).stroke(egui::Stroke::new(1.0, t.card_border)).corner_radius(t.r_sm()).inner_margin(theme::pad::CHIP).show(
-                            ui,
-                            |ui| {
+                        egui::Frame::new()
+                            .fill(t.code_bg)
+                            .stroke(egui::Stroke::new(1.0, t.card_border))
+                            .corner_radius(t.r_sm())
+                            .inner_margin(theme::pad::CHIP)
+                            .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.add(egui::Label::new(RichText::new(input).font(theme::mono(theme::CODE)).color(t.text)).wrap());
-                            },
-                        );
+                            });
                     });
                 // egui's header shows no keyboard focus of its own; named with the request, so
                 // each approval's Details can be told apart.

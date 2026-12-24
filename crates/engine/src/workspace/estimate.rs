@@ -192,8 +192,7 @@ pub struct Found {
 /// What every estimate's time can't leave out, said in its result (`limits`).
 pub const WAITING_LIMIT: &str = "A build's time runs from each round's start to its end, so it includes any time the build waited for the person's answers or approvals: the records don't tell waiting apart from work.";
 /// Said when some builds may include follow-up requests ([`Found::unsplit_builds`]).
-pub const UNSPLIT_LIMIT: &str =
-    "Some of these builds were recorded before a round kept its request, so their time and cost may include follow-up requests' rounds as well as the first build's.";
+pub const UNSPLIT_LIMIT: &str = "Some of these builds were recorded before a round kept its request, so their time and cost may include follow-up requests' rounds as well as the first build's.";
 
 /// Why there is no estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

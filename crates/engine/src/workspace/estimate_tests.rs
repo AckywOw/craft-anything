@@ -51,7 +51,8 @@ fn a_follow_up_requests_rounds_dont_count_toward_the_build() {
     let with_follow_ups = PastBuild::of(MadeKind::Website, None, &asked_more).unwrap();
     assert_eq!((with_follow_ups.time_ms, with_follow_ups.cost_usd), (alone.time_ms, alone.cost_usd), "the follow-ups changed nothing");
     assert!(!with_follow_ups.unsplit);
-    let carried_on = [of_request(0, 0, 10, None), RoundRecord { ended: RoundEnd::Stopped, ..of_request(0, MIN * 15, 5, None) }, of_request(0, MIN * 60, 10, None)];
+    let carried_on =
+        [of_request(0, 0, 10, None), RoundRecord { ended: RoundEnd::Stopped, ..of_request(0, MIN * 15, 5, None) }, of_request(0, MIN * 60, 10, None)];
     assert!(PastBuild::of(MadeKind::Website, None, &carried_on).unwrap().time_ms > alone.time_ms, "a carried-on run's rounds are the build's");
 }
 

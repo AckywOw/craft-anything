@@ -556,7 +556,8 @@ fn with_nothing_unmet_and_no_proposals_nothing_is_suggested() {
 
 #[test]
 fn hostile_replies_never_break_the_readers() {
-    let pieces = ["[next]", "[/next]", "[changes]", "[/changes]", "- ", "1. ", "![", "](", ")", "<", ">", "<a", "é", "\u{202E}", "\n", "[", "]", "`", "*", "```", "~~~"];
+    let pieces =
+        ["[next]", "[/next]", "[changes]", "[/changes]", "- ", "1. ", "![", "](", ")", "<", ">", "<a", "é", "\u{202E}", "\n", "[", "]", "`", "*", "```", "~~~"];
     let mut seed: u32 = 7;
     for _ in 0..400 {
         let mut reply = String::new();

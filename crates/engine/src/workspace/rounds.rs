@@ -1031,7 +1031,10 @@ pub fn shown_streaming(reply: &str) -> std::borrow::Cow<'_, str> {
         let t = l.trim();
         !l.ends_with('\n')
             && t.starts_with('[')
-            && SECTIONS.iter().flat_map(|(open, close)| [*open, *close]).any(|w| t.len() < w.len() && w.get(..t.len()).is_some_and(|p| p.eq_ignore_ascii_case(t)))
+            && SECTIONS
+                .iter()
+                .flat_map(|(open, close)| [*open, *close])
+                .any(|w| t.len() < w.len() && w.get(..t.len()).is_some_and(|p| p.eq_ignore_ascii_case(t)))
     };
     if keep > 0 && outside(keep - 1) && lines.get(keep - 1).is_some_and(|l| partial(l)) {
         keep -= 1;
