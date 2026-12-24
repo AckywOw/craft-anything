@@ -796,6 +796,34 @@ fn main() {
             a
         });
     }
+    // The smallest window (R2.14): the palette's long rows beside their keys at 200%; the
+    // workbench at 100%, and at 200% (half the points, twice the pixels), where its panes show one
+    // at a time; the same with the side panel's pane chosen.
+    if want("zz-palette-200") {
+        render(&out, "zz-palette-200", 380.0, 260.0, scale * 2.0, || {
+            let mut a = demo::app(demo::engine(Mode::Experienced, true));
+            demo::fill_workbench(&mut a);
+            a.state.palette.open = true;
+            a.state.palette.query = "the side panel".into();
+            a
+        });
+    }
+    for (name, width, height, zoom, details) in [
+        ("zz-workbench-smallest", 760.0, 520.0, 1.0, false),
+        ("zz-workbench-200", 380.0, 260.0, 2.0, false),
+        ("zz-workbench-200-details", 380.0, 260.0, 2.0, true),
+    ] {
+        if want(name) {
+            render(&out, name, width, height, scale * zoom, move || {
+                let mut a = demo::app(demo::engine(Mode::Experienced, true));
+                demo::fill_workbench(&mut a);
+                if details {
+                    a.state.workbench_pane = craft_anything_ui_egui::state::WorkbenchPane::Details;
+                }
+                a
+            });
+        }
+    }
     // "Tell me when it needs me" (R2.14): mixed choices; where notifications can't be shown; a
     // failed test; and the smallest window, also at 200% (half the points, twice the pixels). Never
     // the system's notifications: a stand-in or none.

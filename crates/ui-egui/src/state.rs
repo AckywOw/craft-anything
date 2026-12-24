@@ -354,6 +354,45 @@ pub enum BottomTab {
     Raw,
 }
 
+/// The workbench's pane in view when its window is too narrow for them side by side (R2.14):
+/// they are then shown one at a time, chosen from a switch over them (`crate::workbench`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorkbenchPane {
+    /// The list the rail's icons choose.
+    #[default]
+    List,
+    /// What the list's row shows: code, bytes, a graph.
+    View,
+    /// The side panel: the inspector, the evidence and what is still unknown.
+    Details,
+    /// The console: the agent, the jobs and the log.
+    Console,
+}
+
+impl WorkbenchPane {
+    pub const ALL: [WorkbenchPane; 4] = [WorkbenchPane::List, WorkbenchPane::View, WorkbenchPane::Details, WorkbenchPane::Console];
+
+    /// Its name on the switch, in English (the catalog's key).
+    pub fn title(self) -> &'static str {
+        match self {
+            WorkbenchPane::List => "List",
+            WorkbenchPane::View => "View",
+            WorkbenchPane::Details => "Details",
+            WorkbenchPane::Console => "Console",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            // Not "list": that is the outline's.
+            WorkbenchPane::List => "list-checks",
+            WorkbenchPane::View => "code",
+            WorkbenchPane::Details => crate::icons::Meaning::Info.icon(),
+            WorkbenchPane::Console => "terminal",
+        }
+    }
+}
+
 /// What a project's side panel shows (R2.14): how the build stands, each round's check, or (in
 /// Advanced mode) the conversation's outline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -474,6 +513,9 @@ pub struct UiState {
     pub right: RightTab,
     pub bottom: BottomTab,
     pub bottom_open: bool,
+    /// The workbench's pane in view in a window too narrow for them side by side.
+    #[serde(skip)]
+    pub workbench_pane: WorkbenchPane,
     /// The row picked in a rail list (JSON of the row).
     pub selection: Option<Value>,
     pub selected_evidence: Option<String>,
@@ -766,6 +808,7 @@ impl Default for UiState {
             right: RightTab::Inspector,
             bottom: BottomTab::Agent,
             bottom_open: true,
+            workbench_pane: WorkbenchPane::List,
             selection: None,
             selected_evidence: None,
             saved_group: Default::default(),

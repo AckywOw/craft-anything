@@ -1498,6 +1498,22 @@ between bar and content, and only a region that keeps a wider inset of its own u
 `scroll_style_beside_inset`. A wider allocation can widen a dialog whose content already overflows
 its column (Settings' theme switch in Georgian): run `responsive_settings` when it changes.
 
+**Panels whose least widths add up past the window.** egui's side panels never overflow the room
+they are given, but a panel's contents keep its least width: the workbench's icons (48), list
+(200 at least) and side panel (240 at least) need 488 points, and the smallest window at 200% has
+380, so the side panel was cut off at the window's edge with no centre left; at 100% the usual
+widths left the centre 92 points. A row of resizable panels needs a measured rule: below the sum of
+the least widths (and the least the middle keeps) show the panes another way (the workbench shows
+them one at a time from a switch), and above it cap each panel's most so the panels after it keep
+their least. Test the whole rects at the smallest window at 100% and 200%.
+
+**Painted text placed beside a right-aligned chip without a width.** A palette row painted its
+title from the left with no width and its keys from the right, so a long title ran under the keys
+once the row narrowed (200%, longer languages); an evidence row did the same with how sure it is. Lay
+out the right-hand parts first, then give the text what is left (`TextWrapping::truncate_at_width`,
+or `Label::truncate` in a `ui.scope` with `set_max_width`), keep its whole words as its name and its
+tooltip, and test that the rects never meet.
+
 ## Agent tooling
 
 **A tool that loosens what the person allows took any caller's word.** `project_approvals_set`

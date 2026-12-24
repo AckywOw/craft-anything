@@ -62,6 +62,32 @@ pub enum AppCommand {
     FocusPrompt,
 }
 
+/// Where one of the palette's rows drew its parts: its title (cut short to fit), its keys and
+/// its tag, kept for the tests to check that nothing in a row is drawn over anything else
+/// ([`rows`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    /// The title's whole words.
+    pub name: String,
+    pub title: egui::Rect,
+    /// The title was cut short to fit.
+    pub cut: bool,
+    pub keys: Option<egui::Rect>,
+    pub tag: egui::Rect,
+}
+
+/// How tall each row is; the list is at least one row tall.
+const ROW_HEIGHT: f32 = 40.0;
+
+fn rows_id() -> egui::Id {
+    egui::Id::unique("palette-rows")
+}
+
+/// The rows the palette last drew, top to bottom; none once it is closed.
+pub fn rows(ctx: &egui::Context) -> Vec<Row> {
+    ctx.data(|d| d.get_temp::<Vec<Row>>(rows_id())).unwrap_or_default()
+}
+
 enum Entry {
     App(&'static Command),
     Tool { id: &'static str, title: &'static str, summary: &'static str, toolset: &'static str },
@@ -95,6 +121,7 @@ pub fn score(hay: &str, query: &str) -> Option<i32> {
 
 pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
     if !app.state.palette.open {
+        ctx.data_mut(|d| d.remove::<Vec<Row>>(rows_id()));
         return;
     }
     let t = Tokens::get(ctx);
@@ -139,7 +166,8 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
     let mut chosen: Option<usize> = None;
     let screen = ctx.content_rect();
     let width = 620.0_f32.min(screen.width() - 40.0);
-    let pos = egui::pos2(screen.center().x - width / 2.0, screen.top() + 80.0);
+    // Nearer the top in a short window, which the list then fits under (below).
+    let pos = egui::pos2(screen.center().x - width / 2.0, screen.top() + 80.0_f32.min(screen.height() / 10.0));
     // Scrim
     ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("palette-scrim"))).rect_filled(screen, 0.0, t.shadow.gamma_multiply(0.6));
     let resp = egui::Area::new(egui::Id::unique("palette")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
@@ -182,13 +210,19 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
                     ui.label(RichText::new(hint).color(t.text_faint).size(theme::TINY));
                     return;
                 }
-                egui::ScrollArea::vertical().named(tr("Commands")).max_height(420.0).show(ui, |ui| {
+                // The list is as tall as the window leaves it, with the hint under it and a
+                // margin, so the palette never runs past the window's bottom.
+                let hint = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(theme::TINY)));
+                let under = hint + theme::space::XS + f32::from(theme::pad::PANEL.bottom) + theme::space::LG;
+                let tallest = (screen.bottom() - ui.cursor().top() - under).clamp(ROW_HEIGHT, 420.0);
+                egui::ScrollArea::vertical().named(tr("Commands")).max_height(tallest).show(ui, |ui| {
+                    let mut rows = Vec::with_capacity(ranked.len());
                     if ranked.is_empty() {
                         ui.label(RichText::new(tr("Nothing matches.")).color(t.text_faint));
                     }
                     for (i, (_, e)) in ranked.iter().enumerate() {
                         let on = i == app.state.palette.selected;
-                        let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), egui::Sense::click());
+                        let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), egui::Sense::click());
                         let ink = widgets::list_row_look(ui, &r, rect, on);
                         if on && follow {
                             r.scroll_to_me(None);
@@ -203,7 +237,6 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
                             ui.ctx().accesskit_node_builder(r.id, |n| n.set_keyboard_shortcut(said));
                         }
                         icons::paint(ui, egui::Rect::from_min_size(rect.min + Vec2::new(8.0, 12.0), Vec2::splat(16.0)), icon, 16.0, ink.icon);
-                        ui.painter().text(rect.min + Vec2::new(34.0, 5.0), egui::Align2::LEFT_TOP, title, theme::medium(theme::SMALL), ink.text);
                         let sub_g = ui.painter().layout_no_wrap(crate::evidence_ui::truncate(&sub, 90), egui::FontId::proportional(theme::TINY), t.text_faint);
                         ui.painter().with_clip_rect(rect.shrink(2.0)).galley(rect.min + Vec2::new(34.0, 23.0), sub_g, t.text_faint);
                         let tag_g = ui.painter().layout_no_wrap(tag, egui::FontId::proportional(theme::TINY), t.text_dim);
@@ -212,13 +245,24 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
                         ui.painter().rect_filled(tr_, t.r_sm(), t.raised);
                         ui.painter().galley(tr_.min + Vec2::new(5.0, 2.0), tag_g, t.text_dim);
                         // Its keys, right-aligned before the tag, on the tag's line.
-                        if let Some(k) = keys {
-                            crate::keys::keycaps(ui, k, egui::pos2(tr_.left() - theme::space::SM, tr_.center().y));
-                        }
+                        let caps = keys.map(|k| crate::keys::keycaps(ui, k, egui::pos2(tr_.left() - theme::space::SM, tr_.center().y)));
+                        // The title gets what the keys and the tag leave: the keys stay whole, and
+                        // a title too long for the rest is cut short with an ellipsis, its whole
+                        // words in its tooltip (and, as ever, its name).
+                        let title_at = rect.min + Vec2::new(34.0, 5.0);
+                        let end = caps.unwrap_or(tr_).left() - theme::space::SM;
+                        let mut job = egui::text::LayoutJob::simple_singleline(title.clone(), theme::medium(theme::SMALL), ink.text);
+                        job.wrap = egui::text::TextWrapping::truncate_at_width((end - title_at.x).max(1.0));
+                        let title_g = ui.fonts_mut(|f| f.layout_job(job));
+                        let cut = title_g.elided;
+                        rows.push(Row { name: title.clone(), title: egui::Rect::from_min_size(title_at, title_g.size()), cut, keys: caps, tag: tr_ });
+                        ui.painter().galley(title_at, title_g, ink.text);
+                        let r = if cut { r.on_hover_text(&title) } else { r };
                         if r.clicked() {
                             chosen = Some(i);
                         }
                     }
+                    ui.data_mut(|d| d.insert_temp(rows_id(), rows));
                 });
                 ui.add_space(theme::space::XS);
                 ui.label(RichText::new(tr("↑↓ to move · Enter to run · Esc to close")).color(t.text_faint).size(theme::TINY));

@@ -1,5 +1,9 @@
 //! Experienced mode: a dense workbench. Left rail lists, centre tabbed views, right inspector /
 //! evidence / unknowns, bottom agent console / jobs / log.
+//!
+//! Side by side, each pane keeps its least width and never takes the centre below its own; in a
+//! window too narrow for all of them at their least ([`BESIDE_FROM`]: the smallest window at
+//! 150% and 200%), they are shown one at a time instead, chosen from a switch over them.
 
 use crate::evidence_ui::{self, json_tree, truncate};
 use crate::i18n::tr;
@@ -94,22 +98,49 @@ fn row_text(v: &Value) -> String {
     s.to_lowercase()
 }
 
+/// The rail of icons' width; it stays beside the rest in every window.
+const ICONS_WIDTH: f32 = 48.0;
+/// The list's least and most widths.
+const LIST_MIN: f32 = 200.0;
+const LIST_MAX: f32 = 520.0;
+/// The side panel's least and most widths.
+const SIDE_MIN: f32 = 240.0;
+const SIDE_MAX: f32 = 560.0;
+/// What the centre keeps, at the least, between the list and the side panel.
+const CENTRE_MIN: f32 = 240.0;
+/// The room the workbench needs for its panes side by side, each and the centre at their least;
+/// with less they are shown one at a time ([`one_at_a_time`]).
+pub const BESIDE_FROM: f32 = ICONS_WIDTH + LIST_MIN + SIDE_MIN + CENTRE_MIN;
+/// The room inside each pane, the same side by side and one at a time.
+const LIST_MARGIN: Margin = Margin { left: 4, right: 8, top: 10, bottom: 8 };
+const SIDE_MARGIN: Margin = Margin { left: 8, right: 10, top: 10, bottom: 8 };
+const CONSOLE_MARGIN: Margin = Margin { left: 8, right: 10, top: 4, bottom: 8 };
+
 pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
+    let room = ui.available_width();
+    let beside = room >= BESIDE_FROM;
     egui::Panel::left("wb-rail-icons")
-        .exact_size(48.0)
+        .exact_size(ICONS_WIDTH)
         .resizable(false)
         .frame(egui::Frame::new().fill(t.chrome).inner_margin(theme::pad::TIGHT))
-        .show(ui, |ui| rail_icons(app, ui));
+        .show(ui, |ui| rail_icons(app, ui, !beside));
+    if !beside {
+        return one_at_a_time(app, ui);
+    }
+    // Each pane as wide as it was made, but never so wide that what comes after it loses its
+    // least: the list leaves the side panel and the centre theirs, the side panel the centre's.
+    let list_most = (room - ICONS_WIDTH - SIDE_MIN - CENTRE_MIN).min(LIST_MAX);
     egui::Panel::left("wb-rail")
         .default_size(290.0)
-        .size_range(200.0..=520.0)
-        .frame(egui::Frame::new().fill(t.chrome).inner_margin(Margin { left: 4, right: 8, top: 10, bottom: 8 }))
+        .size_range(LIST_MIN..=list_most)
+        .frame(egui::Frame::new().fill(t.chrome).inner_margin(LIST_MARGIN))
         .show(ui, |ui| crate::guard_ui(ui, "rail", |ui| rail(app, ui)));
+    let side_most = (ui.available_width() - CENTRE_MIN).clamp(SIDE_MIN, SIDE_MAX);
     egui::Panel::right("wb-right")
         .default_size(330.0)
-        .size_range(240.0..=560.0)
-        .frame(egui::Frame::new().fill(t.chrome).inner_margin(Margin { left: 8, right: 10, top: 10, bottom: 8 }))
+        .size_range(SIDE_MIN..=side_most)
+        .frame(egui::Frame::new().fill(t.chrome).inner_margin(SIDE_MARGIN))
         .show(ui, |ui| crate::guard_ui(ui, "inspector", |ui| right(app, ui)));
     let mut open = app.state.bottom_open;
     // A new id: nobody could resize the old one, so its saved sizes were never anyone's choice.
@@ -117,8 +148,8 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         .resizable(true)
         .default_size(280.0)
         .size_range(120.0..=600.0)
-        .frame(egui::Frame::new().fill(t.chrome).inner_margin(Margin { left: 8, right: 10, top: 4, bottom: 8 }))
-        .show_collapsible(ui, &mut open, |ui| crate::guard_ui(ui, "bottom", |ui| bottom(app, ui)));
+        .frame(egui::Frame::new().fill(t.chrome).inner_margin(CONSOLE_MARGIN))
+        .show_collapsible(ui, &mut open, |ui| crate::guard_ui(ui, "bottom", |ui| bottom(app, ui, true)));
     app.state.bottom_open = open;
     widgets::name_resize_handle(ui, "wb-rail", &tr("Resize the list"));
     widgets::name_resize_handle(ui, "wb-right", &tr("Resize the side panel"));
@@ -138,32 +169,107 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         .show(ui, |ui| crate::guard_ui(ui, "centre", |ui| center(app, ui)));
 }
 
-fn rail_icons(app: &mut CraftApp, ui: &mut Ui) {
-    ui.vertical_centered(|ui| {
-        for k in RailKind::ALL {
-            let on = app.state.rail == k;
-            if icons::button(ui, k.icon(), theme::ControlSize::Medium, on, k.title()).clicked() && !on {
+/// A window too narrow for the panes side by side: one at a time, the rest of the width each,
+/// chosen from a switch over them; the rail of icons stays beside them.
+fn one_at_a_time(app: &mut CraftApp, ui: &mut Ui) {
+    use crate::state::WorkbenchPane;
+    let t = Tokens::get(ui.ctx());
+    egui::Panel::top("wb-pane-switch").resizable(false).frame(egui::Frame::new().fill(t.chrome).inner_margin(SIDE_MARGIN)).show(ui, |ui| pane_switch(app, ui));
+    let pane = app.state.workbench_pane;
+    let (fill, margin) = match pane {
+        WorkbenchPane::List => (t.chrome, LIST_MARGIN),
+        WorkbenchPane::View => (t.canvas, Margin::ZERO),
+        WorkbenchPane::Details => (t.chrome, SIDE_MARGIN),
+        WorkbenchPane::Console => (t.chrome, CONSOLE_MARGIN),
+    };
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(fill).inner_margin(margin)).show(ui, |ui| match pane {
+        WorkbenchPane::List => crate::guard_ui(ui, "rail", |ui| rail(app, ui)),
+        WorkbenchPane::View => crate::guard_ui(ui, "centre", |ui| center(app, ui)),
+        WorkbenchPane::Details => crate::guard_ui(ui, "inspector", |ui| right(app, ui)),
+        // The console is a pane like the others here: nothing to hide it into.
+        WorkbenchPane::Console => crate::guard_ui(ui, "bottom", |ui| bottom(app, ui, false)),
+    });
+}
+
+/// The switch between the panes shown one at a time: their names, or with too little room for
+/// those, their icons (each still named, and its name its tooltip).
+fn pane_switch(app: &mut CraftApp, ui: &mut Ui) {
+    use crate::state::WorkbenchPane;
+    let size = theme::ControlSize::Small;
+    let titles: Vec<&str> = WorkbenchPane::ALL.iter().map(|p| p.title()).collect();
+    let selected = WorkbenchPane::ALL.iter().position(|p| *p == app.state.workbench_pane).unwrap_or(0);
+    let picked = if widgets::segmented_width(ui, &titles, size) <= ui.available_width() {
+        // `titles`, written out so the catalogs' check sees them (a smoke test finds each
+        // segment by its pane's title).
+        widgets::segmented(ui, &["List", "View", "Details", "Console"], selected, size)
+    } else {
+        let segments: Vec<widgets::Segment> = WorkbenchPane::ALL.iter().map(|p| widgets::Segment { icon: Some(p.icon()), label: p.title() }).collect();
+        widgets::segmented_icons_only(ui, &segments, selected, size, &[])
+    };
+    if let Some(pane) = picked.and_then(|i| WorkbenchPane::ALL.get(i)) {
+        app.state.workbench_pane = *pane;
+    }
+}
+
+/// The rail of icons: the lists, and at its foot the palette and the projects. In a window too
+/// short for all of them they are one under another and scroll; `narrow`, a list's icon also
+/// brings the list into view, the panes being shown one at a time.
+fn rail_icons(app: &mut CraftApp, ui: &mut Ui, narrow: bool) {
+    let size = theme::ControlSize::Medium;
+    let pitch = size.height() + theme::space::XXS + ui.spacing().item_spacing.y;
+    let needed = (RailKind::ALL.len() + 2) as f32 * pitch;
+    if ui.available_height() >= needed {
+        ui.vertical_centered(|ui| {
+            rail_kinds(app, ui, narrow);
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| rail_foot(app, ui));
+        });
+        return;
+    }
+    // The scroll bar goes in the rail's right margin, the icons keeping their place and width:
+    // each icon's own room inside its target keeps it clear of the bar.
+    let mut room = ui.max_rect();
+    room.max.x += f32::from(theme::pad::TIGHT.right);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+        ui.spacing_mut().scroll = theme::scroll_style_beside_inset();
+        egui::ScrollArea::vertical().named(tr("Lists")).show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                rail_kinds(app, ui, narrow);
+                rail_foot(app, ui);
+            });
+        });
+    });
+}
+
+fn rail_kinds(app: &mut CraftApp, ui: &mut Ui, narrow: bool) {
+    for k in RailKind::ALL {
+        let on = app.state.rail == k;
+        if icons::button(ui, k.icon(), theme::ControlSize::Medium, on, k.title()).clicked() {
+            if narrow {
+                app.state.workbench_pane = crate::state::WorkbenchPane::List;
+            }
+            if !on {
                 app.state.rail = k;
                 app.state.rail_filter.clear();
                 app.ensure_rail_loaded();
             }
-            ui.add_space(theme::space::XXS);
         }
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-            if icons::button(ui, "search", theme::ControlSize::Medium, app.state.palette.open, "Command palette (Ctrl/⌘ K)").clicked() {
-                app.state.palette.open = true;
-            }
-            // Projects and their builds; a dot when one needs an answer.
-            let r = icons::button(ui, "hammer", theme::ControlSize::Medium, false, "Projects and builds");
-            if !app.asking.is_empty() {
-                let t = Tokens::get(ui.ctx());
-                ui.painter().circle_filled(r.rect.right_top() + egui::vec2(-7.0, 7.0), 4.5, t.warning);
-            }
-            if r.clicked() {
-                app.state.screen = if app.workspace.is_some() { crate::state::Screen::Project } else { crate::state::Screen::Home };
-            }
-        });
-    });
+        ui.add_space(theme::space::XXS);
+    }
+}
+
+fn rail_foot(app: &mut CraftApp, ui: &mut Ui) {
+    if icons::button(ui, "search", theme::ControlSize::Medium, app.state.palette.open, "Command palette (Ctrl/⌘ K)").clicked() {
+        app.state.palette.open = true;
+    }
+    // Projects and their builds; a dot when one needs an answer.
+    let r = icons::button(ui, "hammer", theme::ControlSize::Medium, false, "Projects and builds");
+    if !app.asking.is_empty() {
+        let t = Tokens::get(ui.ctx());
+        ui.painter().circle_filled(r.rect.right_top() + egui::vec2(-7.0, 7.0), 4.5, t.warning);
+    }
+    if r.clicked() {
+        app.state.screen = if app.workspace.is_some() { crate::state::Screen::Project } else { crate::state::Screen::Home };
+    }
 }
 
 fn panel_title(ui: &mut Ui, title: &str, count: Option<usize>) {
@@ -1062,7 +1168,8 @@ fn status_line(app: &CraftApp, ui: &mut Ui) {
     ui.add(egui::Label::new(RichText::new(text).color(t.text_faint).size(theme::CAPTION)).truncate());
 }
 
-fn bottom(app: &mut CraftApp, ui: &mut Ui) {
+/// The console; `hideable`, with the button that folds it down to its status line.
+fn bottom(app: &mut CraftApp, ui: &mut Ui, hideable: bool) {
     let t = Tokens::get(ui.ctx());
     ui.horizontal(|ui| {
         let n_jobs = app.jobs.running().filter(|j| j.visible).count();
@@ -1082,7 +1189,7 @@ fn bottom(app: &mut CraftApp, ui: &mut Ui) {
             app.state.bottom = kinds.get(i).copied().unwrap_or_default();
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if icons::button(ui, "chevron-down", theme::ControlSize::Small, false, "Hide the console").clicked() {
+            if hideable && icons::button(ui, "chevron-down", theme::ControlSize::Small, false, "Hide the console").clicked() {
                 app.state.bottom_open = false;
             }
             status_line(app, ui);
