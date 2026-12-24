@@ -577,3 +577,5 @@ Table
 Findings
 Options
 Approvals: {n} changed
+Lists
+Console

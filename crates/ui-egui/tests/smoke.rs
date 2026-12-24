@@ -642,6 +642,143 @@ fn the_widest_dialogs_fit_the_smallest_window_at_200_percent() {
     }
 }
 
+/// The smallest window at 200% is too narrow for the workbench's panes side by side (its right
+/// pane ran past the window): they are shown one at a time. Each pane's switch is inside the
+/// window, named, says whether it is the one shown, and shows its pane, by pointer and by
+/// keyboard; what the pane shows is inside the window too. Every icon on the rail, the palette's
+/// and the projects' at its foot included, can be scrolled into the window, and a list's icon
+/// shows its list.
+#[test]
+fn the_workbench_shows_its_panes_one_at_a_time_in_the_smallest_window_at_200_percent() {
+    use craft_anything_ui_egui::state::WorkbenchPane;
+    use egui::accesskit::Role;
+    let mut h = smallest(Mode::Experienced, 2.0);
+    let view = h.ctx.content_rect();
+    let bar = craft_anything_ui_egui::titlebar::HEIGHT;
+    // What a pane shows, by a part only it has.
+    let anchor = |pane: WorkbenchPane| match pane {
+        WorkbenchPane::List => (Role::TextInput, None),
+        WorkbenchPane::View => (Role::Button, Some("Pseudo-C")),
+        WorkbenchPane::Details => (Role::Button, Some("Inspector")),
+        WorkbenchPane::Console => (Role::Button, Some("Agent")),
+    };
+    for (i, pane) in WorkbenchPane::ALL.into_iter().enumerate() {
+        let switch = h.get_by_role_and_label(Role::Button, pane.title()).rect();
+        assert!(view.contains_rect(switch) && switch.top() >= bar, "{pane:?}'s switch at {switch:?} is inside {view:?}, under the title bar");
+        // Every other one by pointer, the rest by keyboard.
+        if i % 2 == 0 {
+            h.get_by_role_and_label(Role::Button, pane.title()).click();
+        } else {
+            h.get_by_role_and_label(Role::Button, pane.title()).focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+        }
+        h.run_steps(4);
+        assert_eq!(h.state().state.workbench_pane, pane, "its switch shows {pane:?}");
+        for other in WorkbenchPane::ALL {
+            let said = h.get_by_role_and_label(Role::Button, other.title()).accesskit_node().toggled();
+            let want = if other == pane { egui::accesskit::Toggled::True } else { egui::accesskit::Toggled::False };
+            assert_eq!(said, Some(want), "{other:?}'s switch says whether it is the one shown, with {pane:?} shown");
+        }
+        let (role, label) = anchor(pane);
+        let part = h
+            .query_all_by(|n| n.role() == role && label.is_none_or(|l| n.label().as_deref() == Some(l)))
+            .map(|n| n.rect())
+            .find(|r| r.top() > switch.bottom())
+            .unwrap_or_else(|| panic!("{pane:?} shows its {role:?} {label:?}"));
+        assert!(view.contains_rect(part), "{pane:?}'s {label:?} at {part:?} is inside {view:?}");
+    }
+    // The rail's icons are taller than the window: each scrolls into it.
+    let mut icons: Vec<String> = RailKind::ALL.iter().map(|k| k.title().to_string()).collect();
+    icons.extend(["Projects and builds".to_string(), "Command palette (Ctrl/⌘ K)".to_string()]);
+    for label in &icons {
+        h.get_by_role_and_label(Role::Button, label).scroll_to_me();
+        h.run_steps(3);
+        let rect = h.get_by_role_and_label(Role::Button, label).rect();
+        assert!(view.contains_rect(rect) && rect.top() >= bar, "the rail's {label} at {rect:?} scrolls into {view:?}");
+    }
+    // A list's icon, by pointer, shows the list.
+    h.get_by_role_and_label(Role::Button, "Details").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, RailKind::Strings.title()).scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, RailKind::Strings.title()).click();
+    h.run_steps(3);
+    assert_eq!(h.state().state.rail, RailKind::Strings, "the icon chose its list");
+    assert_eq!(h.state().state.workbench_pane, WorkbenchPane::List, "and showed it");
+}
+
+/// In the smallest window at 100% the workbench's panes are side by side, and the centre between
+/// them keeps a readable width: the list and the side panel at their usual widths squeezed it to a
+/// sliver. In the side panel, narrower for it, an evidence row's operation never runs into how
+/// sure it is.
+#[test]
+fn the_workbench_centre_keeps_its_room_in_the_smallest_window() {
+    use egui::accesskit::Role;
+    let mut h = harness_sized(egui::vec2(760.0, 520.0), || {
+        let mut a = demo::app(demo::engine(Mode::Experienced, true));
+        demo::fill_workbench(&mut a);
+        a.state.right = craft_anything_ui_egui::state::RightTab::Evidence;
+        a
+    });
+    h.run_steps(4);
+    let view = h.ctx.content_rect();
+    assert!(h.query_by_role_and_label(Role::Button, "List").is_none(), "side by side, no switch between the panes");
+    let list = h.get_by_role_and_label(Role::Splitter, "Resize the list").rect().center().x;
+    let side = h.get_by_role_and_label(Role::Splitter, "Resize the side panel").rect().center().x;
+    assert!(side < view.right(), "the side panel starts inside the window, at {side}");
+    assert!(side - list >= view.width() / 4.0, "the centre between the list ({list}) and the side panel ({side}) keeps a quarter of {view:?}");
+    let words: Vec<(String, egui::Rect)> = h
+        .query_all_by(|n| n.role() == Role::Label)
+        .map(|n| (n.accesskit_node().value().unwrap_or_default().to_string(), n.rect()))
+        .filter(|(_, r)| r.left() > side)
+        .collect();
+    assert!(words.iter().any(|(w, _)| w == "Worked it out"), "the ledger's rows are shown: {words:?}");
+    for (i, (a, ra)) in words.iter().enumerate() {
+        for (b, rb) in &words[i + 1..] {
+            assert!(!overlap(*ra, *rb), "{a} {ra:?} is drawn over {b} {rb:?} in the side panel");
+        }
+    }
+}
+
+/// In the palette no row's title is drawn over its keys or its tag: at 100% and at 200% in the
+/// smallest window, for every command (the longest, and those with two-step keys, included) and
+/// tool. A title cut short keeps its whole words as its name and says them in its tooltip; the keys
+/// stay whole, inside the row.
+#[test]
+fn a_palette_rows_title_never_runs_into_its_keys() {
+    use craft_anything_ui_egui::commands::COMMANDS;
+    let longest = COMMANDS.iter().filter(|c| c.palette && !c.keys.is_empty()).max_by_key(|c| c.label.len()).expect("a command with keys").label;
+    for (size, zoom) in [(egui::vec2(1280.0, 820.0), 1.0), (egui::vec2(760.0, 520.0), 2.0)] {
+        let mut h = harness_sized(size, || demo::app(demo::engine(Mode::Experienced, true)));
+        h.ctx.set_zoom_factor(zoom);
+        h.run_steps(3);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+        h.run_steps(3);
+        let view = h.ctx.content_rect();
+        let rows = craft_anything_ui_egui::palette::rows(&h.ctx);
+        let case = format!("{size:?} at {zoom}x");
+        assert!(rows.iter().any(|r| r.name == longest && r.keys.is_some()), "{longest} is listed with its keys, {case}");
+        assert!(rows.iter().any(|r| r.keys.is_none()), "a tool with no keys is listed, {case}");
+        for row in &rows {
+            assert!(!overlap(row.title, row.tag), "{}'s title {:?} is over its tag {:?}, {case}", row.name, row.title, row.tag);
+            if let Some(keys) = row.keys {
+                assert!(!overlap(row.title, keys), "{}'s title {:?} runs into its keys {keys:?}, {case}", row.name, row.title);
+                assert!(!overlap(keys, row.tag) && keys.left() > row.title.left(), "{}'s keys {keys:?} are whole, before its tag, {case}", row.name);
+            }
+            assert!(row.tag.right() <= view.right(), "{}'s tag {:?} is inside {view:?}, {case}", row.name, row.tag);
+        }
+        if zoom > 1.0 {
+            // At 200% the longest titles are cut short; such a row is still found by its whole words.
+            let cut = rows.iter().find(|r| r.cut && r.keys.is_some()).unwrap_or_else(|| panic!("a title with keys is cut short, {case}"));
+            assert!(h.query_by_label(&cut.name).is_some(), "{}, cut short, keeps its whole words as its name, {case}", cut.name);
+        }
+        // The palette ends inside the window: its list is no taller than the window leaves it.
+        let hint = h.get_by_label("↑↓ to move · Enter to run · Esc to close").rect();
+        assert!(view.contains_rect(hint), "the palette's hint at {hint:?} is inside {view:?}, {case}");
+    }
+}
+
 /// "Extracted by" on Make: an original game in Deep mode offers the app's extractor there, among
 /// the AIs reached over their API that can start (a local server needs no key; a hosted AI without
 /// its key isn't offered), and picking one sets the same role as Settings → AI.

@@ -214,9 +214,17 @@ pub fn ledger_row(ui: &mut Ui, e: &Evidence, selected: bool) -> bool {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
                 ui.painter().circle_filled(r.center(), 3.5, col);
-                ui.label(RichText::new(nice_operation(&e.operation)).font(theme::medium(theme::CAPTION)));
+                // How sure stays whole at the right; the operation gets the rest, cut short with
+                // an ellipsis (its whole words in its tooltip) in a narrow side panel.
+                let sure = tr(crate::theme::confidence_label(Some(e.confidence)));
+                let sure_w = ui.painter().layout_no_wrap(sure.clone(), egui::FontId::proportional(theme::TINY), col).size().x;
+                let room = (ui.available_width() - sure_w - ui.spacing().item_spacing.x).max(0.0);
+                ui.scope(|ui| {
+                    ui.set_max_width(room);
+                    ui.add(egui::Label::new(RichText::new(nice_operation(&e.operation)).font(theme::medium(theme::CAPTION))).truncate());
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(tr(crate::theme::confidence_label(Some(e.confidence)))).size(theme::TINY).color(col));
+                    ui.label(RichText::new(sure).size(theme::TINY).color(col));
                 });
             });
             ui.add(
