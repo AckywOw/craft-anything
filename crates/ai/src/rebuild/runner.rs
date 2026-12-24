@@ -485,8 +485,7 @@ fn wait_started(launched: &Launched, inbox: &Path, log: &Path, limit: Duration) 
             return Ok(());
         }
         if let Some(ended) = ended {
-            // It ran and finished well before we looked (it removes its record as it ends).
-            if ended.code == Some(0) {
+            if began_before_ending(ended.code) {
                 return Ok(());
             }
             let code = ended.code.map_or_else(|| "it was stopped".to_string(), |c| format!("exit code {c}"));
@@ -499,6 +498,17 @@ fn wait_started(launched: &Launched, inbox: &Path, log: &Path, limit: Duration) 
         }
         std::thread::sleep(POLL);
     }
+}
+
+/// A runner that ended without a started record or a `run-error.json` (both looked at first),
+/// with exit `code`: did its build begin? It removes its started record as its run ends, so a
+/// build that began and ended between two looks leaves only its exit code. `rebuild-run` exits 0
+/// (finished or paused) or 1 (stopped or failed) only once its run has begun, and that run has
+/// written a new event log, which says how it went. 3 (couldn't start, with its reason in
+/// `run-error.json`), a crash, 130 (a second interrupt ends it at once, begun or not) or no code
+/// at all (killed) aren't taken as begun: the event log there may still be an earlier run's.
+fn began_before_ending(code: Option<i32>) -> bool {
+    matches!(code, Some(0 | 1))
 }
 
 #[cfg(test)]
@@ -580,6 +590,30 @@ mod tests {
         assert!(read_started(&inbox).is_none());
         std::fs::write(inbox.join(ERROR_FILE), "{cut sh").unwrap();
         assert!(read_error(&inbox).unwrap().message.contains("couldn't be read"), "a broken record still says it failed");
+    }
+
+    fn shell(script: &str) -> Launch {
+        if cfg!(windows) { Launch::new("cmd").args(["/C", script]).hide_console() } else { Launch::new("sh").args(["-c", script]) }
+    }
+
+    /// A runner whose build began and failed before the first look leaves no started record, only
+    /// its exit code: the start still counts, so the run's own log says how it went and the
+    /// project's status it saved stands. One that couldn't start is still told apart.
+    #[test]
+    fn a_build_that_began_and_failed_between_two_looks_counts_as_started() {
+        let d = tempfile::tempdir().unwrap();
+        let (inbox, log) = (d.path().join("inbox"), d.path().join("run.log"));
+        std::fs::create_dir_all(&inbox).unwrap();
+        let ended = |code: u8| {
+            let l = shell(&format!("exit {code}")).log_to(&log).start_watched().unwrap();
+            l.wait_timeout(Duration::from_secs(20)).expect("it ended");
+            l
+        };
+        assert!(wait_started(&ended(1), &inbox, &log, Duration::from_secs(5)).is_ok(), "stopped or failed after it began");
+        let err = wait_started(&ended(3), &inbox, &log, Duration::from_secs(5)).unwrap_err();
+        assert!(err.message.contains("ended before the build started"), "{err:?}");
+        write_error(&inbox, &ToolError::invalid("No coding agent"));
+        assert_eq!(wait_started(&ended(1), &inbox, &log, Duration::from_secs(5)).unwrap_err().message, "No coding agent", "its own reason comes first");
     }
 
     #[test]
