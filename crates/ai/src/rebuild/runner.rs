@@ -47,8 +47,13 @@ pub const OUTPUT_LOG: &str = "run-output.log";
 /// In a staged copy's folder: held (shared) by every runner started from it and by [`spawn`] while
 /// it starts one, so a cleanup never removes a copy in use.
 pub const IN_USE: &str = "in-use.lock";
-/// How long [`spawn`] waits for the runner's build to start.
+/// How long [`spawn`] waits for the runner's build to start while the runner hasn't taken the
+/// project's build lock yet.
 pub const START_WAIT: Duration = Duration::from_secs(15);
+/// How long [`spawn`] waits once the runner holds the project's lock: between taking it and its
+/// build starting, the runner reads its keys, which can wait on a keychain prompt for its newly
+/// staged copy that someone has to answer. A runner that ends meanwhile is told at once.
+pub const START_WAIT_HOLDING: Duration = Duration::from_secs(10 * 60);
 const POLL: Duration = Duration::from_millis(100);
 
 /// The part of [`RunOptions`] that crosses to the runner process: everything but the kinds, the
@@ -425,7 +430,8 @@ pub fn hold_staged_copy() -> Option<InUse> {
 }
 
 /// Start a build of `ws` in a runner process that outlives this one, from a copy of `cli` staged
-/// under `staging`, and wait (up to [`START_WAIT`]) until its build has started. The runner uses
+/// under `staging`, and wait (up to [`START_WAIT`], or [`START_WAIT_HOLDING`] once the runner
+/// holds the project) until its build has started. The runner uses
 /// this process's config folder (and so its settings, and portable mode).
 ///
 /// Errors: another build holds the project; the runner couldn't start its build (its own message
@@ -471,7 +477,7 @@ pub fn spawn_in(cli: &Path, staging: &Path, ws: &Workspace, options: &RunnerOpti
     if !launched.outside_our_job() {
         log::info!("the build's runner ({}) is in this process's job: it ends if that job is stopped", launched.pid());
     }
-    let result = wait_started(&launched, &inbox, &log, START_WAIT);
+    let result = wait_started(&launched, &ws.root, &log, (START_WAIT, START_WAIT_HOLDING));
     if result.is_err() && launched.is_running() {
         launched.stop();
     }
@@ -479,9 +485,13 @@ pub fn spawn_in(cli: &Path, staging: &Path, ws: &Workspace, options: &RunnerOpti
     result.map(|()| launched)
 }
 
-/// Wait until `launched`'s build has started, it says why it couldn't, it ends, or `limit` passes.
-fn wait_started(launched: &Launched, inbox: &Path, log: &Path, limit: Duration) -> Result<(), ToolError> {
-    let deadline = Instant::now() + limit;
+/// Wait until `launched`'s build of the project at `root` has started, it says why it couldn't, or
+/// it ends. It's given up on (and stopped by the caller) once the first of `limits` passes while
+/// the project's build lock is free, or the second passes: a runner that holds the lock is past
+/// the steps that can only hang, and may be waiting on someone to answer a keychain prompt.
+fn wait_started(launched: &Launched, root: &Path, log: &Path, limits: (Duration, Duration)) -> Result<(), ToolError> {
+    let inbox = &root.join("inbox");
+    let began = Instant::now();
     loop {
         let ended = launched.ended();
         if let Some(e) = read_error(inbox) {
@@ -498,8 +508,9 @@ fn wait_started(launched: &Launched, inbox: &Path, log: &Path, limit: Duration) 
             return Err(ToolError::internal(format!("The build's runner ended before the build started ({code})."))
                 .with_remediation(format!("What it printed is in {}.", log.display())));
         }
-        if Instant::now() >= deadline {
-            return Err(ToolError::new(ErrorCode::TimedOut, format!("The build's runner didn't start the build within {} s.", limit.as_secs()))
+        let waited = began.elapsed();
+        if waited >= limits.1 || (waited >= limits.0 && !build_lock::held(root)) {
+            return Err(ToolError::new(ErrorCode::TimedOut, format!("The build's runner didn't start the build within {} s.", waited.as_secs()))
                 .with_remediation(format!("What it printed is in {}. Try again; if it happens again, report it with that file.", log.display())));
         }
         std::thread::sleep(POLL);
@@ -615,11 +626,33 @@ mod tests {
             l.wait_timeout(Duration::from_secs(20)).expect("it ended");
             l
         };
-        assert!(wait_started(&ended(1), &inbox, &log, Duration::from_secs(5)).is_ok(), "stopped or failed after it began");
-        let err = wait_started(&ended(3), &inbox, &log, Duration::from_secs(5)).unwrap_err();
+        let limits = (Duration::from_secs(5), Duration::from_secs(5));
+        assert!(wait_started(&ended(1), d.path(), &log, limits).is_ok(), "stopped or failed after it began");
+        let err = wait_started(&ended(3), d.path(), &log, limits).unwrap_err();
         assert!(err.message.contains("ended before the build started"), "{err:?}");
         write_error(&inbox, &ToolError::invalid("No coding agent"));
-        assert_eq!(wait_started(&ended(1), &inbox, &log, Duration::from_secs(5)).unwrap_err().message, "No coding agent", "its own reason comes first");
+        assert_eq!(wait_started(&ended(1), d.path(), &log, limits).unwrap_err().message, "No coding agent", "its own reason comes first");
+    }
+
+    /// A runner still starting its build once the first limit has passed isn't given up on while
+    /// it holds the project's lock (it may be waiting on a keychain prompt); one that doesn't hold
+    /// it is.
+    #[test]
+    fn a_runner_holding_the_project_is_not_given_up_on_at_the_first_limit() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Notes", "A notes page", craft_anything_engine::workspace::TargetRef::None).unwrap();
+        let log = d.path().join("run.log");
+        let slow = if cfg!(windows) { "ping -n 60 127.0.0.1 > nul" } else { "sleep 60" };
+        let runner = std::sync::Arc::new(shell(slow).log_to(&log).start_watched().unwrap());
+        let lock = build_lock::BuildLock::take(&ws).unwrap().expect("free");
+        let (r, root, l) = (runner.clone(), ws.root.clone(), log.clone());
+        let waiting = std::thread::spawn(move || wait_started(&r, &root, &l, (Duration::from_millis(100), Duration::from_secs(120))));
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(!waiting.is_finished(), "still waiting past the first limit while the project is held");
+        drop(lock);
+        let err = waiting.join().unwrap().unwrap_err();
+        assert_eq!(err.code, ErrorCode::TimedOut, "given up once the project isn't held: {err:?}");
+        runner.stop();
     }
 
     #[test]
