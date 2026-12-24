@@ -3211,8 +3211,7 @@ branch and merged into that one after review and green checks.
       switch (List, View, Details, Console) when they don't fit side by side, its rail of icons
       scrolls, and side by side the centre keeps a readable width; a long palette row is cut
       short before its keys, which stay whole, and the palette fits a short window; an evidence
-      row's operation no longer runs into how sure it is — branch
-      `bugfix/r2.14-small-window-leftovers`
+      row's operation no longer runs into how sure it is — #3289
 - [ ] At 200%, a project's conversation and prompt box are wider than the room they have: in the
       smallest window their right edge runs under the folded side panel's tab (a work card's time
       is cut off), and at 1440 x 900 with the side panel beside them their lines and the prompt
