@@ -329,6 +329,7 @@ mod tests {
             pictures: note.pictures.clone(),
             questions: Vec::new(),
             added,
+            filed: true,
         });
         hand_over(&dir, 7, &note.text, Some(&note)).unwrap();
         hand_over(&dir, 8, &note.text, Some(&note)).unwrap();

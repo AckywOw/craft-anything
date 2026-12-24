@@ -352,10 +352,12 @@ impl Control {
         }
         let dir = notes::notes_dir(&root.join("inbox"));
         // Read the folder without holding the notes, which the screen reads while drawing.
-        let theirs: Vec<u64> = notes.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|n| n.id).filter(|id| notes::is_foreign(*id)).collect();
-        // A follower's note whose file went before the builder read it was taken back. (The run
-        // takes a note out of this list before it removes the note's files.)
-        let gone: HashSet<u64> = theirs.into_iter().filter(|id| !notes::is_waiting(&dir, *id) && !notes::was_read(&dir, *id)).collect();
+        let filed: Vec<Note> = notes.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|n| n.filed).cloned().collect();
+        // A note whose file went before the builder read it was taken back, by whichever window
+        // follows the run, whoever added it: one from a follower, or one this run added itself
+        // or carried over from an earlier run. (The run takes a note out of this list before it
+        // removes the note's files.)
+        let gone: HashSet<u64> = filed.iter().filter(|n| n.taken_back(&dir)).map(|n| n.id).collect();
         let new: Vec<notes::Waiting> = notes::waiting(&dir).into_iter().filter(|w| notes::is_foreign(w.id) && !self.adopted.contains(&w.id)).collect();
         if gone.is_empty() && new.is_empty() {
             return;
@@ -831,6 +833,7 @@ fn waiting_note(w: notes::Waiting) -> Note {
         pictures: w.left.pictures,
         questions: w.questions,
         added: w.left.added.unwrap_or(std::time::UNIX_EPOCH),
+        filed: true,
     }
 }
 

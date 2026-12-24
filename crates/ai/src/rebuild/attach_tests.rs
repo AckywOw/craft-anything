@@ -196,6 +196,26 @@ fn a_note_from_a_follower_waits_for_the_runs_builder_and_can_be_taken_back() {
     assert!(!notes::is_waiting(&dir, left), "taken, so no other run sends it too");
 }
 
+/// A note the run itself holds (one an earlier run left, waiting again under the run's own small
+/// id) can be taken back from a window following the run, and then it isn't the run's to send.
+#[test]
+fn a_runs_own_note_taken_back_from_a_follower_leaves_the_run() {
+    let (_d, ws) = project();
+    let mut owner = Owner::start(&ws, "Make it blue").unwrap();
+    let dir = notes::notes_dir(&ws.inbox_dir());
+    let left = notes::Left { text: "and a dark mode".into(), shown: "and a dark mode".into(), pictures: Vec::new(), added: None };
+    notes::hand_over(&dir, 1, &left.text, Some(&left)).unwrap();
+    let mine = Note { id: 1, text: left.text.clone(), shown: left.shown.clone(), pictures: Vec::new(), questions: Vec::new(), added: std::time::UNIX_EPOCH, filed: true };
+    assert!(!notes::is_foreign(mine.id), "the run's own id");
+    owner.notes.lock().unwrap().push(mine);
+    let run = RebuildRun::attach(&ws, Wake::default()).unwrap();
+    wait_for("the follower sees it waiting", || run.waiting().iter().any(|n| n.id == 1));
+    assert!(run.unsend(1).is_some(), "taken back from the follower");
+    owner.look();
+    assert!(owner.waiting().is_empty(), "the run doesn't keep it to send after its turn");
+    owner.finish(true, "Ready.", false);
+}
+
 #[test]
 fn an_answer_given_while_following_is_recorded_by_the_run() {
     let (_d, ws) = project();

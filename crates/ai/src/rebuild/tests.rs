@@ -570,6 +570,7 @@ fn notes_added_while_it_works_reach_the_agent_at_its_next_step() {
         pictures: Vec::new(),
         questions: Vec::new(),
         added: std::time::SystemTime::now(),
+        filed: false,
     };
     // A note left waiting when the person pressed Stop was asked before it: Ghidra stays off.
     notes.lock().unwrap().push(note(9, "Older"));
@@ -592,6 +593,54 @@ fn notes_added_while_it_works_reach_the_agent_at_its_next_step() {
     let shown: Vec<_> = events.iter().filter_map(|e| if let RunEvent::Note { shown, .. } = e { Some(shown.as_str()) } else { None }).collect();
     assert_eq!(shown, ["Make it faster", "A blue sky"]);
     assert!(matches!(events.last(), Some(RunEvent::Step { text, .. }) if text == "Reading what you added…"));
+}
+
+/// A note of the run's own whose file was taken back (from a window following the run) isn't
+/// sent after the turn; one whose file was never written waits only in memory and still goes.
+#[test]
+fn a_note_taken_back_elsewhere_is_not_sent_after_the_turn() {
+    let d = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::create(d.path(), "x", "Copy this game", TargetRef::None).unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let notes: Arc<Mutex<Vec<Note>>> = Arc::default();
+    let w = Worker {
+        wake: Default::default(),
+        engine: Arc::new(Engine::new(craft_anything_engine::testing::session())),
+        tx,
+        stop: CancelToken::default(),
+        preview: Arc::default(),
+        seen: HashSet::new(),
+        inbox: Inbox::new(ws.inbox_dir()),
+        editor: None,
+        notes: notes.clone(),
+        feed: Arc::new(Mutex::new(feed::FeedLog::open(&ws))),
+        keys: crate::KeyStore::file_only(ws.root.join("keys.toml")),
+        kept_checks: Mutex::default(),
+        watch: None,
+        paused_for_nobody: false,
+        assets: false,
+        usage: None,
+        self_check: None,
+        reset_progress_after_notes: false,
+        taken_in_turn: Vec::new(),
+    };
+    let note = |id, text: &str, filed| Note {
+        id,
+        text: text.into(),
+        shown: text.into(),
+        pictures: Vec::new(),
+        questions: Vec::new(),
+        added: std::time::SystemTime::now(),
+        filed,
+    };
+    let dir = notes::notes_dir(&ws.inbox_dir());
+    notes::hand_over(&dir, 1, "make it red", None).unwrap();
+    notes::hand_over(&dir, 2, "make it green", None).unwrap();
+    assert!(notes::take_back(&dir, 1), "taken back by a follower before the builder read it");
+    notes.lock().unwrap().extend([note(1, "make it red", true), note(2, "make it green", true), note(3, "make it blue", false)]);
+    let (prompt, _) = w.added(&mut ws, true, true).unwrap();
+    assert!(!prompt.contains("make it red"), "a note taken back isn't sent: {prompt}");
+    assert!(prompt.contains("make it green") && prompt.contains("make it blue"), "the others are: {prompt}");
 }
 
 /// #857: a note handed over by a coding agent's tool hook never sees the after-turn message, so
@@ -2730,7 +2779,7 @@ mod picking_up_a_build {
         use crate::model::{Block, ChatModel, Delta, Stop, StopReason, TurnRequest, TurnResult};
         type Notes = Arc<Mutex<Vec<Note>>>;
         fn note(text: &str) -> Note {
-            Note { id: 42, text: text.into(), shown: text.into(), pictures: Vec::new(), questions: Vec::new(), added: std::time::SystemTime::now() }
+            Note { id: 42, text: text.into(), shown: text.into(), pictures: Vec::new(), questions: Vec::new(), added: std::time::SystemTime::now(), filed: false }
         }
         struct NoteModel {
             script: Scripted,
@@ -4566,6 +4615,7 @@ fn a_note_the_builder_took_at_a_step_joins_the_feed_and_isnt_sent_again() {
                 pictures: Vec::new(),
                 questions: vec![asked],
                 added: std::time::SystemTime::now() + Duration::from_secs(1),
+                filed: true,
             },
             Note {
                 id: 2,
@@ -4574,6 +4624,7 @@ fn a_note_the_builder_took_at_a_step_joins_the_feed_and_isnt_sent_again() {
                 pictures: Vec::new(),
                 questions: Vec::new(),
                 added: std::time::SystemTime::now() + Duration::from_secs(1),
+                filed: true,
             },
         ])),
         feed: Arc::new(Mutex::new(feed::FeedLog::open(&ws))),

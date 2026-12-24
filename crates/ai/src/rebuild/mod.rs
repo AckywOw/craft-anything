@@ -215,6 +215,18 @@ pub struct Note {
     pub questions: Vec<AskedQuestion>,
     /// When the person added it: a note from before they stopped Ghidra doesn't start it again.
     pub added: std::time::SystemTime,
+    /// It waits in a file of its own in the project's notes folder (its hand-over file was
+    /// written). Anyone following the build can take such a note back by removing that file, so
+    /// once the file has gone without the builder reading it, the note is no longer the run's to
+    /// send. A note whose file couldn't be written waits only here, and still goes after the turn.
+    pub filed: bool,
+}
+
+impl Note {
+    /// It was taken back elsewhere: its file in `dir` went before the builder read it.
+    fn taken_back(&self, dir: &Path) -> bool {
+        self.filed && !notes::is_waiting(dir, self.id) && !notes::was_read(dir, self.id)
+    }
 }
 
 /// The note text with the latest Just-ask answers this mode may show. `skip` holds answers an
@@ -535,10 +547,14 @@ impl RebuildRun {
         // The in-memory note keeps the raw text: if a later run takes it, that run filters the
         // answers by its own mode instead of inheriting this run's.
         let left = notes::Left { text: text.clone(), shown: shown.clone(), pictures: pictures.clone(), added: Some(added) };
-        if let Err(e) = notes::hand_over_carrying(&dir, id, &file_text, Some(&left), &questions) {
-            log::warn!("A note waits for the builder's turn to end: {}", e.message);
-        }
-        self.notes.lock().unwrap_or_else(PoisonError::into_inner).push(Note { id, text, shown, pictures, questions, added });
+        let filed = match notes::hand_over_carrying(&dir, id, &file_text, Some(&left), &questions) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("A note waits for the builder's turn to end: {}", e.message);
+                false
+            }
+        };
+        self.notes.lock().unwrap_or_else(PoisonError::into_inner).push(Note { id, text, shown, pictures, questions, added, filed });
         id
     }
 
@@ -901,9 +917,9 @@ impl Worker {
         }
         // They go in this message, so no hook hands them over again.
         let dir = notes::notes_dir(&ws.inbox_dir());
-        // A note from another process is the run's only once it takes the file, as the hook
-        // does: one taken back there just before isn't sent.
-        notes.retain(|n| !notes::is_foreign(n.id) || notes::take_for_builder(&dir, n.id));
+        // A note with a file is the run's only once it takes the file, as the hook does: one
+        // taken back just before (from another window, whoever added it) isn't sent.
+        notes.retain(|n| !n.filed || notes::take_for_builder(&dir, n.id));
         for n in &notes {
             notes::forget(&dir, n.id);
         }
@@ -1703,6 +1719,8 @@ impl Worker {
         {
             log::warn!("couldn't record that the builder's lost conversation was told questions: {}", e.message);
         }
+        // Their files went when the builder took them: they wait here alone now.
+        let taken = taken.into_iter().map(|n| Note { filed: false, ..n });
         self.notes.lock().unwrap_or_else(PoisonError::into_inner).splice(0..0, taken);
         e
     }
