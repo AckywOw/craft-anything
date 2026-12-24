@@ -141,9 +141,13 @@ pub fn words(e: &Estimate, kind: MadeKind, builder: Option<&str>) -> Words {
 
 fn cost(f: &Found) -> Cost {
     let Some(c) = f.cost else { return Cost::Unknown(tr("Cost not known: these builds didn't report a price.")) };
-    let range = usage::cost_range_words(c.low_usd, c.high_usd);
     let estimate = matches!(f.cost_kind, Some(CostKind::Estimate | CostKind::PartEstimate));
-    let words = if estimate { trf("{cost} (estimate)", &[("cost", &range)]) } else { range };
+    // Called an estimate, it doesn't also say "about".
+    let words = if estimate {
+        trf("{cost} (estimate)", &[("cost", &usage::estimate_range_words(c.low_usd, c.high_usd))])
+    } else {
+        usage::cost_range_words(c.low_usd, c.high_usd)
+    };
     let mut hover = Vec::new();
     if estimate {
         hover.push(tr(usage::ESTIMATE_NOTE));

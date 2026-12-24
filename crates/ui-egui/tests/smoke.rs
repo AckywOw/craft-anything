@@ -2438,7 +2438,9 @@ fn make_estimates_a_build_from_earlier_builds_and_follows_the_choices() {
     settle(&mut h);
     let website = estimate_line(&h).expect("an estimate for a website");
     assert_ne!(website, fresh, "another kind, another estimate");
-    assert!(label_with(&h, "about $").is_some(), "the websites reported a cost");
+    // The agent's own figure: called an estimate, and so not also "about".
+    let cost = label_with(&h, "(estimate)").expect("the websites reported a cost");
+    assert!(cost.contains('$') && !cost.contains("about"), "{cost}");
     // Left on Automatic, it asks for the AI Automatic builds with (Claude): the website the person
     // had Claude build and the one Automatic built with Claude, not Codex's.
     assert!(h.state().state.make.ai.is_none(), "Make is on Automatic");
@@ -4818,9 +4820,11 @@ fn a_projects_saved_time_and_ai_use_show_beside_it_and_the_session_total_in_the_
     h.get_by_label("AI cost (estimate)");
     h.get_by_label("The coding agent's estimate at API prices, not your bill. A subscription isn't charged this.");
     h.get_by_label("1.2M");
-    // The project's row and the title bar's session total.
-    h.get_by_label("about $3.21");
-    h.get_by_label("about $3.21 (estimate)");
+    // The project's row and the title bar's session total. Called an estimate, neither also says
+    // "about".
+    h.get_by_label("$3.21");
+    h.get_by_label("$3.21 (estimate)");
+    assert!(h.query_all_by_label_contains("about $").next().is_none(), "an estimate is called one once, not also \"about\"");
 }
 
 /// #941: the plan's usage limits the builder reported show beside time, tokens and cost, and an
@@ -4882,7 +4886,7 @@ fn a_big_cost_doesnt_paint_over_its_caption() {
     });
     h.run_steps(3);
     let caption = h.get_by_label("AI cost (estimate)").rect();
-    let value = h.get_by_label("about $13021.36").rect();
+    let value = h.get_by_label("$13021.36").rect();
     assert!(!caption.intersects(value), "{caption:?} and {value:?}");
 }
 
