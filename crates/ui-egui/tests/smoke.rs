@@ -327,29 +327,32 @@ fn content_beside_scroll_bar(h: &Harness<'static, CraftApp>, name: &str, reach: 
 }
 
 /// A scroll bar keeps clear of what scrolls: even at its widest, under the pointer, a clear gap
-/// (more than a hairline: at least the theme's small step) parts it from the side panel's cards
-/// and the Settings page's controls.
+/// (more than a hairline: at least the theme's small step) parts it from the Settings page's
+/// controls. The side panel's bar sits by the pane's edge, with its padding between the bar and
+/// the cards: more than the theme's least gap, and the bar nearer the edge than the cards.
 #[test]
 fn a_scroll_bar_keeps_a_gap_from_the_content_beside_it() {
-    use craft_anything_ui_egui::theme::space::XS as CLEAR;
+    use craft_anything_ui_egui::theme::{SCROLL_GAP, space::XS as CLEAR};
     let mut h = harness_sized(egui::vec2(1280.0, 560.0), || {
         let mut a = demo::app(demo::engine(Mode::Beginner, true));
         demo::fill_project(&mut a);
         a
     });
     h.run_steps(8);
-    let mut regions = vec![("Side panel", content_beside_scroll_bar(&h, "Side panel", 600.0))];
+    let (right, bar) = content_beside_scroll_bar(&h, "Side panel", 600.0);
+    assert!(right > f32::MIN, "side panel: nothing found beside its scroll bar");
+    let (gap, edge) = (bar.left() - right, h.ctx.content_rect().right() - bar.right());
+    assert!(gap > SCROLL_GAP, "side panel: the cards end at {right}, only {gap} from the scroll bar {bar:?}");
+    assert!((0.0..gap).contains(&edge), "side panel: the bar {bar:?} is {edge} from the pane's edge and {gap} from the cards");
     let mut h = harness_sized(egui::vec2(760.0, 520.0), || {
         let mut a = demo::app(demo::engine(Mode::Beginner, true));
         a.state.settings_open = true;
         a
     });
     h.run_steps(8);
-    regions.push(("Settings", content_beside_scroll_bar(&h, "Settings", 600.0)));
-    for (name, (right, bar)) in regions {
-        assert!(right > f32::MIN, "{name}: nothing found beside its scroll bar");
-        assert!(bar.left() - right >= CLEAR - 0.5, "{name}: content ends at {right}, {} from its scroll bar {bar:?}", bar.left() - right);
-    }
+    let (right, bar) = content_beside_scroll_bar(&h, "Settings", 600.0);
+    assert!(right > f32::MIN, "Settings: nothing found beside its scroll bar");
+    assert!(bar.left() - right >= CLEAR - 0.5, "Settings: content ends at {right}, {} from its scroll bar {bar:?}", bar.left() - right);
 }
 
 /// A message (such as a server that couldn't be reached) shows on the first run too.

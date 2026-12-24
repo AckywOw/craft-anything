@@ -560,9 +560,11 @@ pub mod pad {
     pub const CARD: Margin = Margin::same(16);
     /// Dialogs, side panes and a screen's main card.
     pub const ROOMY: Margin = Margin::same(24);
-    /// [`ROOMY`] around a region that scrolls: less the room its scroll bar takes on the right,
-    /// so the content is as far in from the right edge as from the left.
-    pub const ROOMY_SCROLLING: Margin = Margin { right: ROOMY.right - super::SCROLL_ROOM as i8, ..ROOMY };
+    /// [`ROOMY`] around a region that scrolls, open on the right: the scroll area reaches the
+    /// pane's edge, so its bar sits [`super::SCROLL_EDGE`] from it, and the content inside keeps
+    /// [`ROOMY`]'s right inset itself (see `panes::scrolling`), so the room left over goes between
+    /// the bar and the content.
+    pub const ROOMY_SCROLLING: Margin = Margin { right: 0, ..ROOMY };
     /// A card that holds one row.
     pub const ROW: Margin = Margin::symmetric(16, 12);
     /// A banner across the window.

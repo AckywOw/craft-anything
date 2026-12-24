@@ -296,11 +296,14 @@ pub fn sidebar(app: &mut CraftApp, ui: &mut Ui, add: impl Fn(&mut CraftApp, &mut
     }
 }
 
-/// The side panel's scrolling contents, drawn by `add`. They leave the scroll bar's room on the
-/// right whether it shows or not, so they don't move when it appears, and the panel's margin is
-/// short of it on that side ([`theme::pad::ROOMY_SCROLLING`]): the same inset as on the left.
+/// The side panel's scrolling contents, drawn by `add`. The scroll area runs to the pane's edge
+/// ([`theme::pad::ROOMY_SCROLLING`] leaves no margin on the right), so its bar sits near that
+/// edge; the contents keep the pane's full right inset inside it, the same as on the left, which
+/// holds the bar's room and puts the rest between the bar and the cards. The inset is kept whether
+/// the bar shows or not, so nothing moves when it appears.
 fn scrolling(app: &mut CraftApp, ui: &mut Ui, add: impl FnOnce(&mut CraftApp, &mut Ui)) {
-    let width = (ui.available_width() - theme::SCROLL_ROOM).max(0.0);
+    let inset = f32::from(theme::pad::ROOMY.right).max(theme::SCROLL_ROOM);
+    let width = (ui.available_width() - inset).max(0.0);
     egui::ScrollArea::vertical().named(tr("Side panel")).auto_shrink([false, true]).show(ui, |ui| {
         ui.set_max_width(width);
         add(app, ui);
