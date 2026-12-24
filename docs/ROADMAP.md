@@ -3225,7 +3225,9 @@ branch and merged into that one after review and green checks.
       records can't tell apart; a build that ends ready with a request queued isn't told
       finished while that request starts, only the last queued run's end is; a builder reply
       loses only the asked-for list and next requests at its very end (closed, outside code
-      blocks, only list items), and a saved conversation is no longer rewritten on load — branch
+      blocks, only list items), and a saved conversation is no longer rewritten on load; a
+      request whose save comes back after its build ended is started or said to be held, from how
+      that build ended — branch
       `bugfix/r2.14-review-fixes`
 - [ ] Leave the time a build waited for the person's answers or approvals out of its estimate:
       record each wait (approvals and questions are answered in other processes too, so through

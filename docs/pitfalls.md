@@ -1555,6 +1555,13 @@ Keep stored text as it came and filter when drawing; strip only what is unmistak
 markup (closed, outside code fences, only list items, at the end), and test with lookalikes
 (quoted formats, TOML tables, words after the block).
 
+**A check made before an async change, its answer given after it.** "Queue for after" checked
+that a build ran, saved the request on a worker, and said "It runs when this build finishes" when
+the save came back; a build that ended meanwhile had already found the list empty, so the request
+never started and the person was told it would. When an async change lands, check the state it
+depends on again (here: is the build still running?) and redo the decision the state change made
+without it (`after_build`, from the last build end), rather than trusting what held when it began.
+
 ## Agent tooling
 
 **A tool that loosens what the person allows took any caller's word.** `project_approvals_set`

@@ -83,7 +83,7 @@ pub struct Live {
     /// The sidebar's first control on the last frame: the open project's row, else New project.
     pub sidebar_first: Option<Id>,
     /// What screen readers were last told, politely: a pane reached, a shortcut waiting or cancelled.
-    said: Option<String>,
+    pub(crate) said: Option<String>,
     /// The find bar over the conversation, while it's open (`crate::find`).
     pub find: Option<crate::find::Find>,
 }

@@ -7,7 +7,9 @@
 //! nothing waiting on the person, the first one is taken off the list (`project_follow_up_remove`,
 //! which only one window or process gets) and sent through the same path as a typed message; if it
 //! didn't start, it goes back in front. Otherwise the list is held, and "Needs you" says why and
-//! offers "Send now". Nothing starts on its own after the app opens again.
+//! offers "Send now". Nothing starts on its own after the app opens again. A request whose save
+//! comes back after its build ended is decided on then, from how that build ended, so it is never
+//! said to run "when this build finishes" once the build is over.
 //!
 //! "Needs you" shows the list as one line, "Queued (n)", which opens in place (`crate::needs_you`).
 
@@ -31,7 +33,8 @@ enum Purpose {
     /// Edit: the words are in the prompt box already; it leaves the list.
     Edit { text: String },
     /// Taken off the list to start it now: `automatic` when a build ended, else "Send now".
-    Start { automatic: bool },
+    /// `untold`: that build's end wasn't told, waiting on this one's start.
+    Start { automatic: bool, untold: bool },
 }
 
 /// Why a project's list waits instead of running.
@@ -66,6 +69,9 @@ pub struct FollowUps {
     held: HashMap<PathBuf, Held>,
     /// Changes on their way, by job.
     jobs: HashMap<u64, (PathBuf, Purpose)>,
+    /// How the last build this app saw end there ended (`ok`, `paused`), so a request saved just
+    /// after it is decided on as if it had been there at the end.
+    last_end: HashMap<PathBuf, (bool, bool)>,
 }
 
 impl FollowUps {
@@ -185,6 +191,7 @@ impl CraftApp {
     /// one is being started: then the end isn't told now, but the queued run's end is, or this
     /// one's if it doesn't start (`follow_up_done`).
     pub(crate) fn after_build(&mut self, root: &Path, ok: bool, paused: bool) -> bool {
+        self.follow_ups.last_end.insert(root.to_path_buf(), (ok, paused));
         let ready = ok && Workspace::open(root).is_ok_and(|ws| ws.manifest.status == Status::Ready);
         let end = if paused {
             BuildEnd::Paused
@@ -224,14 +231,14 @@ impl CraftApp {
             return false;
         }
         let job = self.act(REMOVE_TOOL, json!({"project": root, "id": id}), tr("Send now"));
-        self.follow_ups.jobs.insert(job, (root.to_path_buf(), Purpose::Start { automatic }));
+        self.follow_ups.jobs.insert(job, (root.to_path_buf(), Purpose::Start { automatic, untold: automatic }));
         true
     }
 
-    /// A build ended ready and its queued request was to start, but didn't: its end is told now,
-    /// as it would have been with nothing queued.
-    fn tell_untold_end(&mut self, root: &Path, automatic: bool) {
-        if automatic {
+    /// A build ended ready and its queued request was to start, but didn't: its end is told now
+    /// (`untold`: it wasn't yet), as it would have been with nothing queued.
+    fn tell_untold_end(&mut self, root: &Path, untold: bool) {
+        if untold {
             self.notices.push(crate::tell::Told::project(crate::tell::Event::Finished, root));
         }
     }
@@ -246,7 +253,30 @@ impl CraftApp {
         };
         self.follow_ups.forget(&root);
         match (purpose, result) {
-            (Purpose::Add { .. }, Ok(_)) => crate::keys::say(self, tr("Queued. It runs when this build finishes.")),
+            (Purpose::Add { .. }, Ok(_)) if self.runs.is_busy(&root) => crate::keys::say(self, tr("Queued. It runs when this build finishes.")),
+            // The build ended while the request was being saved: its end found nothing queued, so
+            // the same decision is made now, from how it ended. Never "it runs when this build
+            // finishes" for a request that won't start by itself.
+            (Purpose::Add { .. }, Ok(_)) => {
+                let starting = match self.follow_ups.last_end.get(&root).copied() {
+                    Some((ok, paused)) => self.after_build(&root, ok, paused),
+                    None => false,
+                };
+                // That build's end was told when it came: not again if this one doesn't start.
+                for (r, p) in self.follow_ups.jobs.values_mut() {
+                    if let Purpose::Start { untold, .. } = p
+                        && *r == root
+                    {
+                        *untold = false;
+                    }
+                }
+                // Starting, it says so itself ("Your queued request started").
+                if !starting {
+                    let lead = tr("Queued, but the build had already finished.");
+                    let why = held(self, &root).map(Held::words).unwrap_or_default();
+                    crate::keys::say(self, format!("{lead} {why}").trim_end().to_string());
+                }
+            }
             (Purpose::Add { text }, Err(e)) => {
                 // Back in the box, before anything typed since.
                 if self.workspace.as_ref().is_some_and(|w| w.root == root) {
@@ -266,18 +296,18 @@ impl CraftApp {
                 self.toast(e.for_people(), true);
             }
             (Purpose::Remove, Err(e)) => self.toast(e.for_people(), true),
-            (Purpose::Start { automatic }, Ok(v)) => match serde_json::from_value::<FollowUp>(v["removed"].clone()) {
-                Ok(item) => self.start_follow_up(&root, item, automatic),
+            (Purpose::Start { automatic, untold }, Ok(v)) => match serde_json::from_value::<FollowUp>(v["removed"].clone()) {
+                Ok(item) => self.start_follow_up(&root, item, automatic, untold),
                 Err(e) => {
-                    self.tell_untold_end(&root, automatic);
+                    self.tell_untold_end(&root, untold);
                     self.toast(e.to_string(), true);
                 }
             },
             // Another window or process took it first, or it was removed: it runs there, or not at
             // all. Nothing more starts here, so the build that ended is told.
-            (Purpose::Start { automatic }, Err(e)) if e.code == ErrorCode::NotFound => self.tell_untold_end(&root, automatic),
-            (Purpose::Start { automatic }, Err(e)) => {
-                self.tell_untold_end(&root, automatic);
+            (Purpose::Start { untold, .. }, Err(e)) if e.code == ErrorCode::NotFound => self.tell_untold_end(&root, untold),
+            (Purpose::Start { untold, .. }, Err(e)) => {
+                self.tell_untold_end(&root, untold);
                 self.follow_ups.held.insert(root, Held::StartFailed);
                 self.toast(e.for_people(), true);
             }
@@ -287,7 +317,7 @@ impl CraftApp {
     /// Start a request taken off `root`'s list as the person's next request: the open project's
     /// through the prompt box's own path, another's in the background as its notes are. One that
     /// didn't start goes back in front.
-    fn start_follow_up(&mut self, root: &Path, item: FollowUp, automatic: bool) {
+    fn start_follow_up(&mut self, root: &Path, item: FollowUp, automatic: bool, untold: bool) {
         // Something started there meanwhile (the person sent a message): it runs after that one.
         // Otherwise it started if the project is now building, or waiting for a free build slot
         // (`RunSet::start` queues it then, and it starts by itself).
@@ -311,7 +341,7 @@ impl CraftApp {
         // Something else started there (the person's own message): its end is told. Else nothing
         // runs, and the build that ended is told now.
         if !busy {
-            self.tell_untold_end(root, automatic);
+            self.tell_untold_end(root, untold);
         }
         if let Err(e) = follow_ups::put_back(root, item) {
             self.toast(e.for_people(), true);
@@ -320,6 +350,12 @@ impl CraftApp {
         if !busy {
             self.follow_ups.held.insert(root.to_path_buf(), Held::StartFailed);
         }
+    }
+
+    /// A start of one of `root`'s requests is on its way.
+    #[cfg(test)]
+    fn starting(&self, root: &Path) -> bool {
+        self.follow_ups.jobs.values().any(|(r, p)| r == root && matches!(p, Purpose::Start { .. }))
     }
 
     /// Start a waiting request on a project that isn't open, as its builder's notes are.
@@ -334,5 +370,44 @@ impl CraftApp {
                 false
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_anything_engine::Mode;
+    use craft_anything_engine::workspace::TargetRef;
+
+    /// A project whose build has just ended (`ok`, ready when `ok`), seen ending by the app with
+    /// nothing queued yet; then the request queued while it ran is saved and its save comes back.
+    fn queued_after_the_end(ok: bool) -> (tempfile::TempDir, PathBuf, CraftApp) {
+        let d = tempfile::tempdir().unwrap();
+        let mut ws = Workspace::create(d.path(), "Alpha", "A notes app", TargetRef::None).unwrap();
+        if ok {
+            ws.manifest.status = Status::Ready;
+            ws.save().unwrap();
+        }
+        let root = ws.root.clone();
+        let mut app = crate::demo::app(crate::demo::engine(Mode::Beginner, true));
+        assert!(!app.after_build(&root, ok, false), "nothing was queued when it ended");
+        follow_ups::add(&root, "Add a dark theme").unwrap();
+        app.follow_ups.jobs.insert(u64::MAX, (root.clone(), Purpose::Add { text: "Add a dark theme".into() }));
+        app.follow_up_done(u64::MAX, &json!({"project": root}), Ok(json!({})));
+        (d, root, app)
+    }
+
+    /// A request saved just after its build ended is decided on as if it had been there at the
+    /// end: after a ready build it starts; after one that stopped it is held, and the person is
+    /// told so, never that it runs when the build finishes.
+    #[test]
+    fn a_request_saved_after_its_build_ended_is_started_or_said_to_be_held() {
+        let (_d, root, app) = queued_after_the_end(true);
+        assert!(app.starting(&root), "after a ready build it starts");
+        let (_d, root, app) = queued_after_the_end(false);
+        assert!(!app.starting(&root));
+        assert_eq!(held(&app, &root), Some(Held::Hold(Hold::Stopped)), "held, with why");
+        let said = app.state.keys.said.clone().unwrap_or_default();
+        assert!(said.contains(&Held::Hold(Hold::Stopped).words()) && !said.contains("runs when this build finishes"), "{said}");
     }
 }
