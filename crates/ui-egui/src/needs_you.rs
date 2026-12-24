@@ -1331,7 +1331,8 @@ mod page_tests {
                     });
                     let window = h.ctx.content_rect();
                     let region = h.get_by_role_and_label(Role::Group, NAME).rect();
-                    let field = h.get_by_label("Ask for a change").rect();
+                    // The field, not its scroll bar, which has its name too.
+                    let field = h.get_by_role_and_label(Role::MultilineTextInput, "Ask for a change").rect();
                     let send = h.get_by_label("Send (Enter)").rect();
                     let clip = composer_clip(&h);
                     assert!(region.height() > 0.0 && window.contains_rect(region), "region {region:?} in {window:?}, {case}");

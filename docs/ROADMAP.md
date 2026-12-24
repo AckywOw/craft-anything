@@ -3212,10 +3212,17 @@ branch and merged into that one after review and green checks.
       scrolls, and side by side the centre keeps a readable width; a long palette row is cut
       short before its keys, which stay whole, and the palette fits a short window; an evidence
       row's operation no longer runs into how sure it is — #3289
-- [ ] At 200%, a project's conversation and prompt box are wider than the room they have: in the
-      smallest window their right edge runs under the folded side panel's tab (a work card's time
-      is cut off), and at 1440 x 900 with the side panel beside them their lines and the prompt
-      box's hint are cut at the panel's edge
+- [x] At 200%, a project's conversation and prompt box fit their room: with the side panel folded
+      their column leaves its scroll bars the room the tab takes from the page's margin, a check
+      card's title wraps, and Pause gives up its word before Send leaves the box. At 1440 x 900 at
+      200% the page is 720 points wide, too narrow for the side panel beside it, so the panel
+      opens over the dimmed page, as in any narrow window: what it covers is not a layout fault.
+      The workbench rail's palette icon opens the palette and keeps it open (#3288) — branch
+      `bugfix/r2.14-palette-icon-and-zoomed-feed`
+- [ ] The side panel's tab takes clicks 8 points into the page beside it, and a scroll bar by the
+      page's right edge (the project feed's, beside the open side panel) is under that strip by a
+      few points: give the tab's target and the bars room apart without changing the page's width
+      at ordinary sizes
 - [ ] Try the whole redesign in the running app on Windows, macOS and Linux and with a screen
       reader, and the change list, next requests and sample requests with a real builder: so
       far it has only tests and rendered pictures
