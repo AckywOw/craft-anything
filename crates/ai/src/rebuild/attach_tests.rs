@@ -205,7 +205,15 @@ fn a_runs_own_note_taken_back_from_a_follower_leaves_the_run() {
     let dir = notes::notes_dir(&ws.inbox_dir());
     let left = notes::Left { text: "and a dark mode".into(), shown: "and a dark mode".into(), pictures: Vec::new(), added: None };
     notes::hand_over(&dir, 1, &left.text, Some(&left)).unwrap();
-    let mine = Note { id: 1, text: left.text.clone(), shown: left.shown.clone(), pictures: Vec::new(), questions: Vec::new(), added: std::time::UNIX_EPOCH, filed: true };
+    let mine = Note {
+        id: 1,
+        text: left.text.clone(),
+        shown: left.shown.clone(),
+        pictures: Vec::new(),
+        questions: Vec::new(),
+        added: std::time::UNIX_EPOCH,
+        filed: true,
+    };
     assert!(!notes::is_foreign(mine.id), "the run's own id");
     owner.notes.lock().unwrap().push(mine);
     let run = RebuildRun::attach(&ws, Wake::default()).unwrap();
@@ -254,7 +262,13 @@ fn a_run_started_from_the_app_shows_its_investigation_in_the_apps_session() {
     investigation.store_unknown(&Unknown::new("Which font does the header use?", "ui", Severity::Low)).unwrap();
     let asks = || engine.session().unknowns().any(|u| u.question == "Which font does the header use?");
     assert!(!asks(), "what a tool wrote shows once the tool is done");
-    owner.emit(RunEvent::Agent(AgentEvent::ToolFinished { call_id: "u".into(), tool: "core_unknown_add".into(), ok: true, summary: String::new(), evidence_id: None }));
+    owner.emit(RunEvent::Agent(AgentEvent::ToolFinished {
+        call_id: "u".into(),
+        tool: "core_unknown_add".into(),
+        ok: true,
+        summary: String::new(),
+        evidence_id: None,
+    }));
     wait_for("the app's session reads it again", asks);
     owner.finish(true, "Ready.", false);
     drop(run);

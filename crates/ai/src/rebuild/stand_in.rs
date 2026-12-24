@@ -139,7 +139,7 @@ impl Elsewhere {
         // A process that isn't this one, for a build "elsewhere".
         let pid = if owner == attach::Owner::ThisProcess { std::process::id() } else { std::process::id().wrapping_add(1) };
         let runner = matches!(owner, attach::Owner::Runner | attach::Owner::StartedHere);
-        let events = attach::EventLog::begin(&ws.root).as_process(pid);
+        let events = attach::EventLog::begin(&ws.root).run_by(pid);
         let feed = Arc::new(Mutex::new(feed::FeedLog::open(ws)));
         feed.lock().unwrap_or_else(PoisonError::into_inner).push(feed::FeedItem::User(feed::UserItem::new(shown.into(), Vec::new())));
         feed.lock().unwrap_or_else(PoisonError::into_inner).log_events(events, false);

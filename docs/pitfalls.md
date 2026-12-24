@@ -624,6 +624,12 @@ it. A clippy that predates a lint can't report it. Run fmt and clippy with CI's 
 (`RUSTUP_TOOLCHAIN=1.99.0`), and if a tool says it isn't installed for a toolchain, install that
 toolchain's component rather than running another copy.
 
+**A builder method named `as_…` stopped clippy.** The #1970 review fixes gave the event log
+`fn as_process(mut self, pid) -> Self`; `clippy::wrong_self_convention` expects `as_*` to borrow
+`self`, so `-D warnings` failed after the change was committed. Name a by-value builder step for
+what it sets (`run_by`, `with_…`), never `as_`, `to_` or `into_` unless it's that conversion, and
+run clippy before the commit, not after it.
+
 **A process list read nothing on FreeBSD.** `ps -A -o pid=,ppid=` lists both columns on Linux,
 but POSIX makes everything after `=` the header, so FreeBSD's `ps` printed one `pid` column headed
 ",ppid=" and every parent lookup came back empty. Give each column its own `-o` (`-o pid= -o ppid=`)

@@ -2779,7 +2779,15 @@ mod picking_up_a_build {
         use crate::model::{Block, ChatModel, Delta, Stop, StopReason, TurnRequest, TurnResult};
         type Notes = Arc<Mutex<Vec<Note>>>;
         fn note(text: &str) -> Note {
-            Note { id: 42, text: text.into(), shown: text.into(), pictures: Vec::new(), questions: Vec::new(), added: std::time::SystemTime::now(), filed: false }
+            Note {
+                id: 42,
+                text: text.into(),
+                shown: text.into(),
+                pictures: Vec::new(),
+                questions: Vec::new(),
+                added: std::time::SystemTime::now(),
+                filed: false,
+            }
         }
         struct NoteModel {
             script: Scripted,

@@ -211,7 +211,7 @@ impl EventLog {
     }
 
     /// For a stand-in build ([`super::Elsewhere`]): the run names `pid` as the process running it.
-    pub(super) fn as_process(mut self, pid: u32) -> EventLog {
+    pub(super) fn run_by(mut self, pid: u32) -> EventLog {
         self.pid = pid;
         self
     }
@@ -646,8 +646,7 @@ impl Parts {
         let (reader, header, _, rest) = start;
         *self.remote.run.lock().unwrap_or_else(PoisonError::into_inner) = Some(header.run.clone());
         let open = self.shown.is_some();
-        let mut tail =
-            Tail { parts: self.clone(), tx, run: header.run, reader, finished: false, gone_since: None, told_bad_line: false, open, refresh: false };
+        let mut tail = Tail { parts: self.clone(), tx, run: header.run, reader, finished: false, gone_since: None, told_bad_line: false, open, refresh: false };
         tail.take(rest);
         tail.show();
         tail.refresh_notes();

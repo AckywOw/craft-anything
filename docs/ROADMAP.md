@@ -2475,7 +2475,19 @@ Gaps found while using the app for real projects.
       helper thread stays until the request's own time limit; the rebuild's retry wait notices
       a stop within a second, not at once; `investigation_tools`' `UpdateLock` lets go of its
       file lock only when the file closes, as the build lock did before its Linux fix (one
-      failure in 11 Linux runs of `investigation_locks_are_bounded_cancelled_and_released_on_drop`)
+      failure in 11 Linux runs of `investigation_locks_are_bounded_cancelled_and_released_on_drop`);
+      a build the app adopts (one it didn't start: reopened after closing, another window's)
+      doesn't open its investigation in the app's session, so its findings show only once
+      something else opens it (a build the app started in a runner does); a runner slow before it
+      takes the project's lock (a virus scan of its new staged copy) is still stopped after 15 s
+      (once it holds the lock it's waited on for 10 minutes); closing with Pause leaves an adopted
+      runner another window still watches to that window, and never pauses a build the command
+      line runs itself
+- [x] Review fixes for builds in their own process (#1970): a finished runner's preview address
+      isn't offered (the app starts its own preview); a note taken back from another window isn't
+      sent, whoever added it; a build that began and failed at once counts as started; the app's
+      session shows a runner build's investigation; closing asks about and pauses only runners,
+      and stops a build inside the app's own process
 - [ ] Not run yet for builds in their own process (#1970): a real build with a real coding
       agent closed and reopened in the desktop app; a runner pausing after 60 s unwatched and a
       notification from a real runner; macOS, a Linux desktop session (run
