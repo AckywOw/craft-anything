@@ -20,8 +20,17 @@ use std::time::Duration;
 /// How many lines of a builder's message show before the rest folds behind "Show more".
 pub const PROSE_LINES: f32 = 14.0;
 
-/// The builder's words start past its mark, in line with its name; the mark sits in the gutter.
-const GUTTER: f32 = theme::icon::MD + theme::space::XS;
+/// The builder's words start past its mark, in line with its name; the mark sits in the gutter. So
+/// do the arrow of folded work and a step's mark, whose words start in the same line.
+pub(crate) const GUTTER: f32 = theme::icon::MD + theme::space::XS;
+
+/// The arrow of a collapsing section in the feed: in the middle of the gutter's marks. The section
+/// indents by [`GUTTER`].
+pub(crate) fn gutter_arrow(ui: &mut Ui, openness: f32, resp: &egui::Response) {
+    let mut at = resp.clone();
+    at.rect = at.rect.translate(egui::vec2((theme::icon::MD - GUTTER) / 2.0, 0.0));
+    widgets::disclosure_icon(ui, openness, &at);
+}
 
 /// What an item is to the reading order of the feed in a mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,8 +180,7 @@ pub fn work_row(ui: &mut Ui, id: egui::Id, parts: &[Part], open: bool) -> egui::
     let font = egui::FontId::proportional(size.text());
     let pad = theme::space::SM;
     let width = ui.available_width();
-    let lead = icon + theme::space::SM;
-    let room = (width - pad * 2.0 - lead).max(1.0);
+    let room = (width - pad - GUTTER).max(1.0);
     // Each part where it goes: wrapped onto a new line when it doesn't fit beside the last.
     let mut placed = Vec::with_capacity(parts.len());
     let (mut x, mut y, mut line) = (0.0_f32, 0.0_f32, icon);
@@ -194,9 +202,9 @@ pub fn work_row(ui: &mut Ui, id: egui::Id, parts: &[Part], open: bool) -> egui::
     let fill = if resp.is_pointer_button_down_on() { t.pressed } else { theme::mix(Color32::TRANSPARENT, t.hover, h) };
     ui.painter().rect_filled(rect, t.radius_sm, fill);
     let top = rect.top() + (height - (y + line)) / 2.0;
-    let arrow = Rect::from_min_size(egui::pos2(rect.left() + pad, top + (line - icon) / 2.0), Vec2::splat(icon));
+    let arrow = Rect::from_center_size(egui::pos2(rect.left() + theme::icon::MD / 2.0, top + line / 2.0), Vec2::splat(icon));
     icons::paint(ui, arrow, if open { "chevron-down" } else { "chevron-right" }, theme::icon::XS, theme::mix(t.icon, t.text, h));
-    let origin = egui::pos2(rect.left() + pad + lead, top);
+    let origin = egui::pos2(rect.left() + GUTTER, top);
     for (at, galley, part) in placed {
         let at = origin + at;
         let mark = Rect::from_min_size(egui::pos2(at.x, at.y + (galley.rows.first().map_or(icon, |r| r.height()) - icon) / 2.0), Vec2::splat(icon));
