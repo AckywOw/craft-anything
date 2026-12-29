@@ -812,7 +812,11 @@ fn scenes(args: &[String]) {
         };
         render_then(&out, "zz-more-menu-open", w, h, scale, worked_on, |harness| {
             use egui_kittest::kittest::Queryable as _;
-            harness.get_by_role_and_label(egui::accesskit::Role::Button, "More").click();
+            // The title bar over it has a More of its own where it is short of room.
+            let more = harness.query_all_by_role_and_label(egui::accesskit::Role::Button, "More");
+            if let Some(more) = more.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())) {
+                more.click();
+            }
             harness.step();
             // The menu fades in on the clock.
             std::thread::sleep(std::time::Duration::from_millis(200));
