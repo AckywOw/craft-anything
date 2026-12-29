@@ -24,7 +24,7 @@ use crate::icons::Meaning;
 use crate::motion::{self, Motion};
 use crate::state::{Feed, FeedItem, PlanStatus, PlanStep};
 use crate::theme::{self, Tokens};
-use crate::tooltip::{Hover as _, Tip};
+use crate::tooltip::{CutLabel, Hover as _, Tip};
 use crate::widgets::NamedScroll as _;
 use crate::{icons, widgets};
 use craft_anything_engine::Effects;
@@ -1441,9 +1441,8 @@ fn queued_row(ui: &mut Ui, item: &craft_anything_engine::workspace::follow_ups::
         let words = ui
             .allocate_ui_with_layout(Vec2::new(room, size.height()), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.set_width(room);
-                ui.add(
-                    egui::Label::new(RichText::new(if more { format!("{first} …") } else { first.to_string() }).color(t.text)).truncate().sense(Sense::hover()),
-                )
+                let words = if more { format!("{first} …") } else { first.to_string() };
+                ui.add(CutLabel::new(RichText::new(words).color(t.text)).sense(Sense::hover()).bare())
             })
             .inner;
         // The whole request, as written: in the tooltip and in its name, which says who added it
@@ -1900,7 +1899,7 @@ mod page_tests {
                     let region = h.get_by_role_and_label(Role::Group, NAME).rect();
                     // The field, not its scroll bar, which has its name too.
                     let field = h.get_by_role_and_label(Role::MultilineTextInput, "Ask for a change").rect();
-                    let send = h.get_by_label("Send (Enter)").rect();
+                    let send = h.get_by_label("Send").rect();
                     let clip = composer_clip(&h);
                     assert!(region.height() > 0.0 && window.contains_rect(region), "region {region:?} in {window:?}, {case}");
                     assert!(region.bottom() <= field.top(), "region {region:?} above the prompt box {field:?}, {case}");
@@ -2669,7 +2668,7 @@ mod page_tests {
                 });
                 let check = |h: &Harness<'static, CraftApp>, when: &str| {
                     let window = h.ctx.content_rect();
-                    let send = h.get_by_label("Send (Enter)").rect();
+                    let send = h.get_by_label("Send").rect();
                     assert!(window.contains_rect(send), "{case}, {when}: Send {send:?} in {window:?}");
                     let region = h.get_by_role_and_label(Role::Group, NAME).rect();
                     assert!(region.bottom() <= send.top(), "{case}, {when}: {region:?} over Send {send:?}");

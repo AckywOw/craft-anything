@@ -9,7 +9,8 @@
 //!   [`duration`], [`Motion::eased`] and [`next_frame`]. It draws at the display's rate until it is
 //!   there. What moves starts fast and slows down as it arrives; what leaves is gone sooner.
 //! - What moves for as long as it shows (spinners, sweeps, a pulse): [`clock`] and [`endless`],
-//!   which draws at the display's rate while the person is there to see it.
+//!   which draws at the display's rate while the person is there to see it. What can be scrolled
+//!   out of view asks with [`endless_at`].
 //! - What doesn't move but changes with time (a clock's seconds, a percentage): [`refresh`].
 //!
 //! Settings › General › Reduce motion has three states ([`ReduceMotion`]). System follows the
@@ -217,6 +218,16 @@ pub fn endless(ctx: &Context) {
         refresh(ctx, LEFT_ALONE_FRAME);
     } else {
         next_frame(ctx);
+    }
+}
+
+/// [`endless`] for what is drawn at `rect`: scrolled out of view it asks for a frame a second, which
+/// keeps the times and counts beside it current.
+pub fn endless_at(ui: &egui::Ui, rect: egui::Rect) {
+    if ui.is_rect_visible(rect) {
+        endless(ui.ctx());
+    } else {
+        refresh(ui.ctx(), Duration::from_secs(1));
     }
 }
 

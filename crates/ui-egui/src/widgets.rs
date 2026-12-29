@@ -1394,7 +1394,7 @@ pub fn thinking(ui: &mut Ui) {
         let c = t.accent.gamma_multiply(0.35 + 0.65 * phase);
         ui.painter().circle_filled(egui::pos2(rect.left() + 6.0 + i as f32 * 12.0, rect.center().y), 3.5, c);
     }
-    motion::endless(ui.ctx());
+    motion::endless_at(ui, rect);
 }
 
 /// How long a run may say nothing before the note points it out.
@@ -1430,11 +1430,13 @@ pub fn working(ui: &mut Ui, title: &str, detail: Option<&str>) {
 pub fn working_since(ui: &mut Ui, title: &str, detail: Option<&str>, began: Option<std::time::Instant>, quiet: Option<std::time::Duration>) {
     let t = Tokens::get(ui.ctx());
     let now = ui.input(|i| i.time);
-    // The clock restarts when the row wasn't on screen a moment ago.
+    let frame = ui.ctx().cumulative_frame_nr();
+    // The clock restarts when the row wasn't there a moment ago. Frames can be a second apart
+    // (scrolled out of view, or behind other windows): one that follows the last doesn't restart it.
     let id = ui.scope_id().with("working-since");
-    let (since, seen) = ui.data(|d| d.get_temp::<(f64, f64)>(id)).unwrap_or((now, now));
-    let since = if now - seen > 1.0 { now } else { since };
-    ui.data_mut(|d| d.insert_temp(id, (since, now)));
+    let (since, seen, last) = ui.data(|d| d.get_temp::<(f64, f64, u64)>(id)).unwrap_or((now, now, frame));
+    let since = if now - seen > 1.0 && frame > last + 1 { now } else { since };
+    ui.data_mut(|d| d.insert_temp(id, (since, now, frame)));
     let secs = began.map_or((now - since) as u64, |b| b.elapsed().as_secs());
     let note = wait_note(secs, quiet);
     let sub = [detail.map(str::to_string), note].into_iter().flatten().collect::<Vec<_>>().join("  ·  ");
@@ -1443,7 +1445,7 @@ pub fn working_since(ui: &mut Ui, title: &str, detail: Option<&str>, began: Opti
     // for what's already on the row.
     let clock_width =
         egui::WidgetText::from(clock.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::FontSelection::Default).size().x;
-    card(&t).inner_margin(theme::pad::ROW).show(ui, |ui| {
+    let shown = card(&t).inner_margin(theme::pad::ROW).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
@@ -1471,7 +1473,7 @@ pub fn working_since(ui: &mut Ui, title: &str, detail: Option<&str>, began: Opti
         let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 2.0), Sense::hover());
         sweep(ui.painter(), bar, motion::clock(ui.ctx()), t.separator, t.accent);
     });
-    motion::endless(ui.ctx());
+    motion::endless_at(ui, shown.response.rect);
 }
 
 /// The button that opens a failure's log; hovering shows where the log is. True when clicked.
@@ -1736,6 +1738,58 @@ mod tests {
             let background = wait_after(false, add);
             assert!(paced(background, Duration::from_secs(1)), "{what} in the background: {background:?}");
         }
+    }
+
+    /// What moves for as long as it shows asks for every frame only while it is in view; scrolled
+    /// away, for one a second at most.
+    #[test]
+    fn what_is_scrolled_out_of_view_does_not_draw_every_frame() {
+        for (what, add) in [
+            ("the thinking dots", (&|ui: &mut Ui| thinking(ui)) as &dyn Fn(&mut Ui)),
+            ("the working card", &|ui| working(ui, "Working on it", None)),
+            ("a download's bar", &|ui| crate::engine_ui::progress_bar(ui, None, "Getting it")),
+        ] {
+            let scrolled = |offset: f32| {
+                let ctx = egui::Context::default();
+                let mut wait = Duration::MAX;
+                // Long enough for the scroll bar to have faded in.
+                for _ in 0..60 {
+                    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        egui::ScrollArea::vertical().max_height(200.0).vertical_scroll_offset(offset).show(ui, |ui| {
+                            ui.allocate_space(Vec2::new(1.0, 1000.0));
+                            add(ui);
+                            ui.allocate_space(Vec2::new(1.0, 1000.0));
+                        });
+                    });
+                    out.textures_delta.clear();
+                    wait = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                }
+                wait
+            };
+            assert_eq!(scrolled(900.0), Duration::ZERO, "{what} in view");
+            assert!(paced(scrolled(0.0), Duration::from_secs(1)), "{what} out of view: {:?}", scrolled(0.0));
+        }
+    }
+
+    /// The working card's own clock goes on while frames are more than a second apart.
+    #[test]
+    fn the_works_clock_goes_on_when_frames_are_far_apart() {
+        let ctx = egui::Context::default();
+        let clock = |time: f64| {
+            let mut out = ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| working(ui, "Working on it", None));
+            out.textures_delta.clear();
+            let texts = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            });
+            texts.collect::<Vec<_>>()
+        };
+        let words = |secs: u64| crate::usage::duration_words(Duration::from_secs(secs));
+        assert!(clock(0.0).contains(&words(0)));
+        for i in 1..=5_u32 {
+            clock(f64::from(i) * 1.5);
+        }
+        assert!(clock(9.0).contains(&words(9)), "{:?}", clock(9.0));
     }
 
     /// A bar whose fraction isn't known sweeps as a spinner turns; egui's animated `ProgressBar`

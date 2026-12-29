@@ -5,7 +5,7 @@ use crate::i18n::{LANGUAGES, tr, trf};
 use crate::model_pick::{self, Ask, Slot};
 use crate::state::SettingsTab;
 use crate::theme::{self, ThemeKind, Tokens};
-use crate::tooltip::{Hover as _, Tip};
+use crate::tooltip::{CutLabel, Hover as _, Tip};
 use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, Pick, ServerForm, icons, widgets};
 use craft_anything_ai::{BackendConfig, BackendKind, BackendOptions, Billing, Detected};
@@ -333,7 +333,7 @@ fn general(app: &mut CraftApp, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.add_space(theme::space::MD);
             crate::icons::show(ui, "folder", theme::icon::SM, Tokens::get(ui.ctx()).text_faint);
-            ui.add(egui::Label::new(RichText::new(f.display().to_string()).font(theme::mono(theme::CODE))).truncate());
+            ui.add(CutLabel::new(RichText::new(f.display().to_string()).font(theme::mono(theme::CODE))));
             if crate::icons::button(
                 ui,
                 icons::Meaning::Close.icon(),
@@ -696,7 +696,7 @@ fn billing_line(ui: &mut Ui, t: &Tokens, b: &BackendConfig, checked: Option<&(Bi
         }
         None => label,
     };
-    ui.add(egui::Label::new(RichText::new(text).color(t.text_dim).size(theme::CAPTION)).truncate()).tip(explanation);
+    ui.add(CutLabel::new(RichText::new(text).color(t.text_dim).size(theme::CAPTION)).tip(explanation));
 }
 
 /// The words for a billing kind, through `tr`: its name and what it means for cost. The
@@ -786,7 +786,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                         widgets::status_chip(ui, &tr("Chat AI"), t.on_accent, t.accent);
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(RichText::new(&b.name).font(theme::semibold(theme::BODY))).truncate());
+                        ui.add(CutLabel::new(RichText::new(&b.name).font(theme::semibold(theme::BODY))));
                     });
                 });
             });
@@ -797,7 +797,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                     // An API's model has its own line below; an agent app is named by its `model`.
                     let what = if model_in_use.is_some() && b.kind != BackendKind::AgentCli { String::new() } else { format!(" · {}", b.model) };
                     let ssh = b.ssh_host.as_ref().map(|h| format!(" · ssh {h}")).unwrap_or_default();
-                    ui.add(egui::Label::new(RichText::new(format!("{}{what}{ssh}", kind_label(b))).color(t.text_faint).size(theme::CAPTION)).truncate());
+                    ui.add(CutLabel::new(RichText::new(format!("{}{what}{ssh}", kind_label(b))).color(t.text_faint).size(theme::CAPTION)));
                     billing_line(ui, &t, b, app.agent_sign_ins.get(&b.name));
                     // An agent app on this computer: which program runs it, for one installed
                     // where it isn't looked for (#53).
@@ -807,7 +807,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                             // The links at the caption's size, so the line reads as one.
                             ui.style_mut().override_font_id = Some(egui::FontId::proportional(theme::CAPTION));
                             let text = program.map_or_else(|| tr("Program: found automatically"), |p| trf("Program: {path}", &[("path", p)]));
-                            ui.add(egui::Label::new(RichText::new(text).color(t.text_faint).size(theme::CAPTION)).truncate());
+                            ui.add(CutLabel::new(RichText::new(text).color(t.text_faint).size(theme::CAPTION)));
                             if widgets::link(ui, "Choose…").clicked() {
                                 choose_program = Some(b.name.clone());
                             }
@@ -902,10 +902,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                         }
                     } else if let Some(current) = model_in_use {
                         controls(ui, |ui| {
-                            ui.add(
-                                egui::Label::new(RichText::new(trf("Model: {model}", &[("model", &current)])).color(t.text_faint).size(theme::CAPTION))
-                                    .truncate(),
-                            );
+                            ui.add(CutLabel::new(RichText::new(trf("Model: {model}", &[("model", &current)])).color(t.text_faint).size(theme::CAPTION)));
                             match app.model_picker.as_ref().filter(|(n, _)| *n == b.name) {
                                 None => {
                                     if widgets::caption_link(ui, "Change…").clicked() {
@@ -1178,10 +1175,10 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
             });
             match app.row_tests.get(&b.name) {
                 Some(model_pick::RowTest::Answered(r)) => {
-                    ui.add(egui::Label::new(RichText::new(model_pick::row_test_words(r)).color(t.success).size(theme::CAPTION)).truncate());
+                    ui.add(CutLabel::new(RichText::new(model_pick::row_test_words(r)).color(t.success).size(theme::CAPTION)));
                 }
                 Some(model_pick::RowTest::Failed(e)) => {
-                    ui.add(egui::Label::new(RichText::new(e).color(t.danger).size(theme::CAPTION)).truncate()).tip(e);
+                    ui.add(CutLabel::new(RichText::new(e).color(t.danger).size(theme::CAPTION)));
                 }
                 _ => {}
             }
@@ -2440,6 +2437,25 @@ mod tests {
     fn billing_words_match_the_engine() {
         for billing in [Billing::Subscription, Billing::ApiKey, Billing::OwnServer, Billing::AgentSignIn] {
             assert_eq!(billing_words(billing, str::to_string), (billing.label().to_string(), billing.explanation().to_string()));
+        }
+    }
+
+    /// What a way of paying means for cost is the line's description, also where the line is cut.
+    #[test]
+    fn a_cut_billing_line_still_explains_itself() {
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
+        let b = BackendConfig { name: "A".into(), kind: BackendKind::AgentCli, model: "claude-code".into(), base_url: None, ssh_host: None, enabled: true };
+        let (_, explanation) = billing_words(Billing::Subscription, tr);
+        for width in [60.0, 900.0] {
+            let (b, checked) = (b.clone(), (Billing::Subscription, Some("someone@example.com".to_string())));
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 200.0)).build_ui(move |ui| {
+                ui.set_max_width(width);
+                billing_line(ui, &Tokens::for_kind(ThemeKind::Studio), &b, Some(&checked));
+            });
+            h.run_steps(2);
+            let line = h.get_by_role(egui::accesskit::Role::Label);
+            assert!(line.value().is_some_and(|v| v.contains("someone@example.com")), "{width}: the whole line");
+            assert_eq!(line.accesskit_node().data().description(), Some(explanation.as_str()), "{width}");
         }
     }
 

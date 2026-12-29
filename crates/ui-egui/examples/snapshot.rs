@@ -447,7 +447,7 @@ fn scenes(args: &[String]) {
             harness.step();
         }
         // The composer scrolls in a window this small: its bottom row into view.
-        harness.get_by_label(&craft_anything_ui_egui::i18n::tr("Send (Enter)")).scroll_to_me();
+        harness.get_by_label(&craft_anything_ui_egui::i18n::tr("Send")).scroll_to_me();
         for _ in 0..12 {
             harness.step();
         }
@@ -1241,7 +1241,7 @@ fn tooltip_scenes(out: &std::path::Path, scale: f32, want: &dyn Fn(&str) -> bool
         ("zz-tip-attach", usual, simple, 0, "Attach"),
         ("zz-tip-just-ask", usual, simple, 0, "Just ask"),
         ("zz-tip-questions", usual, simple, 0, "Builder's questions: Decide"),
-        ("zz-tip-send", usual, simple, 0, "Send (Enter)"),
+        ("zz-tip-send", usual, simple, 0, "Send"),
         ("zz-tip-keys", usual, simple, 0, "Checks"),
         ("zz-tip-fold", usual, simple, 0, "Fold the side panel"),
         ("zz-tip-more", usual, simple, 0, "More"),
@@ -1293,7 +1293,7 @@ fn tooltip_scenes(out: &std::path::Path, scale: f32, want: &dyn Fn(&str) -> bool
                 n.role() != Role::ScrollBar && [n.label(), n.value()].into_iter().flatten().any(|l| l.starts_with(control))
             };
             if zoom != 1.0 && control == "Options" {
-                harness.get_by_label("Send (Enter)").scroll_to_me();
+                harness.get_by_label("Send").scroll_to_me();
                 settle(harness);
             }
             // In Advanced mode the title bar's; else the last: of the messages' actions, those of the

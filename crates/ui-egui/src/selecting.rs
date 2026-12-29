@@ -435,7 +435,7 @@ pub(crate) fn bar(app: &mut CraftApp, ui: &mut Ui, size: ControlSize) {
             ui.allocate_ui_with_layout(egui::vec2(room - gap, size.height()), layout, |ui| {
                 ui.set_min_width(room - gap);
                 let words = trf("from {name}", &[("name", &name)]);
-                ui.add(egui::Label::new(RichText::new(words).size(theme::SMALL).color(t.text_dim)).truncate().selectable(false));
+                ui.add(crate::tooltip::CutLabel::new(RichText::new(words).size(theme::SMALL).color(t.text_dim)).selectable(false));
             });
         } else {
             // No gap follows a bare space, as one does the name.

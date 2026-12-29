@@ -2,7 +2,7 @@
 
 use crate::i18n::tr;
 use crate::theme::{self, Tokens};
-use crate::tooltip::{Hover as _, Tip};
+use crate::tooltip::{CutLabel, Hover as _, Tip};
 use crate::{icons, widgets};
 use craft_anything_engine::evidence::{CoverageStatus, Evidence};
 use egui::{Margin, RichText, Ui};
@@ -222,7 +222,7 @@ pub fn ledger_row(ui: &mut Ui, e: &Evidence, selected: bool) -> bool {
                 let room = (ui.available_width() - sure_w - ui.spacing().item_spacing.x).max(0.0);
                 ui.scope(|ui| {
                     ui.set_max_width(room);
-                    ui.add(egui::Label::new(RichText::new(nice_operation(&e.operation)).font(theme::medium(theme::CAPTION))).truncate());
+                    ui.add(CutLabel::new(RichText::new(nice_operation(&e.operation)).font(theme::medium(theme::CAPTION))));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new(sure).size(theme::TINY).color(col));

@@ -82,9 +82,10 @@ in `theme::apply` to match: `Medium` in Simple mode, `Small` in Advanced.
 | A box around content | `card` (screens), `panel` (workbench) |
 | A section's caption | `caption` |
 | A name and its value | `stat_row` |
+| Words that may be cut short | `tooltip::CutLabel`, whose tooltip has them whole. Never egui's `Label::truncate`, which shows a tooltip of its own |
 | Nothing to show yet | `empty_state` |
 | Work in progress | `Spinner`, `ProgressBar`, `working` (never egui's own: they redraw every frame behind other windows too) |
-| Something that moves | `motion::ease` and `motion::slide` (to a new state, over a `Motion`), `motion::endless` (for as long as it shows). Never egui's `animate_*` or a pace of your own |
+| Something that moves | `motion::ease` and `motion::slide` (to a new state, over a `Motion`), `motion::endless` (for as long as it shows; `endless_at` where it can be scrolled out of view). Never egui's `animate_*` or a pace of your own |
 
 Every component paints its hover and pressed states with a short ease (`hover_t`), a focus ring,
 a disabled state where it has one, and names itself for screen readers. Labels are translated

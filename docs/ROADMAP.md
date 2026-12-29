@@ -3316,6 +3316,9 @@ branch and merged into that one after review and green checks.
       side panel's four tabs, folded work, the sidebar in the smallest window at 200%), and the
       snapshot tool renders each project page in both modes — branch
       `bugfix/r2.14-advanced-mode-consistency`
+- [x] Words cut short have one tooltip with all of them; what is scrolled out of view doesn't draw
+      the window at the display's rate; a match shows on a ticked message; selecting at the
+      conversation's end goes on following the build — branch `bugfix/r2.14-advanced-review-fixes`
 - [ ] The conversation's scroll bar as a ruler, with a tick at each message the person sent: click
       a tick to go to that message
 - [ ] Send a saved selection's messages to the builder with the next request, as what it is about

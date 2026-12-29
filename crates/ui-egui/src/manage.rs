@@ -6,7 +6,7 @@
 use crate::i18n::{tr, trf};
 use crate::state::{Modal, Screen};
 use crate::theme::{self, Tokens};
-use crate::tooltip::Hover as _;
+use crate::tooltip::{CutLabel, Hover as _};
 use crate::{CraftApp, icons, widgets};
 use craft_anything_engine::evidence::ToolError;
 use craft_anything_engine::tools::project_rounds::REPORT_TOOL;
@@ -173,7 +173,7 @@ pub fn delete_modal(app: &mut CraftApp, ui: &mut Ui, root: &Path, close: &mut bo
         tr("Its folder is deleted with everything in it: what was built, the checks and the conversation.")
     };
     ui.add(egui::Label::new(RichText::new(what).color(t.text_dim)).wrap());
-    ui.add(egui::Label::new(RichText::new(crate::short_path(&ws.root)).font(theme::mono(theme::CODE)).color(t.text_faint)).truncate());
+    ui.add(CutLabel::new(RichText::new(crate::short_path(&ws.root)).font(theme::mono(theme::CODE)).color(t.text_faint)));
     ui.add_space(theme::space::XS);
     crate::notice::Notice::warning(&tr("This can't be undone.")).show(ui);
     ui.add_space(theme::space::MD);

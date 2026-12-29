@@ -9,7 +9,7 @@
 use crate::i18n::{tr, trf};
 use crate::icons::Meaning;
 use crate::theme::{self, Tokens};
-use crate::tooltip::{Hover as _, Tip};
+use crate::tooltip::{CutLabel, Hover as _, Tip};
 use crate::widgets::NamedScroll as _;
 use crate::{icons, widgets};
 use egui::{Margin, RichText, Ui};
@@ -244,7 +244,7 @@ pub fn show_with(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: Pro
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             icons::show(ui, icon, theme::icon::SM, t.icon);
-                                            ui.add(egui::Label::new(RichText::new(&name).size(theme::SMALL)).truncate()).tip(p.display().to_string());
+                                            ui.add(CutLabel::new(RichText::new(&name).size(theme::SMALL)).bare()).tip(p.display().to_string());
                                             if icons::button(ui, crate::icons::Meaning::Close.icon(), theme::ControlSize::Small, false, &remove).clicked() {
                                                 out.remove = Some(i);
                                             }
@@ -434,7 +434,7 @@ pub fn show_with(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: Pro
                     ui.set_min_height(hint_h);
                     if row.as_ref().is_none_or(|r| r.hint) {
                         let hint = RichText::new(hint_text.as_str()).size(theme::CAPTION).color(t.text_faint);
-                        ui.add(egui::Label::new(hint).truncate());
+                        ui.add(CutLabel::new(hint));
                     }
                 });
                 let hint_hidden = row.as_ref().is_some_and(|r| !r.hint);
@@ -600,7 +600,8 @@ fn send_button(ui: &mut Ui, ready: bool, hint: Option<&str>) -> egui::Response {
     ui.painter().rect_filled(rect, t.radius, fill);
     icons::paint(ui, rect, crate::icons::Meaning::Send.icon(), theme::icon::MD, if ready { t.on_accent } else { t.text_faint });
     widgets::focus_ring(ui, &resp, rect);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Send (Enter)")));
+    // Its key is said as its shortcut (the tooltip's), not in its name too.
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Send")));
     let enter = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Enter);
     let tip = Tip::titled(tr("Send")).keys(Some(crate::commands::Shortcut::One(enter)));
     let tip = match hint {
@@ -819,7 +820,7 @@ mod tests {
                 h.ctx.set_zoom_factor(zoom);
                 h.run_steps(4);
                 let hint = h.get_by_label("Enter to send · Shift+Enter for a new line").rect();
-                for button in [attach, stop_button, send.then_some("Send (Enter)")].into_iter().flatten() {
+                for button in [attach, stop_button, send.then_some("Send")].into_iter().flatten() {
                     let r = h.get_by_label(button).rect();
                     assert!((r.center().y - hint.center().y).abs() < 1.0, "{button} at {r:?}, the hint at {hint:?}, {zoom}x");
                 }

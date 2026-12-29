@@ -1711,6 +1711,31 @@ fn the_sidebar_lists_projects_and_moves_between_them() {
     assert!(h.state().state.settings_open);
 }
 
+/// A project's row describes it with the start of its request, not a page someone pasted: a screen
+/// reader would read all of it for every project.
+#[test]
+fn a_project_rows_description_has_only_the_start_of_a_long_request() {
+    let page = (0..80).map(|i| format!("Line {i} of what was pasted")).collect::<Vec<_>>().join("\n");
+    let one_line = format!("Begin {}", "word ".repeat(400));
+    for request in [page, one_line] {
+        let start: String = request.chars().take(10).collect();
+        let long = request.clone();
+        let mut h = harness(move || {
+            let mut a = demo::app(demo::engine(Mode::Beginner, true));
+            demo::fill_projects(&mut a);
+            for ws in &mut a.projects {
+                ws.manifest.request = long.clone();
+            }
+            a
+        });
+        h.run_steps(3);
+        let row = h.get_by_label("Snake, Ready");
+        let said = row.accesskit_node().data().description().unwrap_or_default().to_string();
+        assert!(said.contains(&start) && said.contains('…'), "how it starts, and that there is more: {said}");
+        assert!(said.chars().count() < request.chars().count() / 4, "{} characters are read", said.chars().count());
+    }
+}
+
 /// The sidebar's chosen row is the place you are, and only one: opening Settings, a dialog, leaves
 /// it where it was, open or folded, and the Settings row says it opens a dialog.
 #[test]
@@ -2157,7 +2182,7 @@ fn the_approvals_link_is_clear_of_send() {
         });
         h.ctx.set_zoom_factor(zoom);
         h.run_steps(4);
-        let at = |h: &Harness<'static, CraftApp>| (h.get_by_label("Send (Enter)").rect(), approvals_opener(h));
+        let at = |h: &Harness<'static, CraftApp>| (h.get_by_label("Send").rect(), approvals_opener(h));
         let (send, approvals) = at(&h);
         let case = format!("{size:?} at {zoom}x: Send {send:?}, Approvals {approvals:?}");
         // Not under Send or near it: a clear gap between them across the row.
@@ -2210,7 +2235,7 @@ fn the_project_row_under_the_prompt_box_stays_reachable_at_200_percent() {
         let clip = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("project-composer-clip"))).expect("the composer viewport was recorded");
         assert!(feed >= 60.0, "the feed viewport is only {feed} points tall, {case}");
         // There the approvals and the switches are folded into Options, in the box's row.
-        for label in ["Send (Enter)", "Options"] {
+        for label in ["Send", "Options"] {
             let rect = h.get_by_label(label).rect();
             if !clip.contains_rect(rect) {
                 h.get_by_label(label).scroll_to_me();
@@ -2243,7 +2268,7 @@ fn approvals_are_chosen_from_the_prompt_box_and_its_menu() {
     // /approvals changes one kind and sends nothing to the builder.
     h.state_mut().state.project_input = "/approvals push ask".into();
     h.run_steps(1);
-    h.get_by_label("Send (Enter)").click();
+    h.get_by_label("Send").click();
     assert!(wait(&mut h, |_| saved(ActionKind::Publish) == Some(Approval::Ask)), "saved in the project");
     assert!(h.state().state.project_input.is_empty(), "the box is cleared");
     assert_eq!(h.state().state.feed.len(), feed_before, "nothing joined the build's conversation");
@@ -2251,7 +2276,7 @@ fn approvals_are_chosen_from_the_prompt_box_and_its_menu() {
     // One it can't read stays in the box to be fixed.
     h.state_mut().state.project_input = "/approvals push".into();
     h.run_steps(1);
-    h.get_by_label("Send (Enter)").click();
+    h.get_by_label("Send").click();
     h.run_steps(2);
     assert_eq!(h.state().state.project_input, "/approvals push");
     h.state_mut().state.project_input.clear();
@@ -2292,7 +2317,7 @@ fn an_approval_that_cant_be_saved_isnt_shown_as_chosen() {
     std::fs::write(&file, newer).unwrap();
     h.state_mut().state.project_input = "/approvals push allow".into();
     h.run_steps(1);
-    h.get_by_label("Send (Enter)").click();
+    h.get_by_label("Send").click();
     assert!(wait(&mut h, |a| a.state.toasts.iter().any(|(t, _)| t.starts_with("Couldn't change the approvals:"))), "says it wasn't saved");
     assert!(h.state().workspace.as_ref().unwrap().manifest.approvals.is_empty(), "the menu shows what's kept, not what was asked");
 }
@@ -2314,7 +2339,7 @@ fn a_question_about_the_build_is_answered_without_building() {
     // /btw makes it a question, whatever the switch says.
     h.state_mut().state.project_input = "/btw where are the latest files".into();
     h.run_steps(1);
-    h.get_by_label("Send (Enter)").click();
+    h.get_by_label("Send").click();
     h.run_steps(2);
     let asked = h.state().asked.get(&root).cloned().unwrap_or_default();
     assert_eq!(asked.len(), 1);
@@ -2341,7 +2366,7 @@ fn a_question_about_the_build_is_answered_without_building() {
     // A mistyped command stays in the box, whatever the switch says.
     h.state_mut().state.project_input = "/bwt where is the icon".into();
     h.run_steps(1);
-    h.get_by_label("Send (Enter)").click();
+    h.get_by_label("Send").click();
     h.run_steps(2);
     assert_eq!(h.state().state.project_input, "/bwt where is the icon");
     assert_eq!(h.state().asked[&root].len(), 1);
@@ -2369,7 +2394,7 @@ fn a_question_the_builder_cannot_answer_is_refused_before_it_is_sent() {
     h.run_steps(2);
     h.state_mut().state.project_input = "/btw where are the latest files".into();
     h.run_steps(1);
-    h.get_by_label("Send (Enter)").click();
+    h.get_by_label("Send").click();
     h.run_steps(2);
     assert!(h.state().state.toasts.iter().any(|(t, err)| *err && t.starts_with("Codex can't be kept to only reading")), "{:?}", h.state().state.toasts);
     assert_eq!(h.state().state.project_input, "/btw where are the latest files", "it stays in the box");
@@ -2389,12 +2414,12 @@ fn a_question_the_builder_cannot_answer_is_refused_before_it_is_sent() {
     // Not while its key is missing: the question stays in the box.
     h.state_mut().missing_key.insert("Local".into());
     h.run_steps(1);
-    h.get_by_label("Send (Enter)").click();
+    h.get_by_label("Send").click();
     h.run_steps(2);
     assert_eq!(h.state().state.project_input, "/btw where are the latest files", "it stays in the box");
     h.state_mut().missing_key.clear();
     h.run_steps(1);
-    h.get_by_label("Send (Enter)").click();
+    h.get_by_label("Send").click();
     h.run_steps(2);
     assert_eq!(h.state().state.project_input, "", "it was sent");
     assert_eq!(h.state().asked.get(&root).map(Vec::len), Some(1));
@@ -2991,7 +3016,7 @@ fn disabled_chat_recovery_can_turn_on_the_saved_ai_without_sending_the_draft() {
         let mut h = harness(move || disabled_chat_app(mode));
         h.run_steps(4);
         h.get_by_label("Chat off is turned off. Turn it on or choose another AI.");
-        assert!(h.query_by_label("Send (Enter)").is_none());
+        assert!(h.query_by_label("Send").is_none());
         h.get_by_label("Ask a question").click();
         h.run_steps(2);
         h.key_press(egui::Key::Enter);
@@ -3007,7 +3032,7 @@ fn disabled_chat_recovery_can_turn_on_the_saved_ai_without_sending_the_draft() {
         assert_eq!(h.state().state.input, "Keep this question while I choose an AI");
         assert!(h.state().state.chat.is_empty(), "turning on does not send a model request");
         assert!(h.query_by_value("Choose another AI").is_none());
-        h.get_by_label("Send (Enter)");
+        h.get_by_label("Send");
     }
 }
 
@@ -3025,7 +3050,7 @@ fn disabled_chat_recovery_offers_enabled_choices_and_keeps_the_question() {
     assert!(!h.state().hub.backends().iter().find(|b| b.name == "Chat off").unwrap().enabled);
     assert!(h.state().state.chat.is_empty());
     assert!(h.query_by_label("Turn on").is_none());
-    h.get_by_label("Send (Enter)");
+    h.get_by_label("Send");
 }
 
 #[test]
@@ -3040,7 +3065,7 @@ fn disabled_chat_recovery_can_choose_the_builtin_engines() {
     assert_eq!(h.state().state.input, "Keep this question while I choose an AI");
     assert!(h.state().state.chat.is_empty());
     assert!(h.query_by_label("Turn on").is_none());
-    h.get_by_label("Send (Enter)");
+    h.get_by_label("Send");
 }
 
 #[test]
@@ -3054,7 +3079,7 @@ fn enabled_chat_and_builtin_engines_do_not_offer_recovery() {
         h.run_steps(4);
         assert!(h.query_by_value("Choose another AI").is_none());
         assert!(h.query_by_label("Turn on").is_none());
-        h.get_by_label("Send (Enter)");
+        h.get_by_label("Send");
     }
 }
 
@@ -4877,7 +4902,7 @@ fn the_prompt_box_is_laid_out_with_its_new_height_in_the_frame_it_grows() {
     let field = |h: &Harness<'static, CraftApp>| h.get_by_label("Ask for a change").rect();
     let bottom = |h: &Harness<'static, CraftApp>| field(h).bottom();
     let draft_rects = |h: &Harness<'static, CraftApp>| painted_draft(h, &h.state().state.project_input);
-    let send_bottom = |h: &Harness<'static, CraftApp>| h.get_by_label("Send (Enter)").rect().bottom();
+    let send_bottom = |h: &Harness<'static, CraftApp>| h.get_by_label("Send").rect().bottom();
     let compact = field(&h);
     let before = compact.bottom();
     let before_send = send_bottom(&h);
@@ -4920,11 +4945,11 @@ fn a_long_draft_leaves_send_visible_below_the_plan_in_a_short_window() {
         app
     });
     h.run_steps(6);
-    let before = h.get_by_label("Send (Enter)").rect();
+    let before = h.get_by_label("Send").rect();
     assert!(before.bottom() <= 650.0, "Send starts in the window: {before:?}");
     h.state_mut().state.project_input = ["A long draft in a short pane."; 60].join("\n");
     h.run_steps(6);
-    let after = h.get_by_label("Send (Enter)").rect();
+    let after = h.get_by_label("Send").rect();
     assert!(after.bottom() <= 650.0, "Send stays in the window: {after:?}");
 }
 
@@ -4942,7 +4967,7 @@ fn a_tall_plan_leaves_the_project_controls_in_sight_in_the_smallest_window() {
     });
     h.run_steps(8);
     let clip = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("project-composer-clip"))).expect("the composer viewport was recorded");
-    for label in ["Send (Enter)", "Approvals", "Change it", "Just ask"] {
+    for label in ["Send", "Approvals", "Change it", "Just ask"] {
         let rect = h.get_by_label(label).rect();
         assert!(clip.contains_rect(rect), "{label} at {rect:?} is scrolled out of the composer {clip:?}");
     }
@@ -6994,7 +7019,7 @@ fn a_narrow_window_folds_the_sidebar_and_the_project_details() {
     assert!(new.width() <= 60.0, "the sidebar is folded: {new:?}");
     h.get_by_label("Show the side panel");
     assert!(h.query_by_label("Open folder").is_none(), "folded away until opened");
-    let send = h.get_by_label("Send (Enter)").rect();
+    let send = h.get_by_label("Send").rect();
     assert!(send.max.x <= 760.0 && send.max.y <= 820.0, "the prompt box fits: {send:?}");
 }
 
@@ -7073,7 +7098,7 @@ const ROW_CONTROLS: [&str; 7] = [
     "Just ask",
     "Builder's questions: Ask me",
     "Builder's questions: Decide yourself",
-    "Send (Enter)",
+    "Send",
 ];
 
 /// #983: in a longer language or a narrow window the two switches never went over each other. They
@@ -7108,7 +7133,7 @@ fn the_switches_in_the_prompt_box_never_overlap() {
         for gone in ["Builder's questions:", "or start with /btw to just ask"] {
             assert!(h.query_by_label(gone).is_none(), "at {width} \"{gone}\" is still shown");
         }
-        let send = h.get_by_label("Send (Enter)").rect();
+        let send = h.get_by_label("Send").rect();
         for (name, r) in &all {
             assert!(
                 r.bottom() <= send.bottom() + 0.5 && r.top() >= h.get_by_label("Ask for a change").rect().bottom(),
@@ -7134,7 +7159,7 @@ fn the_prompt_box_row_holds_approvals_and_both_switches() {
         a
     });
     h.run_steps(3);
-    let (clip, send, editor) = (h.get_by_label(ROW_CONTROLS[0]).rect(), h.get_by_label("Send (Enter)").rect(), h.get_by_label("Ask for a change").rect());
+    let (clip, send, editor) = (h.get_by_label(ROW_CONTROLS[0]).rect(), h.get_by_label("Send").rect(), h.get_by_label("Ask for a change").rect());
     for name in &ROW_CONTROLS[1..6] {
         let r = h.get_by_label(name).rect();
         // In the row: under the text, on Send's line, between the paperclip and Send.
@@ -7207,9 +7232,9 @@ fn the_prompt_box_options_fold_into_one_menu_at_200_percent() {
     for name in &ROW_CONTROLS[1..6] {
         assert!(h.query_by_label(name).is_none(), "{name} is folded away");
     }
-    h.get_by_label("Send (Enter)").scroll_to_me();
+    h.get_by_label("Send").scroll_to_me();
     h.run_steps(3);
-    let (options, send) = (h.get_by_role_and_label(Role::Button, "Options").rect(), h.get_by_label("Send (Enter)").rect());
+    let (options, send) = (h.get_by_role_and_label(Role::Button, "Options").rect(), h.get_by_label("Send").rect());
     assert!(
         options.center().y > send.top() && options.center().y < send.bottom() && options.right() < send.left(),
         "Options {options:?} is in Send's row {send:?}"
@@ -8303,7 +8328,7 @@ fn a_projects_prompt_hint_is_level_with_the_controls_beside_it() {
         h.run_steps(8);
         let hint = h.get_by_label("Enter to send · Shift+Enter for a new line").rect().center().y;
         let beside = h.get_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Approvals"))).rect().center().y;
-        let send = h.get_by_label("Send (Enter)").rect().center().y;
+        let send = h.get_by_label("Send").rect().center().y;
         assert!((hint - send).abs() < 1.0 && (hint - beside).abs() < 1.0, "{zoom}x: the hint at {hint}, Send at {send}, Approvals at {beside}");
     }
 }
@@ -8368,7 +8393,7 @@ fn the_prompt_box_is_whole_in_the_smallest_window_at_every_zoom() {
             let clip = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("project-composer-clip"))).expect("the prompt box was drawn");
             let content = h.ctx.data(|d| d.get_temp::<f32>(egui::Id::unique("project-composer-content"))).expect("and measured");
             assert!(window.contains_rect(clip) && content <= clip.height() + 0.5, "{state} at {zoom}x: {content} high in {clip:?}, in {window:?}");
-            let send = h.get_by_label("Send (Enter)").rect();
+            let send = h.get_by_label("Send").rect();
             assert!(clip.contains_rect(send), "{state} at {zoom}x: Send at {send:?} is outside {clip:?}");
             if !files.is_empty() {
                 // What is attached has a row of its own: the first of it, over the text.
@@ -8575,12 +8600,12 @@ fn a_narrow_window_opens_the_side_panel_over_the_feed_and_escape_closes_it() {
     let mut h = pane_harness(egui::vec2(760.0, 820.0));
     // Not poured into the feed: folded, with its tab at the window's edge.
     assert!(h.query_by_label("Open folder").is_none() && h.query_by_label("Project details").is_none(), "the details aren't in the feed");
-    let send = h.get_by_label("Send (Enter)").rect();
+    let send = h.get_by_label("Send").rect();
     h.get_by_label("Show the side panel").click();
     h.run_steps(SETTLE);
     let folder = h.get_by_label("Open folder").rect();
     assert!(folder.left() < send.right(), "it is over the feed: {folder:?}, Send {send:?}");
-    assert_eq!(h.get_by_label("Send (Enter)").rect(), send, "the feed under it didn't move or shrink");
+    assert_eq!(h.get_by_label("Send").rect(), send, "the feed under it didn't move or shrink");
     assert!(h.get_by_label("Fold the side panel").is_focused(), "the keyboard went into it, to its tab");
     assert!(!h.state().state.side_folded, "opening it over the feed isn't a choice kept for wide windows");
     h.key_press(egui::Key::Escape);
@@ -8604,7 +8629,7 @@ fn a_narrow_window_opens_the_side_panel_over_the_feed_and_escape_closes_it() {
     h.get_by_label("Show the sidebar").click();
     h.run_steps(SETTLE);
     assert!(h.get_by_label("New project").rect().width() > 100.0, "the sidebar is open at its width, over the page");
-    assert_eq!(h.get_by_label("Send (Enter)").rect(), send, "the page under it didn't move");
+    assert_eq!(h.get_by_label("Send").rect(), send, "the page under it didn't move");
     h.key_press(egui::Key::Escape);
     h.run_steps(SETTLE);
     assert!(h.get_by_label("New project").rect().width() <= 60.0, "back to its icons");
@@ -8738,11 +8763,11 @@ fn the_panes_and_their_tabs_fit_the_smallest_window_and_200_percent() {
         let rect = |h: &Harness<'static, CraftApp>, label: &str| h.get_by_label(label).rect();
         let tab = |h: &Harness<'static, CraftApp>, pane| rect(h, &pane_tab_label(h.state(), pane));
         let (bar, side) = (tab(&h, Pane::Sidebar), tab(&h, Pane::Side));
-        for (name, r) in [("the sidebar's tab", bar), ("the side panel's tab", side), ("Settings", rect(&h, "Settings")), ("Send", rect(&h, "Send (Enter)"))] {
+        for (name, r) in [("the sidebar's tab", bar), ("the side panel's tab", side), ("Settings", rect(&h, "Settings")), ("Send", rect(&h, "Send"))] {
             assert!(window.contains_rect(r), "{name} at {r:?} is outside {window:?}, {case}");
         }
         assert!(!bar.intersects(side), "the tabs overlap, {case}");
-        for label in ["Send (Enter)", "Ask for a change", "Settings"] {
+        for label in ["Send", "Ask for a change", "Settings"] {
             // The control, not a scroll bar named after it (the prompt box's text scrolls at 200%).
             let r = h.get_by(|n| n.label().as_deref() == Some(label) && n.role() != egui::accesskit::Role::ScrollBar).rect();
             assert!(!r.intersects(bar) && !r.intersects(side), "a tab covers {label} {r:?}, {case}");
@@ -9849,7 +9874,7 @@ mod try_next {
             let window = h.ctx.content_rect();
             let region = region(&h);
             assert!(region.height() <= needs_you_share() * window.height() + 0.5, "Needs you {region:?} is past its share, {case}");
-            let send = h.get_by_label("Send (Enter)").rect();
+            let send = h.get_by_label("Send").rect();
             assert!(window.contains_rect(send), "Send {send:?} is outside {window:?}, {case}");
             assert!(send.top() >= region.bottom() - 0.5, "Send {send:?} is under Needs you {region:?}, {case}");
             let dark = chip(&h, DARK).unwrap_or_else(|| panic!("the short one, {case}"));
@@ -9954,7 +9979,7 @@ mod try_next {
             let window = h.ctx.content_rect();
             let region = region(&h);
             assert!(region.height() <= needs_you_share() * window.height() + 0.5, "Needs you {region:?} is past its share, {case}");
-            let send = h.get_by_label("Send (Enter)").rect();
+            let send = h.get_by_label("Send").rect();
             assert!(window.contains_rect(send), "Send {send:?} is outside {window:?}, {case}");
             assert!(send.top() >= region.bottom() - 0.5, "Send {send:?} is under Needs you {region:?}, {case}");
             assert_eq!(h.get_all_by_role(Role::Button).filter(is_remove).count(), follow_ups::MAX_FOLLOW_UPS, "every one has its Remove, {case}");
@@ -10265,7 +10290,7 @@ mod queued_follow_ups {
     fn a_request_queued_while_building_starts_once_when_the_build_ends_ready() {
         let (_d, ws, runs, mut h) = building();
         let queue_button = h.get_by_role_and_label(Role::Button, QUEUE).rect();
-        let send = h.get_by_label("Send (Enter)").rect();
+        let send = h.get_by_label("Send").rect();
         assert!(queue_button.right() <= send.left() + 0.5, "{queue_button:?} is before Send {send:?}");
         // With nothing typed it is off, as there is nothing to queue, and Tab passes it by.
         assert!(h.get_by_role_and_label(Role::Button, QUEUE).accesskit_node().is_disabled());
@@ -10278,7 +10303,9 @@ mod queued_follow_ups {
         assert_eq!(focused(&h).as_deref(), Some(QUEUE), "Tab goes from Pause to it");
         h.key_press(egui::Key::Tab);
         h.run_steps(2);
-        assert_eq!(focused(&h).as_deref(), Some("Send (Enter)"), "then to Send");
+        assert_eq!(focused(&h).as_deref(), Some("Send"), "then to Send");
+        let button = h.get_by_label("Send").accesskit_node();
+        assert!(button.data().keyboard_shortcut().is_some_and(|k| k.contains("Enter")), "its key is its shortcut, not in its name too");
         h.state_mut().state.project_attachments = vec![std::path::PathBuf::from("shot.png")];
         h.run_steps(2);
         assert!(h.get_by_role_and_label(Role::Button, QUEUE).accesskit_node().is_disabled(), "pictures can't be queued");
@@ -10378,13 +10405,12 @@ mod queued_follow_ups {
             h.set_size(egui::vec2(size.0, size.1));
             h.ctx.set_zoom_factor(zoom);
             h.run_steps(6);
-            h.get_by_label("Send (Enter)").scroll_to_me();
+            h.get_by_label("Send").scroll_to_me();
             h.run_steps(3);
             let case = format!("{size:?} at {zoom}x");
             // "Queue for after" keeps only its icon in a narrow row, its words leading its name.
             let queue = h.get_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with(QUEUE)));
-            let end: Vec<egui::Rect> =
-                [h.get_by_role_and_label(Role::Button, "Pause"), queue, h.get_by_label("Send (Enter)")].iter().map(|n| n.rect()).collect();
+            let end: Vec<egui::Rect> = [h.get_by_role_and_label(Role::Button, "Pause"), queue, h.get_by_label("Send")].iter().map(|n| n.rect()).collect();
             let ours: Vec<(&str, egui::Rect)> = super::ROW_CONTROLS[..6]
                 .iter()
                 .copied()
@@ -11759,7 +11785,7 @@ fn a_project_page_fits_between_the_panes_at_200_percent() {
     use craft_anything_engine::workspace::{TargetRef, Workspace};
     use egui::accesskit::Role;
     fn check(h: &mut Harness<'static, CraftApp>, case: &str) {
-        h.get_by_label("Send (Enter)").scroll_to_me();
+        h.get_by_label("Send").scroll_to_me();
         h.run_steps(3);
         let view = h.ctx.content_rect();
         let target = h
@@ -11774,7 +11800,7 @@ fn a_project_page_fits_between_the_panes_at_200_percent() {
             .map(|n| (n.accesskit_node().role(), n.accesskit_node().label().or(n.accesskit_node().value()).unwrap_or_default().to_string(), n.rect()))
             .filter(|(_, _, r)| r.top() >= feed.top() - 0.5 && r.left() >= feed.left() - 0.5 && r.width() > 0.0 && *r != target)
             .collect();
-        for wanted in ["Project feed", "Send (Enter)", "Ask for a change"] {
+        for wanted in ["Project feed", "Send", "Ask for a change"] {
             assert!(parts.iter().any(|(_, name, _)| name == wanted), "{case}: {wanted} is on the page: {parts:?}");
         }
         for (role, name, r) in &parts {

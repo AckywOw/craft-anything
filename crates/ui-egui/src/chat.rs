@@ -4,7 +4,7 @@
 use crate::i18n::tr;
 use crate::state::{ChatItem, ConsentAnswer};
 use crate::theme::{self, Tokens};
-use crate::tooltip::{Hover as _, Tip};
+use crate::tooltip::{CutLabel, Hover as _, Tip};
 use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, evidence_ui, glossary, icons, widgets};
 use craft_anything_ai::AgentEvent;
@@ -165,7 +165,7 @@ fn target_card(app: &mut CraftApp, ui: &mut Ui) {
                     ui.painter().rect_filled(rect, t.radius, t.accent_soft);
                     icons::paint(ui, rect, crate::kind_icon(target.kind), theme::icon::XL, t.accent_ink);
                     ui.vertical(|ui| {
-                        ui.add(egui::Label::new(theme::heading(&target.name, theme::CARD)).truncate());
+                        ui.add(CutLabel::new(theme::heading(&target.name, theme::CARD)));
                         ui.label(RichText::new(crate::human_bytes(target.bytes.len())).color(t.text_faint).size(theme::CAPTION));
                     });
                 });
@@ -394,7 +394,7 @@ fn attachment_chip(app: &mut CraftApp, ui: &mut Ui, a: &crate::state::ChatAttach
     ui.horizontal(|ui| {
         crate::icons::show(ui, "paperclip", crate::theme::icon::SM, t.text_dim);
         let text = crate::i18n::trf("Attached: {what}", &[("what", &a.label)]);
-        ui.add(egui::Label::new(RichText::new(text).color(t.text_dim).size(crate::theme::CAPTION)).truncate());
+        ui.add(CutLabel::new(RichText::new(text).color(t.text_dim).size(crate::theme::CAPTION)));
         if crate::icons::button(ui, crate::icons::Meaning::Close.icon(), crate::theme::ControlSize::Small, false, "Remove the attachment").clicked() {
             app.state.chat_attachment = None;
         }

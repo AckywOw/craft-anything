@@ -1120,7 +1120,7 @@ pub fn progress_bar(ui: &mut Ui, fraction: Option<f32>, message: &str) {
     ui.label(RichText::new(format!("{pct}{message}")).font(theme::mono(theme::CODE)).color(t.text_dim));
     match fraction {
         Some(_) => crate::motion::refresh(ui.ctx(), Duration::from_millis(100)),
-        None => crate::motion::endless(ui.ctx()),
+        None => crate::motion::endless_at(ui, bar),
     }
 }
 

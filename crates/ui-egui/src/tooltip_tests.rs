@@ -105,7 +105,48 @@ fn a_tooltips_text_has_contrast_on_its_surface() {
     }
 }
 
-/// egui's own tooltips have another surface and another kind of text; these are the app's.
+/// Words cut short have one tooltip, on the app's surface, with all of them and what the control's
+/// own tip says; words that fit have only the control's own, or none.
+#[test]
+fn a_cut_label_has_one_tooltip_with_its_whole_words() {
+    const LONG: &str = "C:/Users/someone/Documents/Projects/A game that was started a long time ago";
+    const WHY: &str = "Where it is kept.";
+    for (words, own) in [(LONG, false), (LONG, true), ("Short", false), ("Short", true)] {
+        let case = format!("{words}, a tip of its own: {own}");
+        let mut set_up = false;
+        let mut h = Harness::builder().with_size(vec2(800.0, 600.0)).with_step_dt(0.05).build_ui(move |ui| {
+            if !std::mem::replace(&mut set_up, true) {
+                crate::CraftApp::setup_context(ui.ctx());
+                crate::theme::apply(ui.ctx(), ThemeKind::Studio);
+                return;
+            }
+            ui.set_max_width(160.0);
+            ui.add(CutLabel::new(words).tip(if own { Tip::text(WHY) } else { Tip::default() }));
+        });
+        h.run_steps(3);
+        let label = h.get_by_role(Role::Label);
+        assert_eq!(label.value().as_deref(), Some(words), "{case}: screen readers have it whole");
+        assert_eq!(label.accesskit_node().data().description(), own.then_some(WHY), "{case}");
+        let at = label.rect();
+        assert!(at.width() <= 160.0, "{case}: {at:?}");
+        h.hover_at(at.center());
+        h.run_steps(12);
+        let fill = surface(&Tokens::get(&h.ctx)).fill;
+        // A frame with a shadow is painted as both at once.
+        let filled = |s: &egui::Shape| matches!(s, egui::Shape::Rect(r) if r.fill == fill);
+        let surfaces = |s: &egui::Shape| if let egui::Shape::Vec(parts) = s { parts.iter().any(filled) } else { filled(s) };
+        let tooltips = h.output().shapes.iter().filter(|s| surfaces(&s.shape)).count();
+        let said: Vec<String> = shown(&h).into_iter().filter(|(_, r)| *r != at).map(|(w, _)| w).collect();
+        let mut wanted: Vec<&str> = Vec::new();
+        wanted.extend((words == LONG).then_some(LONG));
+        wanted.extend(own.then_some(WHY));
+        assert_eq!(said, wanted, "{case}");
+        assert_eq!(tooltips, usize::from(!wanted.is_empty()), "{case}");
+    }
+}
+
+/// egui's own tooltips have another surface and another kind of text; these are the app's. A label
+/// egui cuts short shows one too, so words that may be cut are a [`CutLabel`].
 #[test]
 fn no_screen_uses_eguis_own_tooltips() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -119,6 +160,13 @@ fn no_screen_uses_eguis_own_tooltips() {
         let text = std::fs::read_to_string(&path).unwrap();
         let egui_own = ["on_hover_text", "on_hover_ui", "on_disabled_hover_text", "on_disabled_hover_ui", "show_tooltip_"];
         used.extend(text.lines().filter(|l| egui_own.iter().any(|f| l.contains(f))).map(|l| format!("{name}: {}", l.trim())));
+        // `.truncate()` belongs to the nearest of these before it; a dropdown's shows no tooltip.
+        for (at, _) in text.match_indices(".truncate()") {
+            let before = &text[..at];
+            if before.rfind("dropdown(") <= before.rfind("Label::new(") {
+                used.push(format!("{name}:{}: a label cut short", before.lines().count()));
+            }
+        }
     }
-    assert!(used.is_empty(), "use `tooltip::Hover`: {used:#?}");
+    assert!(used.is_empty(), "use `tooltip::Hover` and `tooltip::CutLabel`: {used:#?}");
 }
