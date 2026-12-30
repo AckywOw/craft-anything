@@ -67,8 +67,13 @@ pub fn unreadable(app: &mut CraftApp, root: &Path) -> Option<String> {
 /// A message's star, at `rect`: on for a starred message, which it marks (an icon, the state
 /// screen readers hear, and the accent: never colour alone).
 pub fn toggle(ui: &mut Ui, rect: Rect, id: Id, starred: bool) -> egui::Response {
+    toggle_sensing(ui, rect, id, Sense::click(), starred)
+}
+
+/// [`toggle`] that senses what it is told to, as [`icons::button_sensing`].
+pub fn toggle_sensing(ui: &mut Ui, rect: Rect, id: Id, sense: Sense, starred: bool) -> egui::Response {
     let t = Tokens::get(ui.ctx());
-    let resp = ui.interact(rect, id, Sense::click());
+    let resp = ui.interact(rect, id, sense);
     let h = widgets::hover_t(ui, &resp);
     let fill = if starred { t.accent_soft } else { theme::mix(egui::Color32::TRANSPARENT, t.hover, h) };
     ui.painter().rect_filled(rect, t.radius_sm, fill);

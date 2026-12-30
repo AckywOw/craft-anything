@@ -1951,34 +1951,52 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         } else {
             0.0
         };
+        // The checkboxes of messages being selected take their room from the conversation's left.
+        let checks = crate::selecting::column(app, ui.ctx(), &ws.root);
+        let left = checks.width();
+        let hold = app.feed_anchor.begin(&ws.root, left) && app.outline.goto.is_none();
         let feed_area = ui.allocate_ui_with_layout(rest, egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_min_height(rest.y);
-            egui::ScrollArea::vertical()
+            let area = egui::ScrollArea::vertical()
                 .named(tr("Project feed"))
                 .min_scrolled_height(0.0)
                 .max_height(rest.y)
                 .auto_shrink([false, false])
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    if scroll_by != 0.0 {
-                        ui.scroll_with_delta(Vec2::new(0.0, scroll_by));
-                    }
-                    ui.horizontal(|ui| {
-                        ui.add_space(pad);
-                        ui.vertical(|ui| {
-                            ui.set_width(max_w);
-                            feed(app, ui, &ws, &waiting);
-                            if jump {
-                                ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
-                            }
-                        });
+                .stick_to_bottom(!hold);
+            match app.feed_anchor.scroll_to.take() {
+                Some(y) => area.vertical_scroll_offset(y),
+                None => area,
+            }
+            .show_viewport(ui, |ui, viewport| {
+                if scroll_by != 0.0 {
+                    ui.scroll_with_delta(Vec2::new(0.0, scroll_by));
+                }
+                ui.horizontal(|ui| {
+                    ui.add_space(pad + left);
+                    ui.vertical(|ui| {
+                        ui.set_width((max_w - left).max(1.0));
+                        feed(app, ui, &ws, &waiting, FeedRoom { full: max_w, checks: &checks });
+                        if jump {
+                            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                        }
                     });
-                })
+                });
+                viewport.top()
+            })
         });
         let view = feed_area.inner.inner_rect;
+        // Narrower messages can be taller. The one the person is at stays where it is, and what
+        // is around it gives way: drawn again from there before this frame is shown.
+        let moved = app.feed_anchor.take_moved();
+        if hold && moved.abs() > 0.1 {
+            let most = (feed_area.inner.content_size.y - view.height()).max(0.0);
+            app.feed_anchor.scroll_to = Some((feed_area.inner.inner + moved).clamp(0.0, most));
+            ui.ctx().request_discard("the conversation changed width");
+        }
         crate::widgets::focus_ring(ui, &feed_pane, view.shrink(1.0));
         crate::keys::region(app, crate::keys::Region::Feed, view);
         let below = feed_area.inner.content_size.y - feed_area.inner.state.clamped_offset().y - view.height();
+        app.feed_anchor.at_end(below < 0.5);
         ui.add_space(jump_taken);
         // With no height for its row and two lines of the feed, the feed keeps the lines; End with
         // the keyboard in it goes to its end.
@@ -2328,9 +2346,18 @@ pub(crate) fn usage_details(app: &CraftApp, ui: &mut Ui, ws: &Workspace) -> bool
     reset_usage
 }
 
-fn feed(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, waiting: &[Note]) {
+/// How the conversation's usual width is shared.
+#[derive(Clone, Copy)]
+struct FeedRoom<'a> {
+    /// The usual width: what the messages have when none are being selected.
+    full: f32,
+    /// The column of checkboxes on the left, which takes its room from it.
+    checks: &'a crate::selecting::Column,
+}
+
+/// The project's conversation and what follows it.
+fn feed(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, waiting: &[Note], room: FeedRoom<'_>) {
     let t = Tokens::get(ui.ctx());
-    let ctx = ui.ctx().clone();
     if reading_conversation(app, &ws.root) {
         widgets::working_since(ui, "Reading the conversation", None, None, None);
     }
@@ -2339,7 +2366,7 @@ fn feed(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, waiting: &[Note]) {
     // Lent out while it's drawn (the cards need the app), not copied every frame; a part that
     // fails to draw still gives it back.
     let items = std::mem::take(&mut app.state.feed);
-    let drawn = crate::guard("feed", || draw_items(app, ui, ws, &items, &ctx, &mut answers, &mut retry));
+    let drawn = crate::guard("feed", || draw_items(app, ui, ws, &items, room, &mut answers, &mut retry));
     app.state.feed = items;
     if drawn.is_none() {
         Notice::danger(&tr("Part of this screen hit a bug and was skipped. Your work is safe.")).show(ui);
@@ -2500,13 +2527,82 @@ pub(crate) fn reading_conversation(app: &CraftApp, root: &Path) -> bool {
 
 /// How tall each item of a conversation was last drawn, while what decides that (the project, the
 /// column's width, the scale, the font, the mode and the language) stays the same.
+///
+/// While the column of checkboxes slides in or out the width changes on every frame. What is out
+/// of view then keeps the height it had, so a long conversation isn't laid out again and again;
+/// once the width stays, every height is measured again.
 #[derive(Default)]
 pub(crate) struct FeedHeights {
-    key: Option<(PathBuf, [u32; 3], bool, String)>,
+    /// The project, then the width, the usual width (`message_actions::beside` goes by it), the
+    /// scale and the font, then the mode and the language.
+    key: Option<(PathBuf, [u32; 4], bool, String)>,
+    /// The width was changing when these were drawn, so they aren't of one width.
+    moving: bool,
     /// By the item's id (`false`), or for the line a run of work folds into, by the run's first
     /// item's id (`true`), with its [`size_mark`] then, so a height stays with its item when items
     /// before it go (a folded checklist replaced).
     heights: HashMap<(FeedId, bool), (SizeMark, f32)>,
+}
+
+/// The item that keeps its place in the view while the column of checkboxes slides in or out: a
+/// narrower conversation can be taller, over that item too. It is the message the person is at: the
+/// one pressed, with the keyboard or under the pointer, else the first in view; none at the
+/// conversation's end, which stays in view by itself.
+#[derive(Default)]
+pub(crate) struct FeedAnchor {
+    root: PathBuf,
+    /// The room the column of checkboxes took when the conversation was last drawn.
+    left: f32,
+    /// The item, and how far down the conversation its top was.
+    at: Option<(FeedId, f32)>,
+    /// It is only the first in view, not one the person is at.
+    by_view: bool,
+    /// The width is changing, or was when the conversation was last drawn: the item is kept.
+    holding: bool,
+    /// How far down the item has gone since the conversation was drawn before.
+    moved: f32,
+    /// Where the conversation is to be scrolled to for that, the next time it is drawn.
+    scroll_to: Option<f32>,
+}
+
+impl FeedAnchor {
+    /// Before the conversation of `root` is drawn, with `left` taken from its width: whether an
+    /// item keeps its place.
+    fn begin(&mut self, root: &Path, left: f32) -> bool {
+        if self.root != root {
+            *self = FeedAnchor { root: root.to_path_buf(), left, ..Default::default() };
+        }
+        self.holding |= self.left != left;
+        self.left = left;
+        self.holding && self.at.is_some()
+    }
+
+    /// The conversation was drawn with the item, if it is there still, `now` far down; `moving`:
+    /// its width isn't at its last yet. False once another item can be noted.
+    fn drawn(&mut self, now: Option<f32>, moving: bool) -> bool {
+        if !self.holding {
+            return false;
+        }
+        self.moved = 0.0;
+        self.at = self.at.take().zip(now).map(|((id, before), now)| {
+            self.moved = now - before;
+            (id, now)
+        });
+        // Once more after the last change, to see that nothing moves any more.
+        self.holding = moving || self.moved != 0.0;
+        self.holding
+    }
+
+    fn take_moved(&mut self) -> f32 {
+        std::mem::take(&mut self.moved)
+    }
+
+    /// Whether the conversation is scrolled to its end.
+    fn at_end(&mut self, end: bool) {
+        if end && self.by_view && !self.holding {
+            self.at = None;
+        }
+    }
 }
 
 /// An item's kind, two of its lengths, and how it is shown (cut or whole, under a name or not).
@@ -2573,10 +2669,12 @@ fn draw_items(
     ui: &mut Ui,
     ws: &Workspace,
     items: &Feed,
-    ctx: &egui::Context,
+    FeedRoom { full, checks }: FeedRoom<'_>,
     answers: &mut Vec<(String, Answer, String)>,
     retry: &mut bool,
 ) {
+    let ctx = &ui.ctx().clone();
+    let top = ui.cursor().min.y;
     let advanced = !app.beginner();
     // Questions about the build, among the items they were asked after.
     let mut next_asked = 0;
@@ -2587,12 +2685,18 @@ fn draw_items(
         }
     };
     let width = ui.available_width();
-    let sizes = [width, ui.ctx().pixels_per_point(), ui.text_style_height(&egui::TextStyle::Body)].map(f32::to_bits);
+    let sizes = [width, full, ui.ctx().pixels_per_point(), ui.text_style_height(&egui::TextStyle::Body)].map(f32::to_bits);
     let key = (ws.root.clone(), sizes, advanced, crate::i18n::language());
     let mut heights = std::mem::take(&mut app.feed_heights);
-    if heights.key.as_ref() != Some(&key) {
-        heights = FeedHeights { key: Some(key), heights: HashMap::new() };
+    let usable = match &heights.key {
+        // The width alone may differ.
+        Some((root, [_, rest @ ..], mode, language)) if checks.moving() => (root, &rest[..], mode, language) == (&key.0, &key.1[1..], &key.2, &key.3),
+        before => !heights.moving && before.as_ref() == Some(&key),
+    };
+    if !usable {
+        heights = FeedHeights { key: Some(key), ..Default::default() };
     }
+    heights.moving = checks.moving();
     // A question is drawn before the item it was asked after, so no run of work goes across one.
     let breaks: Vec<usize> = app.asked.get(&ws.root).map(|l| l.iter().map(|a| a.after).collect()).unwrap_or_default();
     // When each item came, for its fade; kept per project.
@@ -2611,7 +2715,9 @@ fn draw_items(
         goto: goto.flatten(),
         went: false,
         stars,
-        selected: app.selecting.as_ref().filter(|s| s.root == ws.root).map(|s| s.ticked.clone()),
+        checks,
+        beside: message_actions::beside(full),
+        left: ui.cursor().min.x,
         clip_top: ui.clip_rect().top(),
         top: None,
         drawn: Vec::new(),
@@ -2654,6 +2760,14 @@ fn draw_items(
     }
     app.outline.top = pass.top.map(|i| (ws.root.clone(), i));
     note_focused_item(app, ctx, ws, items, &pass.drawn, ui.layer_id(), ui.clip_rect());
+    let place = |id: &FeedId| items.position(id).and_then(|i| pass.drawn.iter().find(|(drawn, _)| *drawn == i)).map(|(_, r)| r.top() - top);
+    let kept = app.feed_anchor.at.as_ref().and_then(|(id, _)| place(id));
+    if !app.feed_anchor.drawn(kept, checks.moving()) {
+        let near = item_near(app, ui, items, &pass.drawn, pass.pressed.as_ref().map(|(id, _)| id));
+        app.feed_anchor.by_view = near.is_none();
+        let id = near.or_else(|| items.id(pass.top?));
+        app.feed_anchor.at = id.and_then(|id| place(&id).map(|y| (id, y)));
+    }
     match pass.pressed.take() {
         Some((id, Pressed::Star(on))) => app.set_star(&id, on),
         Some((id, Pressed::Window)) => crate::message_window::open_from(app, ctx, ws, &id),
@@ -2685,11 +2799,36 @@ fn note_focused_item(
     // Only a widget in the feed's own layer and in its view: a popup over the feed (a shortcut's
     // second key waiting, a menu) or the prompt box's row under it isn't in a message there.
     let at = ctx.read_response(focused).map(|r| (r.layer_id, r.rect.center())).filter(|(l, p)| *l == layer && view.contains(*p)).map(|(_, p)| p);
-    match at.and_then(|p| drawn.iter().find(|(_, r)| r.contains(p))).and_then(|(i, _)| items.id(*i)) {
+    match at.and_then(|p| item_at(items, drawn, p)) {
         Some(id) => app.outline.focused = Some((ws.root.clone(), id)),
         None if !app.state.palette.open && app.state.keys.chord.is_none() => app.outline.focused = None,
         None => {}
     }
+}
+
+/// The item drawn at `p`, or beside it where its checkbox is.
+fn item_at(items: &Feed, drawn: &[(usize, egui::Rect)], p: egui::Pos2) -> Option<FeedId> {
+    let reach = |r: &egui::Rect| egui::Rect::from_min_max(r.min - Vec2::new(crate::selecting::Column::WIDTH, 0.0), r.max);
+    drawn.iter().find(|(_, r)| reach(r).contains(p)).and_then(|(i, _)| items.id(*i))
+}
+
+/// The item in view that the person is at: the one `pressed`, else the one the keyboard is in, else
+/// the one under the pointer, else the one the keyboard was in before the palette or the prompt box
+/// took it.
+fn item_near(app: &CraftApp, ui: &Ui, items: &Feed, drawn: &[(usize, egui::Rect)], pressed: Option<&FeedId>) -> Option<FeedId> {
+    let ctx = ui.ctx();
+    let view = ui.clip_rect();
+    let in_view = |id: &&FeedId| {
+        let at = items.position(id).and_then(|i| drawn.iter().find(|(drawn, _)| *drawn == i));
+        at.is_some_and(|(_, r)| view.y_range().intersects(r.y_range()))
+    };
+    if let Some(id) = pressed.filter(in_view) {
+        return Some(id.clone());
+    }
+    let keyboard = app.outline.focused.as_ref().map(|(_, id)| id).filter(in_view);
+    let there_now = ctx.memory(|m| m.focused().is_some()) && !ctx.text_edit_focused();
+    let pointer = || ctx.pointer_hover_pos().filter(|_| ui.rect_contains_pointer(view)).and_then(|p| item_at(items, drawn, p));
+    keyboard.filter(|_| there_now).cloned().or_else(pointer).or_else(|| keyboard.cloned())
 }
 
 /// The id of a feed item's own place for the keyboard, which it has only while the outline sends
@@ -2723,8 +2862,12 @@ struct Pass<'a> {
     went: bool,
     /// The starred messages' numbers.
     stars: std::collections::HashSet<u64>,
-    /// The messages selected, while they are being selected (`crate::selecting`).
-    selected: Option<std::collections::HashSet<u64>>,
+    /// The column of checkboxes on the left (`crate::selecting`), and where the messages start.
+    checks: &'a crate::selecting::Column,
+    left: f32,
+    /// A message's actions are beside it, not over it: by the conversation's usual width, so they
+    /// don't change places as the checkboxes come.
+    beside: bool,
     /// The top of the feed's view, and the first item that reaches below it: the outline's
     /// current row.
     clip_top: f32,
@@ -2921,15 +3064,18 @@ impl Pass<'_> {
         // message can be starred and opened in its own window; any can be copied.
         let star = message_actions::is_kept(item, &id).then(|| id.number().is_some_and(|n| self.stars.contains(&n)));
         let starred = star == Some(true);
-        let beside = message_actions::beside(self.width);
+        let beside = self.beside;
+        let selecting = self.checks.on;
         let actions_id = message_actions::row_id(&ws.root, &id);
         let mut action = None;
-        // While messages are being selected (`crate::selecting`), whether this one is.
-        let ticked = self.selected.as_ref().map(|s| id.number().is_some_and(|n| s.contains(&n)));
-        // Behind the item: a mark on one holding a find match, stronger on the match shown, and on
-        // one selected.
-        let found = self.found.binary_search(&i).is_ok();
-        let backdrop = (found || ticked == Some(true)).then(|| ui.painter().add(egui::Shape::Noop));
+        // Only what can be selected has a checkbox.
+        let check = star.is_some() && (selecting || self.checks.open > 0.0);
+        let ticked = check && id.number().is_some_and(|n| self.checks.ticked.contains(&n));
+        let (checks, left) = (self.checks, self.left);
+        let mut toggled = false;
+        let body = ui.text_style_height(&egui::TextStyle::Body);
+        // Behind the item: a mark on one holding a find match, stronger on the match shown.
+        let backdrop = self.found.binary_search(&i).is_ok().then(|| ui.painter().add(egui::Shape::Noop));
         #[cfg(test)]
         ITEMS_LAID_OUT.with(|n| n.set(n.get() + 1));
         let t = self.t;
@@ -2940,18 +3086,28 @@ impl Pass<'_> {
         let faded = self.fade(ui, &key);
         let drawn = ui.push_id(("feed item", &id), |ui| {
             ui.multiply_opacity(faded);
+            // The message's checkbox, level with its first line, whose middle is at `y`. Drawn as
+            // the message is, so Tab meets them in the conversation's order.
+            let mut checkbox = |ui: &mut Ui, y: f32, words: &str| {
+                if check {
+                    toggled = selection_checkbox(ui, checks, egui::pos2(left, y), message_actions::select_id(&ws.root, &id), ticked, words);
+                }
+            };
             match item {
                 FeedItem::User(text) => {
                     let room = message_actions::width() + theme::space::SM;
-                    let (over, at) = if beside {
+                    let (over, line, at) = if beside {
                         feed_view::speaker(ui, feed_view::Speaker::You, 0.0);
-                        chat::user_bubble_beside(ui, text.text(), false, message_actions::width())
+                        let (bubble, at) = chat::user_bubble_beside(ui, text.text(), false, message_actions::width());
+                        (bubble, at.y, at)
                     } else {
                         let name = feed_view::speaker(ui, feed_view::Speaker::You, room);
-                        let (bubble, _) = chat::user_bubble_beside(ui, text.text(), false, 0.0);
-                        (bubble, egui::pos2(name.left() - room, name.center().y - theme::ControlSize::Small.height() / 2.0))
+                        let (bubble, at) = chat::user_bubble_beside(ui, text.text(), false, 0.0);
+                        (bubble, at.y, egui::pos2(name.left() - room, name.center().y - theme::ControlSize::Small.height() / 2.0))
                     };
-                    action = message_actions::row(ui, actions_id, over, at, star, ticked, text.text());
+                    // What goes beside a bubble starts a point over its words.
+                    checkbox(ui, line + 1.0 + body / 2.0, text.text());
+                    action = message_actions::row(ui, actions_id, over, at, star, selecting);
                 }
                 FeedItem::Step { text, .. } => chat::activity_row(ui, RichText::new(text).color(t.text_dim).size(theme::SMALL)),
                 FeedItem::Paused => chat::activity_row(ui, RichText::new(tr("Paused.")).color(t.text_dim).size(theme::SMALL)),
@@ -2976,7 +3132,9 @@ impl Pass<'_> {
                     let p = feed_view::prose(ui, prose, words.trim(), *streaming, !advanced, if beside { room } else { 0.0 }, |ui, over| {
                         let top = line.map_or(over.top(), |y| y - theme::ControlSize::Small.height() / 2.0);
                         let at = egui::pos2(over.right() - message_actions::width(), top);
-                        action = message_actions::row(ui, actions_id, over, at, star, ticked, words.trim());
+                        // A paragraph's first line stands at the foot of a row as tall as a control.
+                        checkbox(ui, over.top() + theme::ControlSize::Small.height() - body / 2.0, words.trim());
+                        action = message_actions::row(ui, actions_id, over, at, star, selecting);
                     });
                     moving = p.moving;
                 }
@@ -3045,6 +3203,14 @@ impl Pass<'_> {
         }
         let rect = drawn.response.rect;
         self.drawn.push((i, rect));
+        if ticked {
+            // How far the message ticked goes, in the gap beside it; its checkbox says it is.
+            let mark = egui::Rect::from_min_size(egui::pos2(left - crate::selecting::Column::GAP, rect.top()), Vec2::new(theme::space::XXS, rect.height()));
+            ui.painter().rect_filled(mark, theme::space::XXS / 2.0, t.accent_ink.gamma_multiply(checks.open));
+        }
+        if toggled {
+            self.pressed = Some((id.clone(), Pressed::Select { range: ui.input(|i| i.modifiers.shift) }));
+        }
         match action {
             Some(message_actions::Action::Copy) => {
                 if let Some(words) = message_actions::words(item) {
@@ -3077,9 +3243,7 @@ impl Pass<'_> {
             let shape = if target {
                 egui::epaint::RectShape::new(rect, t.radius_sm, t.accent_soft, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Outside)
             } else {
-                // A bubble has the accent wash itself, so the wash alone wouldn't show it selected.
-                let edge = if ticked == Some(true) { egui::Stroke::new(1.0, t.accent) } else { egui::Stroke::NONE };
-                egui::epaint::RectShape::new(rect, t.radius_sm, t.accent_soft.gamma_multiply(0.45), edge, egui::StrokeKind::Outside)
+                egui::epaint::RectShape::filled(rect, t.radius_sm, t.accent_soft.gamma_multiply(0.45))
             };
             ui.painter().set(idx, shape);
         }
@@ -3090,6 +3254,22 @@ impl Pass<'_> {
         }
         ui.add_space(chat::MESSAGE_GAP);
     }
+}
+
+/// A message's checkbox in the column `checks`, before the messages that start at `at`, its middle
+/// level with `at`: all of them on one vertical, however wide a message is. True when it was
+/// pressed. Once messages aren't being selected any more it is only a picture that goes.
+fn selection_checkbox(ui: &mut Ui, checks: &crate::selecting::Column, at: egui::Pos2, id: egui::Id, ticked: bool, words: &str) -> bool {
+    let side = theme::ControlSize::Small.height();
+    let rect = egui::Rect::from_min_size(egui::pos2(at.x - crate::selecting::Column::GAP - side, at.y - side / 2.0), Vec2::splat(side));
+    // A child that takes no room.
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    ui.multiply_opacity(checks.open);
+    if checks.on {
+        return message_actions::checkbox(&mut ui, rect, id, ticked, words).clicked();
+    }
+    message_actions::paint_checkbox(&ui, rect, ticked, 0.0);
+    false
 }
 
 fn work(ui: &mut Ui, tools: &[(String, Option<bool>)], notes: &[String], advanced: bool, t: &Tokens) {
@@ -5759,6 +5939,97 @@ mod tests {
         app.read_conversation(&ws);
         settle_conversation(&mut app);
         assert!(app.selecting.is_none(), "one without the messages ticked");
+    }
+
+    /// While the column of checkboxes slides in or out, only what is in view is laid out and the
+    /// message under the pointer stays where it is, though what is over it wraps onto more lines.
+    /// Then every height is measured again, also when the slide turned back half way.
+    #[test]
+    fn the_checkboxes_slide_in_without_moving_the_message_under_the_pointer_or_keeping_old_heights() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Game", "Make a game", TargetRef::None).unwrap();
+        let mut feed = craft_anything_engine::feed::load_for_write(&ws);
+        for i in 0..60 {
+            // Of many lengths, so some take one more line in a narrower column.
+            feed.push(FeedItem::User(UserItem::Text(format!("Request {i} {}", "word ".repeat(40 + i)))));
+            feed.push(FeedItem::Agent { text: format!("Answer {i} {}", "word ".repeat(50 + i)), streaming: false });
+        }
+        craft_anything_engine::feed::save(&ws.root, &mut feed).unwrap();
+        let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Experienced, true));
+        app.open_workspace(ws.clone());
+        settle_conversation(&mut app);
+        let all = app.state.feed.len();
+        let ctx = egui::Context::default();
+        CraftApp::setup_context(&ctx);
+        // One frame: the messages painted, by their first two words, with their tops; and how many
+        // items were laid out for it.
+        let frame = |app: &mut CraftApp, events: Vec<egui::Event>| {
+            ITEMS_LAID_OUT.with(|n| n.set(0));
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 820.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| app.show(ui));
+            out.textures_delta.clear();
+            let words = |s: &str| s.split(' ').take(2).collect::<Vec<_>>().join(" ");
+            let shown: Vec<(String, egui::Rect)> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().contains(" word ") => Some((words(t.galley.text()), t.galley.rect.translate(t.pos.to_vec2()))),
+                    _ => None,
+                })
+                .collect();
+            (shown, ITEMS_LAID_OUT.with(std::cell::Cell::get))
+        };
+        let settle = |app: &mut CraftApp| (0..40).map(|_| frame(app, Vec::new())).last().unwrap().0;
+        settle(&mut app);
+        let at = egui::pos2(600.0, 400.0);
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 1500.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut app, vec![wheel]);
+        // Onto the message nearest to the middle of the view.
+        let shown = settle(&mut app);
+        let (under, place) = shown.iter().min_by(|(_, a), (_, b)| (a.center().y - at.y).abs().total_cmp(&(b.center().y - at.y).abs())).cloned().unwrap();
+        frame(&mut app, vec![egui::Event::PointerMoved(place.center())]);
+        settle(&mut app);
+        let top = place.top();
+        let selecting = || {
+            let mut s = crate::selecting::Selecting::default();
+            s.root = ws.root.clone();
+            Some(s)
+        };
+        // In, out, then in and back out half way.
+        for (on, frames) in [(true, 40), (false, 40), (true, 4), (false, 40)] {
+            app.selecting = if on { selecting() } else { None };
+            let (mut whole, mut lefts) = (0, Vec::new());
+            for i in 0..frames {
+                let (shown, laid_out) = frame(&mut app, Vec::new());
+                let now = shown.iter().find(|(w, _)| *w == under).expect("it is still in view").1;
+                assert!((now.top() - top).abs() < 1.0, "frame {i}, selecting {on}: {under} went from {top} to {}", now.top());
+                whole += usize::from(laid_out >= all);
+                lefts.extend(shown.iter().filter(|(w, _)| w.starts_with("Answer")).map(|(_, r)| r.left().round() as i32));
+            }
+            lefts.sort_unstable();
+            lefts.dedup();
+            assert!(lefts.len() > 3, "selecting {on}: it slides: {lefts:?}");
+            assert!(whole <= 1, "selecting {on}: the whole conversation was laid out {whole} times");
+            if frames < 40 {
+                continue;
+            }
+            // What is kept is what laying out every item gives: the end is as far away.
+            let kept = frame(&mut app, Vec::new()).0;
+            let height = |app: &CraftApp| app.feed_heights.heights.values().map(|(_, h)| *h).sum::<f32>();
+            let sum = height(&app);
+            let arrow = egui::Event::Key { key: egui::Key::ArrowUp, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+            let (shown, laid_out) = frame(&mut app, vec![arrow]);
+            assert!(laid_out >= all, "an arrow key needs every item");
+            assert_eq!(kept, shown, "selecting {on}: nothing moves when every item is laid out");
+            assert!((height(&app) - sum).abs() < 1.0, "selecting {on}: {sum} kept, {} laid out", height(&app));
+        }
     }
 
     #[test]

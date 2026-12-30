@@ -1683,6 +1683,8 @@ fn outline_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn 
     #[derive(Clone, Copy, PartialEq)]
     enum Pick {
         Tick,
+        /// The column of checkboxes half way in.
+        Midway,
         Name,
         Tab,
         Open,
@@ -1693,6 +1695,7 @@ fn outline_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn 
         ("zz-selecting-advanced", w, h, Mode::Experienced, Pick::Tick, 1.0),
         ("zz-selecting-smallest", 760.0, 520.0, Mode::Beginner, Pick::Tick, 1.0),
         ("zz-selecting-200", 760.0, 520.0, Mode::Beginner, Pick::Tick, 2.0),
+        ("zz-selecting-midway", w, h, Mode::Beginner, Pick::Midway, 1.0),
         ("zz-selecting-name", w, h, Mode::Beginner, Pick::Name, 1.0),
         ("zz-selecting-name-200", 760.0, 520.0, Mode::Beginner, Pick::Name, 2.0),
         ("zz-selections", w, h, Mode::Beginner, Pick::Tab, 1.0),
@@ -1718,7 +1721,7 @@ fn outline_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn 
             .filter(|e| matches!(e.item, FeedItem::User(_) | FeedItem::Agent { .. }))
             .filter_map(|e| e.id.number())
             .collect();
-        if !matches!(act, Pick::Tick | Pick::Name) {
+        if !matches!(act, Pick::Tick | Pick::Midway | Pick::Name) {
             use craft_anything_engine::workspace::{follow_ups::AddedBy, selections};
             let picked = |at: &[usize]| at.iter().filter_map(|i| messages.get(*i).copied()).collect::<Vec<_>>();
             for (words, at, by) in [
@@ -1741,6 +1744,16 @@ fn outline_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn 
             if zoom != 1.0 {
                 harness.ctx.set_zoom_factor(zoom);
                 settle(harness);
+            }
+            if act == Pick::Midway {
+                let mut selecting = craft_anything_ui_egui::selecting::Selecting::default();
+                selecting.root = harness.state().workspace.as_ref().map(|ws| ws.root.clone()).unwrap_or_default();
+                selecting.ticked = messages.iter().copied().skip(4).collect();
+                harness.state_mut().selecting = Some(selecting);
+                let now = harness.ctx.input(|i| i.time);
+                harness.input_mut().time = Some(now + f64::from(craft_anything_ui_egui::motion::Motion::Pane.secs()) / 2.0);
+                harness.step();
+                return;
             }
             if act == Pick::Tick || act == Pick::Name {
                 // The third message's button, then the checkboxes of the last two but one.
@@ -1766,6 +1779,13 @@ fn outline_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn 
                     save.click();
                 }
                 settle(harness);
+                // At 200% only the end shows a message with its checkbox whole.
+                if zoom > 1.0
+                    && let Some(jump) = harness.query_by_role_and_label(Role::Button, "Jump to latest")
+                {
+                    jump.click();
+                    settle(harness);
+                }
                 return;
             }
             if !craft_anything_ui_egui::panes::is_open(harness.state(), craft_anything_ui_egui::panes::Pane::Side) {

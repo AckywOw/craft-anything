@@ -20,7 +20,8 @@ pub enum Motion {
     Hover,
     /// A card or fold opens or closes (egui's own folds and fades use it too).
     Fold,
-    /// A pane folds away or shows, sliding over the content.
+    /// A pane folds away or shows, sliding over the content; the column of checkboxes slides in
+    /// beside the conversation, or out.
     Pane,
     /// "Needs you" slides up into the tray once.
     Tray,

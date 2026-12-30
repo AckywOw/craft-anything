@@ -2,14 +2,16 @@
 //! to copy together, open in a window of their own or save under a name (`crate::selections`).
 //!
 //! It starts with a message's Select button (`crate::message_actions`) or with "Select messages",
-//! and every saved message then has a checkbox where that button is, so nothing moves. What can be
-//! done with the ones ticked is in the bar over the page, in place of the project's own
-//! (`crate::project_bar`): it stays in view, and covers neither the conversation nor what is under
-//! it. Esc, Cancel, the command again, another project or page, and a conversation read again
+//! and a column of checkboxes then slides in on the conversation's left, one for every saved message,
+//! level with its first line ([`Column`]). The conversation gives it the room: its left edge moves,
+//! its right edge doesn't. What can be done with the ones ticked is in the bar over the page, in
+//! place of the project's own (`crate::project_bar`): it stays in view, and covers neither the
+//! conversation nor what is under it. Esc, Cancel, the command again, another project or page, and a conversation read again
 //! without the messages ticked stop it.
 
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Meaning};
+use crate::motion::{self, Motion};
 use crate::state::{Feed, Modal, Screen};
 use crate::theme::{self, ControlSize, Tokens};
 use crate::widgets::{self, ButtonKind};
@@ -40,6 +42,66 @@ pub struct Selecting {
     asked: bool,
     /// What had the keyboard when it started.
     from: Option<Id>,
+    /// The conversation goes to another place as it starts: the column is there at once, so that
+    /// place is found in a conversation that has its width already.
+    at_once: bool,
+}
+
+/// The column of checkboxes, as it is drawn this frame.
+pub(crate) struct Column {
+    /// How far in it is, from 0 to 1.
+    pub open: f32,
+    /// The numbers ticked, while messages are being selected; until the column is gone, the ones
+    /// that were.
+    pub ticked: HashSet<u64>,
+    /// Messages are being selected: the checkboxes can be pressed.
+    pub on: bool,
+}
+
+impl Column {
+    /// The room between the checkboxes and the messages.
+    pub const GAP: f32 = theme::space::SM;
+    /// The room it takes once it is in.
+    pub const WIDTH: f32 = ControlSize::Small.height() + Self::GAP;
+
+    /// The room it takes now.
+    pub fn width(&self) -> f32 {
+        Self::WIDTH * self.open
+    }
+
+    /// It is on its way in or out.
+    pub fn moving(&self) -> bool {
+        self.open > 0.0 && self.open < 1.0
+    }
+}
+
+fn column_id(root: &Path) -> Id {
+    Id::unique(("selecting-column", root))
+}
+
+/// The column beside the conversation of `root`, sliding in while messages are being selected and
+/// out once they aren't (at once with Reduce motion). Asked on every frame that draws it.
+pub(crate) fn column(app: &mut CraftApp, ctx: &egui::Context, root: &Path) -> Column {
+    let selecting = app.selecting.as_ref().filter(|s| s.root == root);
+    let on = selecting.is_some();
+    let time = if selecting.is_some_and(|s| s.at_once) { 0.0 } else { motion::duration(ctx, Motion::Pane) };
+    // A frame drawn a second time, to put the conversation back, has the width it was put back for:
+    // egui may count the time on in between.
+    let (frame, id) = (ctx.cumulative_frame_nr(), column_id(root).with("frame"));
+    let open = match ctx.data(|d| d.get_temp::<(u64, bool, f32)>(id)).filter(|(f, was, _)| *f == frame && *was == on) {
+        Some((_, _, open)) => open,
+        None => ctx.animate_bool_with_time(column_id(root), on, time),
+    };
+    ctx.data_mut(|d| d.insert_temp(id, (frame, on, open)));
+    if open > 0.0 && open < 1.0 {
+        ctx.request_repaint();
+    }
+    if let Some(s) = selecting {
+        app.was_ticked.clone_from(&s.ticked);
+    } else if open <= 0.0 {
+        app.was_ticked.clear();
+    }
+    Column { open, ticked: app.was_ticked.clone(), on }
 }
 
 /// How much of the first message names a new selection.
@@ -116,9 +178,11 @@ pub(crate) fn save_done(app: &mut CraftApp, job: u64, saved: bool) {
 }
 
 /// Stop selecting once its conversation isn't the page's. Called on every frame.
-pub(crate) fn follow_page(app: &mut CraftApp) {
+pub(crate) fn follow_page(app: &mut CraftApp, ctx: &egui::Context) {
     let shown = app.workspace.as_ref().filter(|_| app.state.screen == Screen::Project).map(|w| &w.root);
-    if app.selecting.as_ref().is_some_and(|s| Some(&s.root) != shown) {
+    if let Some(s) = app.selecting.as_ref().filter(|s| Some(&s.root) != shown) {
+        // Out of sight, so gone at once: nothing slides when the project is opened again.
+        ctx.animate_bool_with_time(column_id(&s.root), false, 0.0);
         stop(app);
     }
 }
@@ -166,6 +230,9 @@ pub(crate) fn show_saved(app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace
         return app.toast(tr("Save or cancel the messages you're selecting first."), true);
     }
     begin(app, ctx, ws.root.clone(), here, Some(id));
+    if let Some(s) = &mut app.selecting {
+        s.at_once = true;
+    }
     crate::outline::go_to(app, &ws.root, first);
 }
 

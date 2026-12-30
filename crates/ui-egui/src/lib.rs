@@ -723,6 +723,8 @@ pub struct CraftApp {
     /// The messages being selected in the open project's conversation, while they are
     /// (`selecting`).
     pub selecting: Option<selecting::Selecting>,
+    /// The ones ticked last, drawn until their column of checkboxes is gone (`selecting::column`).
+    was_ticked: std::collections::HashSet<u64>,
     /// The conversation's outline in the side panel: its rows, filters and where it points the
     /// feed (`outline`).
     pub outline: outline::Outline,
@@ -778,6 +780,8 @@ pub struct CraftApp {
     pub thumbs: std::collections::HashMap<PathBuf, project::Thumb>,
     /// How tall each item of the open conversation was last drawn.
     feed_heights: project::FeedHeights,
+    /// The item of the open conversation that keeps its place while its width changes.
+    feed_anchor: project::FeedAnchor,
     /// Pictures of the attachments in the prompt boxes (`CraftApp::previews`).
     pub previews: std::collections::HashMap<PathBuf, project::Thumb>,
     /// The kinds of thing this app can make; a fork registers its own here.
@@ -980,6 +984,7 @@ impl CraftApp {
             stars: Default::default(),
             selections: Default::default(),
             selecting: None,
+            was_ticked: Default::default(),
             outline: Default::default(),
             make_estimate: Default::default(),
             stall_after: project_side::STALL_AFTER,
@@ -1004,6 +1009,7 @@ impl CraftApp {
             open_url: None,
             thumbs: Default::default(),
             feed_heights: Default::default(),
+            feed_anchor: Default::default(),
             previews: Default::default(),
             kinds: craft_anything_ai::rebuild::KindRegistry::built_in(),
             game_engines: None,
@@ -3119,7 +3125,7 @@ impl CraftApp {
     /// top (the palette, a dialog, Settings, the update window, the find bar) or go back home.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         panes::follow_page(self, ctx);
-        selecting::follow_page(self);
+        selecting::follow_page(self, ctx);
         keys::dispatch(self, ctx);
         // After the dispatcher: a two-step shortcut's Esc is its own.
         let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));

@@ -3296,6 +3296,12 @@ branch and merged into that one after review and green checks.
 - [x] "Show in the conversation" wherever a message is shown outside it: a message's own window
       and each starred row have the button a selection's window has; off, with the reason, when
       the message is gone or its project isn't open — branch `feature/r2.14-jump-to-message`
+- [x] The checkboxes of messages being selected are one column on the conversation's left, level
+      with each message's first line, which slides in and out while the message the person is at
+      keeps its place; the prompt box's keyboard hint is level with the buttons beside it —
+      branch `feature/r2.14-select-column`
+- [ ] The conversation's scroll bar as a ruler, with a tick at each message the person sent: click
+      a tick to go to that message
 - [ ] Send a saved selection's messages to the builder with the next request, as what it is about
 - [ ] A pinned build's Rename and Delete dialogs, closed with Esc or a click outside, give the
       keyboard back to what opened them, as a selection's do (`selections::give_back`)

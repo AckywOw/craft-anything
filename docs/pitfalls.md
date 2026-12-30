@@ -2049,3 +2049,18 @@ while something waited in "Needs you"; with nothing waiting, the conversation ke
 and the smallest window at 200% cut the box off. Check a layout rule in every state of the page,
 the empty one first, and check that the last control is inside the window without scrolling to it:
 a test that calls `scroll_to_me` first can't see that it was cut off.
+
+**A repeated control placed by what is beside it.** Each message's checkbox stood beside its
+bubble, so it moved with the bubble's width and no two were in line. A control that repeats down a
+list has one column, and a test checks that all of them share one x, with a short item and a long
+one.
+
+**A second pass that moved the animation on.** The conversation was drawn again in the same frame
+(`request_discard`) to put a message back in its place, but the width that slides in had gone one
+step further by then, wrapped another line, and moved the message after all. egui counts time on
+for a second pass when the input has none, as in the test harness. A value that a second pass
+corrects for is read once per frame (`cumulative_frame_nr`).
+
+**Words given no height in a row of buttons.** egui centres an item taller than the row's height
+from its top, so the prompt box's hint, laid out in a child of height 0, hung below the middle line
+of the buttons. Give a child in a centred row the row's own height, and compare centres in a test.

@@ -8243,6 +8243,22 @@ fn jump_to_latest_covers_no_message_in_the_smallest_window_at_200_percent() {
     assert!(h.query_by_label("Jump to latest").is_none(), "used from the keyboard, it went to the end");
 }
 
+/// On a project's page the prompt box's keyboard hint is on the middle line of the controls beside
+/// it and of Send, at 100% and 200%.
+#[test]
+fn a_projects_prompt_hint_is_level_with_the_controls_beside_it() {
+    use egui::accesskit::Role;
+    let mut h = readable_feed(Mode::Beginner, egui::vec2(2560.0, 1640.0), nothing_waiting);
+    for zoom in [1.0, 2.0] {
+        h.ctx.set_zoom_factor(zoom);
+        h.run_steps(8);
+        let hint = h.get_by_label("Enter to send · Shift+Enter for a new line").rect().center().y;
+        let beside = h.get_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Approvals"))).rect().center().y;
+        let send = h.get_by_label("Send (Enter)").rect().center().y;
+        assert!((hint - send).abs() < 1.0 && (hint - beside).abs() < 1.0, "{zoom}x: the hint at {hint}, Send at {send}, Approvals at {beside}");
+    }
+}
+
 /// The prompt box is whole in the smallest window, its row with Send in it, at every zoom and
 /// whatever is in it or over it: the conversation gives up its height first.
 #[test]
@@ -11018,19 +11034,145 @@ mod outline_and_stars {
         h.run_steps(SETTLE);
     }
 
-    /// A message's Select button puts a checkbox on every saved message, its own ticked, where the
-    /// button was, and nothing moves. Space ticks and unticks, Tab goes to the next message's, the
-    /// bar keeps count, and Esc stops with the keyboard back on the message.
+    /// The person's bubble around `words`, brought into view.
+    fn bubble(h: &mut Harness<'static, CraftApp>, words: &str) -> egui::Rect {
+        h.get_by(|n| n.role() == Role::Label && n.value().as_deref() == Some(words)).scroll_to_me();
+        h.run_steps(SETTLE);
+        let shapes = &h.output().shapes;
+        let text = shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == words => Some(t.galley.rect.translate(t.pos.to_vec2())),
+            _ => None,
+        });
+        let text = text.expect("the message is painted");
+        let around = shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.fill.a() > 0 && r.rect.contains_rect(text) => Some(r.rect),
+            _ => None,
+        });
+        around.min_by(|a, b| a.area().total_cmp(&b.area())).expect("its bubble")
+    }
+
+    /// While messages are selected every checkbox is on one vertical, left of every message and
+    /// level with its first line, however wide the message is and whoever said it; what can't be
+    /// selected has none and makes room too. The person's bubbles keep their right edge.
     #[test]
-    fn selecting_starts_from_a_message_moves_nothing_and_the_keyboard_does_all_of_it() {
+    fn the_checkboxes_are_one_column_left_of_every_message() {
+        let (_d, ws) = project();
+        let long = "word ".repeat(60).trim().to_string();
+        let mut f = feed::load_for_write(&ws);
+        f.push(FeedItem::User(UserItem::Text(long.clone())));
+        f.push(FeedItem::Error { message: "npm couldn't install lodash.".into(), remediation: None, log: None });
+        f.push(FeedItem::Agent { text: format!("Reply {long}"), streaming: false });
+        f.push(FeedItem::User(UserItem::Text("Try again".into())));
+        feed::save(&ws.root, &mut f).unwrap();
+        for (size, zoom) in [(ROOMY, 1.0), (egui::vec2(760.0, 520.0), 1.0), (egui::vec2(760.0, 520.0), 2.0)] {
+            let case = format!("{size:?} at {zoom}x");
+            let mut h = open(&ws, Mode::Beginner, size);
+            h.ctx.set_zoom_factor(zoom);
+            h.run_steps(SETTLE);
+            let before = [long.as_str(), "Try again"].map(|w| bubble(&mut h, w));
+            let error = |h: &Harness<'static, CraftApp>| h.get_by_label("npm couldn't install lodash.").rect().left();
+            let error_before = error(&h);
+            action(&h, "Try again", "Select this message").focus();
+            h.run_steps(2);
+            press(&mut h, Key::Enter);
+            let after = [long.as_str(), "Try again"].map(|w| bubble(&mut h, w));
+            for (b, a) in before.iter().zip(&after) {
+                assert!((b.right() - a.right()).abs() < 0.5, "{case}: a bubble's right edge went from {b:?} to {a:?}");
+            }
+            let named = |n: &egui_kittest::kittest::AccessKitNode<'_>| n.role() == Role::CheckBox && n.label().is_some_and(|l| l.starts_with("Select: "));
+            let boxes: Vec<egui::Rect> = h.query_all_by(named).map(|n| n.rect()).collect();
+            assert_eq!(boxes.len(), 2 * PAIRS + 5, "{case}: one for each message, and for nothing else");
+            let left = boxes[0].left();
+            assert!(boxes.iter().all(|r| (r.left() - left).abs() < 0.1), "{case}: {boxes:?}");
+            let column = boxes[0].right();
+            assert!(after.iter().all(|r| r.left() >= column), "{case}: {after:?} are right of {column}");
+            assert!(error(&h) > error_before && error(&h) >= column, "{case}: what has no checkbox makes room too");
+            let reply = format!("Reply {long}");
+            let named = |start: &str| h.get_by(|n| n.role() == Role::CheckBox && n.label().is_some_and(|l| l.starts_with(start))).rect();
+            for (words, name) in [(long.as_str(), "Select: word"), (reply.as_str(), "Select: Reply word"), ("Try again", "Select: Try again")] {
+                let says = |n: &egui_kittest::kittest::AccessKitNode<'_>| n.role() == Role::Label && n.value().or_else(|| n.label()).as_deref() == Some(words);
+                let (said, check) = (h.get_by(says).rect(), named(name));
+                assert!(said.left() >= column, "{case}: {name}: {said:?} is right of {column}");
+                assert!(
+                    check.center().y > said.top() && check.center().y < said.top() + check.height(),
+                    "{case}: {name} at {check:?} is level with the first line of {said:?}"
+                );
+            }
+        }
+    }
+
+    /// The column slides in when selecting starts and out when it ends, over more than one frame,
+    /// and is there at once with Reduce motion; the message pressed stays at its height throughout,
+    /// though the longer ones over it wrap differently.
+    #[test]
+    fn the_checkboxes_slide_in_and_out_and_reduce_motion_shows_them_at_once() {
+        use craft_anything_engine::settings::ReduceMotion;
+        let (_d, ws) = project();
+        let mut f = feed::load_for_write(&ws);
+        for n in 50..90 {
+            f.push(FeedItem::Agent { text: format!("Long {n} {}", "word ".repeat(n)), streaming: false });
+        }
+        f.push(FeedItem::User(UserItem::Text("Try again".into())));
+        f.push(FeedItem::Agent { text: "Trying again.".into(), streaming: false });
+        feed::save(&ws.root, &mut f).unwrap();
+        for reduce in [false, true] {
+            let mut h = Harness::builder().with_size(ROOMY).with_step_dt(0.02).build_eframe(move |cc| {
+                CraftApp::setup_context(&cc.egui_ctx);
+                let mut app = demo::app(demo::engine(Mode::Beginner, true));
+                app.settings.reduce_motion = if reduce { ReduceMotion::On } else { ReduceMotion::Off };
+                app
+            });
+            h.run_steps(2);
+            h.state_mut().open_workspace(ws.clone());
+            assert!(wait_for_user(&mut h, "Make a notes app"));
+            h.run_steps(60);
+            let at = message(&h, "Try again").top();
+            // The builder's words' left edge on each frame from here on, until nothing moves.
+            let slide = |h: &mut Harness<'static, CraftApp>| {
+                let mut lefts = vec![message(h, "Trying again.").left()];
+                for _ in 0..40 {
+                    h.step();
+                    let now = message(h, "Try again").top();
+                    assert!((now - at).abs() < 1.0, "reduced {reduce}: the message pressed went from {at} to {now}");
+                    lefts.push(message(h, "Trying again.").left());
+                }
+                lefts.dedup();
+                lefts
+            };
+            action(&h, "Try again", "Select this message").click();
+            let coming = slide(&mut h);
+            assert!(checked(&h, "Try again"));
+            h.key_press(Key::Escape);
+            let mut going = slide(&mut h);
+            assert_eq!(ticked(&h), None);
+            going.reverse();
+            for (way, lefts) in [("in", &coming), ("out", &going)] {
+                assert!(lefts.is_sorted() && lefts.len() >= 2, "{way}, reduced {reduce}: {lefts:?}");
+                assert_eq!(lefts.len() == 2, reduce, "{way}: at once only with Reduce motion: {lefts:?}");
+            }
+            assert_eq!(coming.first(), going.first(), "back where it was");
+        }
+    }
+
+    /// A message's Select button puts a checkbox on every saved message, its own ticked, left of the
+    /// messages, which stay at their height. Space ticks and unticks, Tab goes to the next
+    /// message's, the bar keeps count, and Esc stops with the keyboard back on the message.
+    #[test]
+    fn selecting_starts_from_a_message_and_the_keyboard_does_all_of_it() {
         let (_d, ws) = project();
         let mut h = open(&ws, Mode::Beginner, ROOMY);
         let (request, reply) = (format!("Request {}", PAIRS - 1), format!("Reply {}.", PAIRS - 1));
         let places = |h: &Harness<'static, CraftApp>| [message(h, &request), message(h, &reply)];
-        let (before, button) = (places(&h), action(&h, &request, "Select this message").rect());
+        let before = places(&h);
         select(&mut h, &request);
-        assert_eq!(places(&h), before, "no message moved");
-        assert!(button.contains(tick(&h, &request).rect().center()), "the checkbox is where the button was");
+        let [mine, builders] = places(&h);
+        assert_eq!(mine, before[0], "the person's message keeps its place, at the right");
+        assert_eq!(builders.top(), before[1].top(), "the builder's keeps its height");
+        for (words, said) in [(&request, mine), (&reply, builders)] {
+            let check = tick(&h, words).rect();
+            assert!(check.right() <= said.left() && said.y_range().contains(check.center().y), "{words} at {said:?} has its checkbox at {check:?}");
+        }
+        assert!(h.query_by_role_and_label(Role::Button, "Select this message").is_none(), "the checkboxes have the place of Select");
         assert!(checked(&h, &request) && !checked(&h, &reply), "only the message pressed is ticked");
         assert!(painted(&h, tick(&h, &reply).rect().expand(2.0)), "a checkbox shows without the pointer over it");
         assert!(bar_says(&h, 1));
@@ -11360,10 +11502,13 @@ mod outline_and_stars {
             assert!(bar_says(&h, 1), "{case}");
             let feed = h.get_by_role_and_label(Role::Group, "Conversation").rect();
             let window = h.ctx.content_rect();
+            // The one by Cancel: a message has its own to copy it and to open it.
+            let bar = h.get_by_role_and_label(Role::Button, "Cancel").rect().center().y;
             let button = |names: &[&str]| {
-                h.query_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| names.contains(&l.as_str())) && !n.is_disabled())
+                h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| names.contains(&l.as_str())) && !n.is_disabled())
+                    .map(|n| n.rect())
+                    .min_by(|a, b| (a.center().y - bar).abs().total_cmp(&(b.center().y - bar).abs()))
                     .unwrap_or_else(|| panic!("{case}: {names:?}"))
-                    .rect()
             };
             let copy = ["Copy", "Copy the selected messages"];
             let all = [button(&["Save selection…"]), button(&copy), button(&["Open in its own window"]), button(&["Cancel"])];

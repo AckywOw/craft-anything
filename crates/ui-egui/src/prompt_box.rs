@@ -421,8 +421,14 @@ pub fn show_with(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: Pro
                     x.show(ui, r.folded);
                 }
                 let hint_w = (ui.available_width() - stop_w - queue_w - send_w - gap).max(0.0);
-                ui.allocate_ui_with_layout(egui::vec2(hint_w, 0.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                // As tall as the buttons beside it, so its words are on their middle line: a row
+                // centres what is taller than itself from its top, and words given no height of
+                // their own started at that middle line and hung below it.
+                let buttons = b.attach.is_some() || row.is_some() || stop.is_some() || b.queue.is_some() || b.send;
+                let hint_h = if buttons { theme::ControlSize::Medium.height() } else { ui.spacing().interact_size.y };
+                ui.allocate_ui_with_layout(egui::vec2(hint_w, hint_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.set_width(hint_w);
+                    ui.set_min_height(hint_h);
                     if row.as_ref().is_none_or(|r| r.hint) {
                         let hint = RichText::new(hint_text.as_str()).size(theme::CAPTION).color(t.text_faint);
                         ui.add(egui::Label::new(hint).truncate());
@@ -757,6 +763,53 @@ mod tests {
         assert!(tiles.windows(2).all(|w| w[1].left() > w[0].right()), "side by side, not overlapping: {tiles:?}");
         let x = h.get_by_label("Remove b.png").rect();
         assert!(tiles[1].contains_rect(x), "the x sits inside its tile: {x:?} in {:?}", tiles[1]);
+    }
+
+    /// The keyboard hint is on the middle line of the buttons beside it, whichever the box has: the
+    /// chat's Send or Stop, Make's paperclip, a project's paperclip, Pause and Send.
+    #[test]
+    fn the_hint_is_level_with_the_buttons_beside_it() {
+        use egui_kittest::kittest::Queryable as _;
+        for (attach, stop_button, send) in
+            [(None, None, true), (None, Some("Stop"), false), (Some("Attach"), None, false), (Some("Attach"), Some("Pause"), true)]
+        {
+            for zoom in [1.0, 2.0] {
+                let mut ready = false;
+                let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1600.0, 800.0)).build_ui_state(
+                    move |ui, text: &mut String| {
+                        if !std::mem::replace(&mut ready, true) {
+                            crate::CraftApp::setup_context(ui.ctx());
+                            return;
+                        }
+                        let b = PromptBox {
+                            name: "Box",
+                            hint: String::new(),
+                            min_rows: 1,
+                            viewport_height: ViewportHeight::PaneWithRowFloor(4),
+                            text_height_limit: None,
+                            attach,
+                            previews: &[],
+                            stop_button,
+                            stopping: false,
+                            send,
+                            queue: None,
+                            recall: false,
+                            history: None,
+                            font_size: 14.0,
+                        };
+                        show(ui, text, &[], b);
+                    },
+                    String::new(),
+                );
+                h.ctx.set_zoom_factor(zoom);
+                h.run_steps(4);
+                let hint = h.get_by_label("Enter to send · Shift+Enter for a new line").rect();
+                for button in [attach, stop_button, send.then_some("Send (Enter)")].into_iter().flatten() {
+                    let r = h.get_by_label(button).rect();
+                    assert!((r.center().y - hint.center().y).abs() < 1.0, "{button} at {r:?}, the hint at {hint:?}, {zoom}x");
+                }
+            }
+        }
     }
 
     #[test]

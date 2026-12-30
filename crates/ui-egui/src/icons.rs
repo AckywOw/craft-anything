@@ -299,7 +299,13 @@ pub fn button_box(ui: &mut egui::Ui, name: &str, box_size: f32, selected: bool, 
 /// [`button`] at `rect` with an id of its own, for a button laid over what is already drawn: its
 /// caller can ask whether it has the keyboard before drawing it.
 pub fn button_at(ui: &mut egui::Ui, rect: Rect, id: egui::Id, name: &str, tooltip: &str) -> Response {
-    let resp = ui.interact(rect, id, Sense::click());
+    button_sensing(ui, rect, id, Sense::click(), name, tooltip)
+}
+
+/// [`button_at`] that senses what it is told to: `Sense::CLICK` alone for one Tab goes past, where
+/// a command does the same from the keyboard.
+pub fn button_sensing(ui: &mut egui::Ui, rect: Rect, id: egui::Id, sense: Sense, name: &str, tooltip: &str) -> Response {
+    let resp = ui.interact(rect, id, sense);
     drawn(ui, rect, resp, name, false, tooltip)
 }
 

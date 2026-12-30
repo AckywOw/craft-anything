@@ -1,8 +1,9 @@
 //! What can be done with one message of a project's conversation (R2.14): copy it, open it in a
 //! window of its own (`crate::message_window`), start selecting messages with it
 //! (`crate::selecting`) and star it (`crate::stars`), as one row of icon buttons for each of the
-//! person's and the builder's messages, in both modes. While messages are being selected, the row's
-//! room holds the message's checkbox instead, where its Select button was.
+//! person's and the builder's messages, in both modes. While messages are being selected, each has a
+//! checkbox in the column on the conversation's left (`crate::selecting`), and the row keeps the
+//! room of its Select button empty.
 //!
 //! The row shows while the pointer is over the message or one of its buttons has the keyboard; a
 //! starred message always shows its star, as its mark. Its room is kept whether it shows or not,
@@ -26,7 +27,7 @@ pub enum Action {
     Copy,
     /// Open the message in a window of its own.
     Window,
-    /// Start selecting messages with this one, or, while selecting, tick it or not.
+    /// Start selecting messages with this one.
     Select,
     /// Star the message, or take its star off.
     Star,
@@ -37,7 +38,7 @@ pub enum Action {
 /// be used, and one more goes in as one more entry here (before the star).
 const ROW: [Action; 4] = [Action::Copy, Action::Window, Action::Select, Action::Star];
 
-/// The checkbox's own size, inside its button's room.
+/// The checkbox's own size, inside the square that takes its clicks.
 const BOX: f32 = theme::icon::MD;
 /// How many of a message's characters name its checkbox.
 const NAME_CHARS: usize = 60;
@@ -64,40 +65,29 @@ pub(crate) fn row_id(root: &Path, id: &FeedId) -> Id {
     Id::unique(("feed-prose", root, id)).with("actions")
 }
 
-/// The id of a message's Select button, and of its checkbox in its place.
+/// The id of a message's Select button, and of its checkbox while messages are being selected, so
+/// the keyboard stays with the message as one goes and the other comes.
 pub(crate) fn select_id(root: &Path, id: &FeedId) -> Id {
     row_id(root, id).with(Action::Select)
 }
 
 /// A message's actions with their top left at `at`, for the message drawn at `over`. `starred`:
 /// whether it is starred; `None` for a message that isn't saved or is still arriving, which can
-/// only be copied. `ticked`: while messages are being selected, whether this one is, and only its
-/// checkbox (named after `words`) and its star, as a mark, are there. Every button is always laid
-/// out, so Tab reaches it. Returns the one pressed.
-pub fn row(ui: &mut Ui, id: Id, over: Rect, at: Pos2, starred: Option<bool>, ticked: Option<bool>, words: &str) -> Option<Action> {
-    let slot = |action: Action| {
-        let i = ROW.iter().position(|a| *a == action).unwrap_or_default();
-        Rect::from_min_size(pos2(at.x + i as f32 * (SIDE + GAP), at.y), Vec2::splat(SIDE))
-    };
-    if let Some(ticked) = ticked {
-        let starred = starred?;
-        if starred {
-            let (rect, t) = (slot(Action::Star), theme::Tokens::get(ui.ctx()));
-            icons::paint(ui, rect, Meaning::Star.icon(), theme::icon::SM, t.accent_ink);
-            let mark = ui.interact(rect, id.with("starred"), Sense::hover());
-            mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tr("Starred")));
-        }
-        return checkbox(ui, slot(Action::Select), id.with(Action::Select), ticked, words).clicked().then_some(Action::Select);
-    }
+/// only be copied. Every button is always laid out, so Tab reaches it. `selecting`: messages are
+/// being selected, so the checkbox has the place of Select, whose room stays empty, and Tab goes
+/// from one checkbox to the next, not through every action between them (their commands act on the
+/// message whose checkbox has the keyboard). Returns the one pressed.
+pub fn row(ui: &mut Ui, id: Id, over: Rect, at: Pos2, starred: Option<bool>, selecting: bool) -> Option<Action> {
     let area = Rect::from_min_size(at, Vec2::new(width(), SIDE));
     let focused = ui.memory(|m| m.focused());
-    let shown = ui.rect_contains_pointer(over.union(area)) || ROW.iter().any(|a| focused == Some(id.with(a)));
+    let shown = ui.rect_contains_pointer(over.union(area)) || (!selecting && ROW.iter().any(|a| focused == Some(id.with(a))));
+    let sense = if selecting { Sense::CLICK } else { Sense::click() };
     let mut pressed = None;
-    for action in ROW {
-        if starred.is_none() && action != Action::Copy {
+    for (i, action) in ROW.into_iter().enumerate() {
+        if (starred.is_none() && action != Action::Copy) || (selecting && action == Action::Select) {
             continue;
         }
-        let rect = slot(action);
+        let rect = Rect::from_min_size(pos2(at.x + i as f32 * (SIDE + GAP), at.y), Vec2::splat(SIDE));
         // A child that takes no room and only draws what is shown.
         let mut slot = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         if !(shown || (action == Action::Star && starred == Some(true))) {
@@ -105,10 +95,10 @@ pub fn row(ui: &mut Ui, id: Id, over: Rect, at: Pos2, starred: Option<bool>, tic
         }
         let id = id.with(action);
         let resp = match action {
-            Action::Copy => icons::button_at(&mut slot, rect, id, Meaning::Copy.icon(), "Copy the message"),
-            Action::Window => icons::button_at(&mut slot, rect, id, Meaning::OwnWindow.icon(), "Open in its own window"),
-            Action::Select => icons::button_at(&mut slot, rect, id, Meaning::Select.icon(), "Select this message"),
-            Action::Star => stars::toggle(&mut slot, rect, id, starred == Some(true)),
+            Action::Copy => icons::button_sensing(&mut slot, rect, id, sense, Meaning::Copy.icon(), "Copy the message"),
+            Action::Window => icons::button_sensing(&mut slot, rect, id, sense, Meaning::OwnWindow.icon(), "Open in its own window"),
+            Action::Select => icons::button_sensing(&mut slot, rect, id, sense, Meaning::Select.icon(), "Select this message"),
+            Action::Star => stars::toggle_sensing(&mut slot, rect, id, sense, starred == Some(true)),
         };
         if resp.clicked() {
             pressed = Some(action);
@@ -117,18 +107,24 @@ pub fn row(ui: &mut Ui, id: Id, over: Rect, at: Pos2, starred: Option<bool>, tic
     pressed
 }
 
-/// A message's checkbox while messages are being selected: a box with a tick in it when it is
-/// selected, never told by colour alone.
-fn checkbox(ui: &mut Ui, rect: Rect, id: Id, ticked: bool, words: &str) -> egui::Response {
+/// A checkbox as it is painted in the square `rect` that takes its clicks, `h` how far it is
+/// pointed at: a box with a tick in it when `ticked`, never told by colour alone.
+pub(crate) fn paint_checkbox(ui: &Ui, rect: Rect, ticked: bool, h: f32) -> Rect {
     let t = theme::Tokens::get(ui.ctx());
-    let resp = ui.interact(rect, id, Sense::click());
-    let h = widgets::hover_t(ui, &resp);
     let square = Rect::from_center_size(rect.center(), Vec2::splat(BOX));
     let (fill, edge) = if ticked { (t.accent, t.accent) } else { (theme::mix(t.field, t.hover, h), theme::mix(t.field_border, t.text, h)) };
     ui.painter().rect(square, t.r_sm(), fill, Stroke::new(1.5, edge), egui::StrokeKind::Inside);
     if ticked {
         icons::paint(ui, square, Meaning::Chosen.icon(), theme::icon::XS, t.on_accent);
     }
+    square
+}
+
+/// A message's checkbox while messages are being selected, named after its `words`.
+pub(crate) fn checkbox(ui: &mut Ui, rect: Rect, id: Id, ticked: bool, words: &str) -> egui::Response {
+    let resp = ui.interact(rect, id, Sense::click());
+    let h = widgets::hover_t(ui, &resp);
+    let square = paint_checkbox(ui, rect, ticked, h);
     widgets::focus_ring(ui, &resp, square.expand(theme::space::XXS));
     resp.widget_info(|| {
         let name = trf("Select: {what}", &[("what", &stars::plain(words, NAME_CHARS))]);
