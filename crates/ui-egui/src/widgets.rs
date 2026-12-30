@@ -1481,7 +1481,7 @@ pub fn open_log_button(ui: &mut Ui, path: &std::path::Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// #2488: a right-click on a text box offers Paste, which gives the box its focus and asks the
@@ -1594,7 +1594,7 @@ mod tests {
     /// The colour of the edge that belongs to the control at `at`: the smallest opaque one around it,
     /// so not the frame of something the control sits in, whichever was painted last. Of edges on the
     /// same box, such as a field's own and its focus ring, the last covers the others.
-    fn painted_edge(shapes: &[egui::epaint::ClippedShape], at: egui::Rect) -> Option<Color32> {
+    pub(crate) fn painted_edge(shapes: &[egui::epaint::ClippedShape], at: egui::Rect) -> Option<Color32> {
         fn edges(shape: &egui::Shape, at: egui::Rect, out: &mut Vec<(f32, Color32)>) {
             match shape {
                 egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| edges(s, at, out)),

@@ -68,18 +68,20 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
     }
 }
 
+/// A control the keyboard comes to is brought into view, where the sidebar's rows scroll
+/// (`scrolls`). Everything in [`rows`] that takes the focus goes through here.
+pub(crate) fn seen(scrolls: bool, r: &egui::Response) {
+    if scrolls && r.gained_focus() {
+        r.scroll_to_me(None);
+    }
+}
+
 /// Everything above the rule: New project, the workbench, pinned builds and the projects, which
 /// scroll on their own unless everything already does (`whole`). Returns the height of what is
 /// over the projects.
 fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool, whole: bool) -> f32 {
     let t = Tokens::get(ui.ctx());
     let top = ui.cursor().top();
-    // A row the keyboard comes to is brought into view, where the rows scroll.
-    let seen = |scrolls: bool, r: &egui::Response| {
-        if scrolls && r.gained_focus() {
-            r.scroll_to_me(None);
-        }
-    };
     ui.add_space(EDGE);
     let home = app.state.screen == Screen::Home;
     // Folded, a row shows only its icon: its name is its tooltip.
@@ -102,10 +104,10 @@ fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool, whole: bool) -> f32 {
     }
     section_gap(ui, fold, 18.0);
     // Pinned builds, between the screens and the projects, to open in one click.
-    crate::pins::section(app, ui, fold);
+    crate::pins::section(app, ui, fold, whole);
     // Folded, the heading's words don't fit: the rule and the icon stay, on the same line, so
     // nothing moves when the sidebar folds.
-    let refresh = |ui: &mut Ui| icons::button(ui, crate::icons::Meaning::Reload.icon(), theme::ControlSize::Small, false, "Look for projects again").clicked();
+    let refresh = |ui: &mut Ui| icons::button(ui, crate::icons::Meaning::Reload.icon(), theme::ControlSize::Small, false, "Look for projects again");
     let again = if fold {
         centred_row(ui, 22.0, refresh)
     } else {
@@ -116,7 +118,8 @@ fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool, whole: bool) -> f32 {
         })
         .inner
     };
-    if again {
+    seen(whole, &again);
+    if again.clicked() {
         app.refresh_projects();
     }
     ui.add_space(theme::space::XS);

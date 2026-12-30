@@ -2085,3 +2085,10 @@ lay the page out at the width it will have and clip it.
 four left edges and projects out of reach at 200% were in none of them. The snapshot tool now renders
 every project page in both modes: look at a scene and its `-advanced` twin together, and open what
 only Advanced mode can open.
+
+**A scroll area put around rows that never scrolled before.** The whole sidebar began to scroll in
+small windows, and only the rows written in that function came into view when Tab reached them. The
+pinned builds, drawn by another module, and the small button beside a heading took the focus out of
+sight. When a region starts to scroll, list everything in it that takes the focus, its buttons and
+what other modules draw there included, and test each from above and from below, with the optional
+sections filled.
