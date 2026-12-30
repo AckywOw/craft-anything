@@ -3376,6 +3376,9 @@ impl Drop for CraftApp {
 mod discard_tests;
 
 #[cfg(test)]
+mod pane_paint_tests;
+
+#[cfg(test)]
 mod backend_snapshot_tests {
     use super::*;
 

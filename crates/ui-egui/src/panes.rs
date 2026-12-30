@@ -518,9 +518,11 @@ pub fn clear_of_tabs(margin: egui::Margin) -> egui::Margin {
 
 /// How far a project's side panel's tab takes clicks into the page, from the page's right edge, so
 /// the page's scroll bars can stay out of it: half its target beside the panel; folded (or in a
-/// window too narrow for it beside the page), all of it, which sits at the window's edge.
+/// window too narrow for it beside the page), all of it, which sits at the window's edge. It goes
+/// by how the panel was drawn on this frame: its tab is pressed after that, and the page would be
+/// laid out anew on that frame, before the panel sets out, and again on the next.
 pub fn side_tab_reach(app: &CraftApp) -> f32 {
-    if app.state.panes.narrow(Pane::Side) || app.state.side_folded { TARGET_W } else { TARGET_W / 2.0 }
+    if app.state.panes.rest[Pane::Side.index()] == 0.0 { TARGET_W } else { TARGET_W / 2.0 }
 }
 
 /// Where the tab takes a click: the drawn tab, widened to a target of [`TARGET_W`]. The sidebar's

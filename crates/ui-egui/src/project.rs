@@ -1976,7 +1976,17 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // The checkboxes of messages being selected take their room from the conversation's left.
         let checks = crate::selecting::column(app, ui.ctx(), &ws.root);
         let left = checks.width();
-        let hold = app.feed_anchor.begin(&ws.root, [left, max_w]) && app.outline.goto.is_none();
+        let frame = ui.ctx().cumulative_frame_nr();
+        let hold = app.feed_anchor.begin(&ws.root, [left, max_w], frame) && app.outline.goto.is_none();
+        // Wrapped to another width its messages change height, and only once they are laid out is it
+        // known where they go. A width that changes once is drawn again, so what takes clicks is
+        // right too; one that changes frame after frame (the window's edge is dragged) would be
+        // drawn twice on each, so what is just out of view is painted too, to be moved into view.
+        // The checkboxes take so little that few of their frames wrap anything anew.
+        let spare = if app.feed_anchor.reflows(frame) && app.feed_anchor.keeps_changing && !checks.moving() { rest.y } else { 0.0 };
+        let layer = ui.layer_id();
+        // It keeps to its end, unless the person or something they chose goes elsewhere.
+        let mut keeps_end = !hold && app.feed_anchor.ended && app.outline.goto.is_none() && !jump && scroll_by <= 0.0;
         let feed_area = ui.allocate_ui_with_layout(rest, egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_min_height(rest.y);
             let now = ui.input(|i| i.time);
@@ -1986,6 +1996,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                         && (i.smooth_scroll_delta().y > 0.0 || (i.any_touches() && i.pointer.delta().y > 0.0))
                 });
             let end = if app.feed_anchor.scroll_to.is_none() && app.outline.goto.is_none() { app.feed_anchor.end_in(rest.y, scrolls, now) } else { None };
+            keeps_end &= !scrolls && !app.feed_anchor.leaves(now);
             let area = egui::ScrollArea::vertical()
                 .named(tr("Project feed"))
                 .min_scrolled_height(0.0)
@@ -2000,33 +2011,54 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                 if scroll_by != 0.0 {
                     ui.scroll_with_delta(Vec2::new(0.0, scroll_by));
                 }
+                let clip = ui.clip_rect();
+                let first = next_shape(ui.ctx(), layer);
+                ui.set_clip_rect(clip.expand2(Vec2::new(0.0, spare)));
                 ui.horizontal(|ui| {
                     ui.add_space(pad + left);
                     ui.vertical(|ui| {
                         ui.set_width((max_w - left).max(1.0));
-                        feed(app, ui, &ws, &waiting, FeedRoom { full: max_w, checks: &checks });
+                        feed(app, ui, &ws, &waiting, FeedRoom { full: max_w, checks: &checks, view: clip });
                         if jump {
                             ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                         }
                     });
                 });
-                viewport.top()
+                Painted { offset: viewport.top(), clip, shapes: first..next_shape(ui.ctx(), layer) }
             })
         });
         let mut view = feed_area.inner.inner_rect;
         view.max.x = view.max.x.min(right);
-        // Narrower messages can be taller. The one the person is at stays where it is, and what
-        // is around it gives way: drawn again from there before this frame is shown.
+        // Narrower messages can be taller. The one the person is at stays where it is, or the
+        // conversation at its end, and what is around it gives way before this frame is shown.
+        let painted = &feed_area.inner.inner;
         let moved = app.feed_anchor.take_moved();
         let most = (feed_area.inner.content_size.y - view.height()).max(0.0);
         app.feed_anchor.tall = feed_area.inner.content_size.y;
+        // Painted where its end was: the scroll area says it is at its end, but only the next frame
+        // would show it there.
+        let late = keeps_end && app.feed_anchor.reflowed(frame) && (most - painted.offset).abs() > 0.1;
         let back = app.feed_anchor.scrolled(feed_area.inner.state.clamped_offset().y, most);
-        if hold && moved.abs() > 0.1 {
-            app.feed_anchor.send((feed_area.inner.inner + moved).clamp(0.0, most));
-            ui.ctx().request_discard("the conversation changed width");
-        } else if back {
-            app.feed_anchor.send(most);
-            ui.ctx().request_discard("the conversation goes back to its end");
+        let to = if hold && moved.abs() > 0.1 {
+            Some(((painted.offset + moved).clamp(0.0, most), "the conversation changed width"))
+        } else {
+            (late || back).then_some((most, "the conversation goes back to its end"))
+        };
+        if let Some((to, why)) = to {
+            app.feed_anchor.send(to, most);
+            // As the scroll area places its content, on whole pixels.
+            let top = |offset: f32| egui::emath::GuiRounding::round_to_pixels(view.top() - offset, ui.pixels_per_point());
+            let by = top(to) - top(painted.offset);
+            if by.abs() <= spare {
+                painted.shift(ui.ctx(), layer, by);
+                // What takes clicks and keys goes there on the next frame.
+                crate::motion::next_frame(ui.ctx());
+            } else {
+                painted.shift(ui.ctx(), layer, 0.0);
+                ui.ctx().request_discard(why);
+            }
+        } else if spare > 0.0 {
+            painted.shift(ui.ctx(), layer, 0.0);
         }
         crate::widgets::focus_ring(ui, &feed_pane, view.shrink(1.0));
         crate::keys::region(app, crate::keys::Region::Feed, view);
@@ -2389,9 +2421,46 @@ pub(crate) fn usage_details(app: &CraftApp, ui: &mut Ui, ws: &Workspace) -> bool
     reset_usage
 }
 
+/// The conversation as it was just painted.
+struct Painted {
+    /// How far it was scrolled.
+    offset: f32,
+    /// Its view: more than that may have been painted.
+    clip: egui::Rect,
+    /// Its shapes in its layer.
+    shapes: std::ops::Range<usize>,
+}
+
+impl Painted {
+    /// Moves what was painted down by `by`, and cuts it at the view.
+    fn shift(&self, ctx: &egui::Context, layer: egui::LayerId, by: f32) {
+        let by = Vec2::new(0.0, by);
+        ctx.graphics_mut(|g| {
+            let list = g.entry(layer);
+            for i in self.shapes.clone() {
+                list.mutate_shape(egui::layers::ShapeIdx(i), |s| {
+                    s.clip_rect = s.clip_rect.translate(by).intersect(self.clip);
+                    if s.clip_rect.is_positive() {
+                        s.shape.translate(by);
+                    } else {
+                        s.shape = egui::Shape::Noop;
+                    }
+                });
+            }
+        });
+    }
+}
+
+/// Where the next shape painted in `layer` goes in its list.
+fn next_shape(ctx: &egui::Context, layer: egui::LayerId) -> usize {
+    ctx.graphics(|g| g.get(layer).map_or(0, |list| list.next_idx().0))
+}
+
 /// How the conversation's usual width is shared.
 #[derive(Clone, Copy)]
 struct FeedRoom<'a> {
+    /// What of it is in view: while its width changes more is painted.
+    view: egui::Rect,
     /// The usual width: what the messages have when none are being selected.
     full: f32,
     /// The column of checkboxes on the left, which takes its room from it.
@@ -2574,10 +2643,10 @@ pub(crate) fn reading_conversation(app: &CraftApp, root: &Path) -> bool {
 /// How tall each item of a conversation was last drawn, while what decides that (the project, the
 /// column's width, the scale, the font, the mode and the language) stays the same.
 ///
-/// While the column of checkboxes slides in or out the width changes on every frame, and while a
-/// pane does, once. What is out of view then keeps the height it had, so a long conversation isn't
-/// laid out again and again, nor before the first frame of a slide; once the width stays, every
-/// height is measured again.
+/// While the column of checkboxes slides in or out, or the window's edge is dragged, the width
+/// changes on every frame, and while a pane slides, once. What is out of view then keeps the height
+/// it had, so a long conversation isn't laid out again and again, nor before the first frame of a
+/// slide; once the width stays, every height is measured again.
 #[derive(Default)]
 pub(crate) struct FeedHeights {
     /// The project, then the width, the usual width (`message_actions::beside` goes by it), the
@@ -2601,6 +2670,12 @@ pub(crate) struct FeedAnchor {
     /// The room the column of checkboxes took when the conversation was last drawn, and the usual
     /// width it had then.
     room: [f32; 2],
+    /// The last frame on which that changed, and the last on which every height was measured again
+    /// after such a change.
+    changed: Option<u64>,
+    measured: Option<u64>,
+    /// It had changed on the frame before that one too.
+    keeps_changing: bool,
     /// The item, and how far down the conversation its top was.
     at: Option<(FeedId, f32)>,
     /// It is only the first in view, not one the person is at.
@@ -2630,16 +2705,30 @@ const SCROLL_EASES: f64 = 0.3;
 impl FeedAnchor {
     /// Before the conversation of `root` is drawn in `room` (see [`FeedAnchor::room`]): whether an
     /// item keeps its place.
-    fn begin(&mut self, root: &Path, room: [f32; 2]) -> bool {
+    fn begin(&mut self, root: &Path, room: [f32; 2], frame: u64) -> bool {
         if self.root != root {
             *self = FeedAnchor { root: root.to_path_buf(), room, ..Default::default() };
         }
         if self.room != room {
+            if self.changed != Some(frame) {
+                self.keeps_changing = self.changed.is_some_and(|last| last + 1 == frame);
+            }
+            self.changed = Some(frame);
             self.follow |= self.ended && !self.holding;
             self.holding = true;
         }
         self.room = room;
         self.holding && self.at.is_some()
+    }
+
+    /// Whether its room changed on this `frame`, in this pass or an earlier one.
+    fn reflows(&self, frame: u64) -> bool {
+        self.changed == Some(frame)
+    }
+
+    /// Whether its messages got other heights on this `frame` because its room changed.
+    fn reflowed(&self, frame: u64) -> bool {
+        self.reflows(frame) || self.measured == Some(frame)
     }
 
     /// Before the conversation is drawn `view` high: where its end is then, if it was at its end and
@@ -2673,9 +2762,9 @@ impl FeedAnchor {
         self.ended
     }
 
-    /// Scrolls the conversation to `y` the next time it is drawn.
-    fn send(&mut self, y: f32) {
-        (self.offset, self.scroll_to) = (y, Some(y));
+    /// Scrolls the conversation to `y`, of at most `most`, the next time it is drawn.
+    fn send(&mut self, y: f32, most: f32) {
+        (self.offset, self.scroll_to, self.ended) = (y, Some(y), most - y < 0.5);
     }
 
     /// The conversation was drawn with the item, if it is there still, `now` far down; `moving`:
@@ -2783,7 +2872,7 @@ fn draw_items(
     ui: &mut Ui,
     ws: &Workspace,
     items: &Feed,
-    FeedRoom { full, checks }: FeedRoom<'_>,
+    FeedRoom { view, full, checks }: FeedRoom<'_>,
     answers: &mut Vec<(String, Answer, String)>,
     retry: &mut bool,
 ) {
@@ -2802,7 +2891,13 @@ fn draw_items(
     let sizes = [width, full, ui.ctx().pixels_per_point(), ui.text_style_height(&egui::TextStyle::Body)].map(f32::to_bits);
     let key = (ws.root.clone(), sizes, advanced, crate::i18n::language());
     let mut heights = std::mem::take(&mut app.feed_heights);
-    let moving = checks.moving() || app.state.panes.page_to_be().is_some();
+    let frame = ctx.cumulative_frame_nr();
+    let reflows = app.feed_anchor.reflows(frame);
+    let moving = checks.moving() || app.state.panes.page_to_be().is_some() || reflows;
+    if reflows {
+        // The frame after the last change measures every height again.
+        crate::motion::next_frame(ctx);
+    }
     if heights.mixed || heights.key.as_ref() != Some(&key) {
         let same_but_width = heights
             .key
@@ -2811,6 +2906,9 @@ fn draw_items(
         if moving && same_but_width {
             heights.mixed = true;
         } else {
+            if same_but_width {
+                app.feed_anchor.measured = Some(frame);
+            }
             heights = FeedHeights { key: Some(key), ..Default::default() };
         }
     }
@@ -2835,7 +2933,7 @@ fn draw_items(
         checks,
         beside: message_actions::beside(full),
         left: ui.cursor().min.x,
-        clip_top: ui.clip_rect().top(),
+        clip_top: view.top(),
         top: None,
         drawn: Vec::new(),
         pressed: None,
@@ -2876,11 +2974,11 @@ fn draw_items(
         app.outline.goto = None;
     }
     app.outline.top = pass.top.map(|i| (ws.root.clone(), i));
-    note_focused_item(app, ctx, ws, items, &pass.drawn, ui.layer_id(), ui.clip_rect());
+    note_focused_item(app, ctx, ws, items, &pass.drawn, ui.layer_id(), view);
     let place = |id: &FeedId| items.position(id).and_then(|i| pass.drawn.iter().find(|(drawn, _)| *drawn == i)).map(|(_, r)| r.top() - top);
     let kept = app.feed_anchor.at.as_ref().and_then(|(id, _)| place(id));
     if !app.feed_anchor.drawn(kept, moving) {
-        let near = item_near(app, ui, items, &pass.drawn, pass.pressed.as_ref().map(|(id, _)| id));
+        let near = item_near(app, ui, items, &pass.drawn, view, pass.pressed.as_ref().map(|(id, _)| id));
         app.feed_anchor.by_view = near.is_none();
         let id = near.or_else(|| items.id(pass.top?));
         app.feed_anchor.at = id.and_then(|id| place(&id).map(|y| (id, y)));
@@ -2932,9 +3030,8 @@ fn item_at(items: &Feed, drawn: &[(usize, egui::Rect)], p: egui::Pos2) -> Option
 /// The item in view that the person is at: the one `pressed`, else the one the keyboard is in, else
 /// the one under the pointer, else the one the keyboard was in before the palette or the prompt box
 /// took it.
-fn item_near(app: &CraftApp, ui: &Ui, items: &Feed, drawn: &[(usize, egui::Rect)], pressed: Option<&FeedId>) -> Option<FeedId> {
+fn item_near(app: &CraftApp, ui: &Ui, items: &Feed, drawn: &[(usize, egui::Rect)], view: egui::Rect, pressed: Option<&FeedId>) -> Option<FeedId> {
     let ctx = ui.ctx();
-    let view = ui.clip_rect();
     let in_view = |id: &&FeedId| {
         let at = items.position(id).and_then(|i| drawn.iter().find(|(drawn, _)| *drawn == i));
         at.is_some_and(|(_, r)| view.y_range().intersects(r.y_range()))
@@ -2958,6 +3055,12 @@ pub(crate) fn item_anchor(root: &Path, id: &FeedId) -> egui::Id {
 thread_local! {
     /// How many feed items were laid out on this thread, to see that folded work isn't.
     static ITEMS_LAID_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many feed items this thread has laid out so far.
+#[cfg(test)]
+pub(crate) fn items_laid_out() -> usize {
+    ITEMS_LAID_OUT.with(std::cell::Cell::get)
 }
 
 /// What a press on a message's actions asks of the app (`crate::message_actions`).

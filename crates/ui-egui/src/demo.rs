@@ -305,6 +305,42 @@ pub fn fill_projects(app: &mut CraftApp) {
     ];
 }
 
+/// More projects than the sidebar has room for, and with `pins` two pinned builds over them.
+pub fn fill_sidebar(app: &mut CraftApp, pins: bool) {
+    fill_projects(app);
+    let some = app.projects.clone();
+    app.projects = some
+        .iter()
+        .cycle()
+        .take(40)
+        .enumerate()
+        .map(|(i, ws)| {
+            let mut ws = ws.clone();
+            ws.manifest.name = format!("Project {i:02}");
+            ws.root = ws.root.join(i.to_string());
+            ws
+        })
+        .collect();
+    if pins {
+        let pin = |id: u32, name: &str| craft_anything_engine::pins::Pin {
+            version: 1,
+            id,
+            name: name.into(),
+            mode: craft_anything_engine::pins::PinMode::Frozen,
+            created_ms: 0,
+            round: None,
+            bytes: 0,
+            shared_bytes: 0,
+            copied_shared_bytes: 0,
+            program: None,
+            site: false,
+        };
+        let row =
+            |id: u32, name: &str| crate::pins::PinRow { project: PathBuf::from("snake"), project_name: "Snake".into(), pin: pin(id, name), running: id == 1 };
+        app.pins = vec![row(1, "First version"), row(2, "With sound")];
+    }
+}
+
 /// A project mid-build: steps, the agent's words, collapsed tool work, a question and a check.
 pub fn fill_project(app: &mut CraftApp) {
     use crate::state::{FeedItem, UserItem};

@@ -40,16 +40,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
     let head_id = egui::Id::unique("sidebar-head");
     let short = |ui: &Ui| ui.data(|d| d.get_temp::<f32>(head_id)).is_some_and(|head| head + ROW_H > top_h);
     let whole = short(ui);
-    if fold {
-        // The bar fits beside the icons: room of its own would push them off the line the switch
-        // and Settings under them keep.
-        list.spacing_mut().scroll.floating_allocated_width = 0.0;
-    }
-    let head = if whole {
-        egui::ScrollArea::vertical().named(tr("Sidebar")).auto_shrink([false, false]).show(&mut list, |ui| rows(app, ui, fold, true)).inner
-    } else {
-        rows(app, &mut list, fold, false)
-    };
+    let head = if whole { scroll(tr("Sidebar"), fold).show(&mut list, |ui| rows(app, ui, fold, true)).inner } else { rows(app, &mut list, fold, false) };
     ui.data_mut(|d| d.insert_temp(head_id, head));
     if short(ui) != whole {
         ui.ctx().request_discard("the sidebar's rows no longer fit, or fit again");
@@ -66,6 +57,15 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
     if settings.clicked() {
         app.state.settings_open = !app.state.settings_open;
     }
+}
+
+/// Where rows scroll. Folded, there is no bar: the strip is as wide as an icon's row, so a bar would
+/// be over the rows' dots, its own room would push the icons off the line the switch and Settings
+/// under them keep, and at the strip's edge it would run under the pane's tab. The wheel and the
+/// keyboard scroll it all the same.
+fn scroll(name: String, fold: bool) -> egui::ScrollArea {
+    use egui::scroll_area::ScrollBarVisibility::{AlwaysHidden, VisibleWhenNeeded};
+    egui::ScrollArea::vertical().named(name).auto_shrink([false, false]).scroll_bar_visibility(if fold { AlwaysHidden } else { VisibleWhenNeeded })
 }
 
 /// A control the keyboard comes to is brought into view, where the sidebar's rows scroll
@@ -159,7 +159,7 @@ fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool, whole: bool) -> f32 {
     if whole {
         projects(ui);
     } else {
-        egui::ScrollArea::vertical().named(tr("Projects")).auto_shrink([false, false]).show(ui, projects);
+        scroll(tr("Projects"), fold).show(ui, projects);
     }
     head
 }

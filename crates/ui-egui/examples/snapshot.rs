@@ -852,6 +852,15 @@ fn scenes(args: &[String]) {
             render(&out, name, w, h, scale, panes(sidebar, side, width));
         }
     }
+    // More projects than the folded sidebar has room for, and pinned builds over them.
+    if want("zz-sidebar-folded-full") {
+        render(&out, "zz-sidebar-folded-full", w, h, scale, move || {
+            let mut a = finished_site();
+            demo::fill_sidebar(&mut a, true);
+            a.state.sidebar_folded = true;
+            a
+        });
+    }
     // A pane on its way out or in, over the page as it will be.
     for (name, pane, open) in [
         ("zz-sidebar-folding", Pane::Sidebar, false),

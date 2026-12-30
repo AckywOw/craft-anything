@@ -2128,3 +2128,16 @@ unless the person scrolled.
 **A test of a thing that must not happen looked only at the end.** With the fault put back, a view
 taken back to the end was scrolled away again by the rest of the wheel's easing, and the test passed.
 Check on every frame what must never happen, and put each fault back once for each case of a test.
+
+**Tests that set the state a click sets, between frames of one length.** The tests of the panes'
+slide passed while the app showed none of it. They folded the pane between two frames and counted
+10 ms for each. A click changes the state in the middle of its frame, after the pane is drawn and
+before the page is: the page's width went by the new state there, so the whole conversation was laid
+out anew, and the next frame, a long one, counted for the whole slide. Press the control as a person
+does, make one frame a slow one, and read what is painted (`pane_paint_tests`), not the state.
+
+**A scroll area at its end says so a frame before it shows it.** When content that keeps to its end
+changes height, egui stores the new end but has painted the old one, so a check of the offset after
+drawing found nothing wrong, and the conversation jumped for one frame. The only test had it scrolled
+up. Compare the offset it was painted at (`show_viewport`'s viewport), and test a conversation at its
+end as well as away from it.
