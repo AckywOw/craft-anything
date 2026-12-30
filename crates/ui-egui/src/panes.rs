@@ -19,6 +19,7 @@ use crate::theme::{self, Tokens};
 use crate::tooltip::{Hover as _, Tip};
 use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, icons, widgets};
+use egui::emath::GuiRounding as _;
 use egui::{Id, Rangef, Rect, Sense, Ui, Vec2, pos2, vec2};
 
 /// One of the two panes.
@@ -416,7 +417,6 @@ pub fn side(app: &mut CraftApp, ui: &mut Ui, page: Rect, add: impl Fn(&mut Craft
 
 /// How wide a pane is on its way from `folded` to `full`, on a whole pixel while it moves.
 fn on_the_way(ctx: &egui::Context, folded: f32, full: f32, t: f32) -> f32 {
-    use egui::emath::GuiRounding as _;
     let w = egui::lerp(folded..=full, t);
     if t > 0.0 && t < 1.0 { w.round_to_pixels(ctx.pixels_per_point()) } else { w }
 }
@@ -494,13 +494,17 @@ fn over(ctx: &egui::Context, app: &mut CraftApp, pane: Pane, at: Over, add: impl
         });
 }
 
-/// The tab on `pane`'s edge at `edge_x`, centred on `y`.
-fn tab_rect(pane: Pane, edge_x: f32, y: f32) -> Rect {
+/// The tab on `pane`'s edge at `edge_x`, centred on `y`, and where it takes a click
+/// ([`target_rect`]). Both are on egui's grid (32nds of a point): the middle of a page, or a
+/// sliding edge on a whole pixel, needn't be, and a debug build writes "Unaligned" over what isn't.
+fn tab_rects(ctx: &egui::Context, pane: Pane, edge_x: f32, y: f32) -> (Rect, Rect) {
+    let edge_x = edge_x.round_ui();
     let left = match pane {
         Pane::Sidebar => edge_x - TAB_IN,
         Pane::Side => edge_x - (TAB.x - TAB_IN),
     };
-    Rect::from_min_size(pos2(left, y - TAB.y / 2.0), TAB)
+    let tab = Rect::from_min_size(pos2(left, (y - TAB.y / 2.0).round_ui()), TAB);
+    (tab, target_rect(ctx, pane, tab, edge_x))
 }
 
 /// `margin` for a page between the panes, wide enough at the sides that the tabs' targets, which
@@ -535,10 +539,10 @@ fn target_rect(ctx: &egui::Context, pane: Pane, tab: Rect, edge_x: f32) -> Rect 
 
 /// The tab, on a layer of its own over the page, so the part that stands out isn't covered.
 fn handle_area(ctx: &egui::Context, app: &mut CraftApp, pane: Pane, edge_x: f32, y: f32) {
-    let rect = target_rect(ctx, pane, tab_rect(pane, edge_x, y), edge_x);
+    let (_, target) = tab_rects(ctx, pane, edge_x, y);
     egui::Area::new(Id::unique(("pane-handle-area", pane)))
         .order(egui::Order::Middle)
-        .fixed_pos(rect.min)
+        .fixed_pos(target.min)
         .constrain(false)
         .sense(Sense::hover())
         .fade_in(false)
@@ -550,8 +554,7 @@ fn handle_area(ctx: &egui::Context, app: &mut CraftApp, pane: Pane, edge_x: f32,
 fn handle(ui: &mut Ui, app: &mut CraftApp, pane: Pane, edge_x: f32, y: f32) {
     let t = Tokens::get(ui.ctx());
     let open = is_open(app, pane);
-    let rect = tab_rect(pane, edge_x, y);
-    let target = target_rect(ui.ctx(), pane, rect, edge_x);
+    let (rect, target) = tab_rects(ui.ctx(), pane, edge_x, y);
     ui.expand_to_include_rect(target);
     let id = tab_id(pane);
     let resp = ui.interact(target, id, Sense::click());

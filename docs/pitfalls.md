@@ -1622,6 +1622,12 @@ plain text is named by its value, so set that.
 of it is left unpainted, where the window's own background showed as a black line in the light
 theme. Paint under the panes, and look at a render at 200% as well as 100%.
 
+**A control placed from the middle of a page.** At 150% the pages' middles and the sliding panes'
+edges fell between egui's 32nds of a point, so a debug build wrote "Unaligned" over the panes' tabs;
+every test ran at 100% in windows of round sizes, where nothing was off. Round a rect worked out
+from the window or a pane with `round_ui()` before giving it to a `Ui`, and test it at a fractional
+scale in a window an odd number of pixels wide and high.
+
 ## Agent tooling
 
 **A tool that loosens what the person allows took any caller's word.** `project_approvals_set`
