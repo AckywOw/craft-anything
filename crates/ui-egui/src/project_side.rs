@@ -118,15 +118,15 @@ pub(crate) enum TabForm {
 }
 
 /// The form the tabs take in a row `room` wide, and how wide each one is, given their names'
-/// widths. Words are kept over icons, so the icon goes first and the word only when even it alone
-/// doesn't fit; and the words over tabs of one width, so where four words don't fit four equal
-/// tabs, each tab is as wide as its word needs.
-pub(crate) fn tab_forms(names: &[f32], room: f32) -> (TabForm, Vec<f32>) {
+/// widths and the least room a word alone keeps each side (`pad`). Words are kept over icons, so
+/// the icon goes first and the word only when even it alone doesn't fit; and the words over tabs
+/// of one width, so where four words don't fit four equal tabs, each tab is as wide as its word
+/// needs.
+pub(crate) fn tab_forms(names: &[f32], room: f32, pad: f32) -> (TabForm, Vec<f32>) {
     let n = names.len().max(1) as f32;
     let equal = vec![room / n; names.len()];
     let widest = names.iter().copied().fold(0.0, f32::max);
-    // A word alone keeps a small margin each side; beside its icon, a wider one.
-    let word_pad = 2.0 * theme::space::XS;
+    let word_pad = 2.0 * pad;
     let left = room - names.iter().sum::<f32>() - n * word_pad;
     if widest <= room / n - 2.0 * theme::space::SM - theme::icon::SM - theme::space::XS {
         (TabForm::IconAndWord, equal)
@@ -152,15 +152,17 @@ fn tab_row(ui: &mut Ui, tabs: &[(SideTab, &'static str)], tab: &mut SideTab) {
         ui.painter().add(widgets::segment_track(ui, rect, 1.0));
         let ink = Tokens::get(ui.ctx()).text;
         let room = rect.width() - 2.0 * pad;
-        let measured = |text: f32| {
+        let measured = |text: f32, pad: f32| {
             let names: Vec<f32> = tabs.iter().map(|(which, _)| widgets::label_galley(ui, &tab_name(*which), text, ink).size().x).collect();
-            tab_forms(&names, room)
+            tab_forms(&names, room, pad)
         };
-        // Smaller words before none.
-        let (mut text, (mut form, mut widths)) = (size.text(), measured(size.text()));
-        if form == TabForm::Icon {
-            text = ControlSize::Small.text();
-            (form, widths) = measured(text);
+        // Smaller words before crowded ones, and crowded ones before none.
+        let (mut text, (mut form, mut widths)) = (size.text(), measured(size.text(), theme::space::SM));
+        for pad in [theme::space::SM, theme::space::XS] {
+            if form == TabForm::Icon {
+                text = ControlSize::Small.text();
+                (form, widths) = measured(text, pad);
+            }
         }
         let before = |i: usize| widths.iter().take(i).sum::<f32>();
         let width_of = |i: usize| widths.get(i).copied().unwrap_or_default();

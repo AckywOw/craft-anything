@@ -374,7 +374,7 @@ fn chips(ui: &mut Ui, filters: &mut BTreeSet<Filter>) {
     let size = ControlSize::Small;
     let gap = theme::space::XS;
     let width = ui.available_width();
-    let tick = size.icon() + theme::space::XXS;
+    let tick = size.icon() + theme::space::XS;
     let named: Vec<(Filter, std::sync::Arc<egui::Galley>)> = FILTERS.iter().map(|f| (*f, widgets::label_galley(ui, &f.name(), size.text(), t.text))).collect();
     // Each chip's place: the next line when it doesn't fit beside the last.
     let mut placed = Vec::with_capacity(named.len());

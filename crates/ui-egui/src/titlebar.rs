@@ -108,7 +108,8 @@ fn rule(ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let s = scale(ui.ctx());
     let (r, _) = ui.allocate_exact_size(Vec2::new(s, HEIGHT * s), egui::Sense::hover());
-    ui.painter().vline(r.center().x, r.y_range(), egui::Stroke::new(s, t.separator));
+    // Not `separator`: on the bar's colour in Studio Light that one can't be seen.
+    ui.painter().vline(r.center().x, r.y_range(), egui::Stroke::new(s, t.card_border));
 }
 
 /// One of the window buttons (minimise, maximise, close): a full-height cell.
@@ -130,6 +131,10 @@ fn window_button(ui: &mut Ui, icon: &str, tip: &str, close: bool) -> egui::Respo
 pub const MORE_MENU: &str = "titlebar-more-menu";
 /// The AI picker's menu when the picker shows only its icon.
 const AI_MENU: &str = "titlebar-ai-menu";
+
+/// The room right of the bar's last control: as much as left of it, or without window buttons
+/// there, enough to keep it off the window's rounded corner.
+const END: f32 = if NATIVE_FRAME { theme::space::MD } else { theme::space::SM };
 
 /// The least of the document's name kept while another part of the bar can still give way.
 const NAME_MIN: f32 = 96.0;
@@ -307,8 +312,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                 rule(ui);
             }
             ui.spacing_mut().item_spacing.x = theme::space::SM * s;
-            // Without window buttons on the right, keep the controls off the window's rounded corner.
-            ui.add_space(if NATIVE_FRAME { 12.0 } else { 4.0 } * s);
+            ui.add_space(END * s);
             // Help sits at the end of the bar, apart from what changes how the app works.
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -359,8 +363,8 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             }
             let sel = usize::from(app.mode() == Mode::Experienced);
             let picked = match f.mode {
-                Shown::Words => widgets::segmented_scaled(ui, &MODES, sel, CONTROL - 2.0, theme::LABEL, s),
-                Shown::Icon => widgets::segmented_icons_only_scaled(ui, &mode_segments(), sel, CONTROL - 2.0, theme::LABEL, s),
+                Shown::Words => widgets::segmented_scaled(ui, &MODES, sel, CONTROL, theme::LABEL, s),
+                Shown::Icon => widgets::segmented_icons_only_scaled(ui, &mode_segments(), sel, CONTROL, theme::LABEL, s),
                 Shown::More => None,
             };
             if let Some(i) = picked {
@@ -447,10 +451,10 @@ fn measure(app: &CraftApp, ui: &Ui, parts: &Parts, open: &Open) -> Widths {
     let rule = s + gap;
     let text = |words: &str, size: f32| widgets::label_galley(ui, words, size, t.text).size().x;
     let mut w = Widths::default();
-    // The app mark; the window buttons and their rule; the room off the corner; Help and its rule.
-    let (left, buttons, corner) = if NATIVE_FRAME { (NATIVE_BUTTONS_WIDTH, 0.0, 12.0) } else { (12.0, 3.0 * 46.0 + 1.0, 4.0) };
+    // The app mark; the window buttons and their rule; the room after Help; Help and its rule.
+    let (left, buttons) = if NATIVE_FRAME { (NATIVE_BUTTONS_WIDTH, 0.0) } else { (12.0, 3.0 * 46.0 + 1.0) };
     let help = if cfg!(target_arch = "wasm32") { 0.0 } else { CONTROL * s + gap + rule };
-    w.fixed = (left + 22.0 + corner) * s + gap + buttons + help;
+    w.fixed = (left + 22.0 + END) * s + gap + buttons + help;
     if open.any() {
         // The divider with the room either side of it, and the gap after the name.
         w.fixed += 2.0 * theme::space::XS * s + rule + gap;
@@ -878,6 +882,11 @@ fn backend_picker(app: &mut CraftApp, ui: &mut Ui) {
         spacing.button_padding *= s;
         spacing.icon_width *= s;
         spacing.icon_spacing *= s;
+        // At rest it has no fill, so it is as quiet as the Clean room switch beside it. Its edge is
+        // then all that shows where it is, so it keeps a field's, which holds 3:1 on the bar.
+        let rest = &mut ui.visuals_mut().widgets.inactive;
+        rest.weak_bg_fill = egui::Color32::TRANSPARENT;
+        rest.bg_stroke = egui::Stroke::new(s, t.field_border);
         let picker = widgets::dropdown("backend-picker")
             .selected_text(theme::label_text(&current, theme::LABEL * s).color(if app.state.backend.is_some() { t.text } else { t.text_dim }))
             .icon(move |ui, rect, _, _| icons::paint(ui, rect.expand(2.0 * s), "chevron-down", 14.0 * s, Tokens::get(ui.ctx()).icon))
@@ -967,6 +976,45 @@ mod tests {
                 let (on_bar, knob) = (theme::contrast(track, t.chrome), theme::contrast(t.on_accent, track));
                 assert!(on_bar >= 3.0, "{k:?}, deep {deep}: the track on the bar: {on_bar:.2} (the old one {:.2})", theme::contrast(t.pressed, t.chrome));
                 assert!(knob >= 3.0, "{k:?}, deep {deep}: the knob on the track: {knob:.2}");
+            }
+        }
+    }
+
+    /// The AI picker's painted edge shows on the bar in every theme: 3:1, as any control, at rest,
+    /// under the pointer, with the keyboard focus and open.
+    #[test]
+    fn the_ai_pickers_edge_shows_on_the_bar_in_every_state() {
+        use egui_kittest::kittest::Queryable as _;
+        for k in theme::ThemeKind::ALL {
+            let t = Tokens::for_kind(k);
+            let mut ready = false;
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(400.0, 300.0)).build_ui_state(
+                move |ui, app: &mut CraftApp| {
+                    if !std::mem::replace(&mut ready, true) {
+                        CraftApp::setup_context(ui.ctx());
+                        theme::apply(ui.ctx(), k);
+                        ui.ctx().request_repaint();
+                        return;
+                    }
+                    ui.painter().rect_filled(ui.ctx().content_rect(), 0.0, t.chrome);
+                    backend_picker(app, ui);
+                },
+                crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Experienced, true)),
+            );
+            h.run_steps(3);
+            for state in ["at rest", "under the pointer", "focused", "open"] {
+                let picker = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "AI");
+                match state {
+                    "under the pointer" => picker.hover(),
+                    "focused" => picker.focus(),
+                    "open" => picker.click(),
+                    _ => {}
+                }
+                h.run_steps(10);
+                let at = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "AI").rect();
+                let edge = widgets::tests::painted_edge(&h.output().shapes, at).unwrap_or_else(|| panic!("{k:?}, {state}: the picker has no edge"));
+                let ratio = theme::contrast(edge, t.chrome);
+                assert!(ratio >= 3.0, "{k:?}, {state}: the picker's edge {edge:?} on the bar: {ratio:.2}");
             }
         }
     }

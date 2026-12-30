@@ -34,9 +34,29 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
     let top = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(w, top_h));
     let mut list = ui.new_child(egui::UiBuilder::new().max_rect(top).layout(egui::Layout::top_down(egui::Align::Min)));
     list.set_clip_rect(top.intersect(ui.clip_rect()));
-    rows(app, &mut list, fold);
+    // Too short for the rows over the projects and one project under them (the smallest window at
+    // 200%, sooner in Advanced mode with its workbench row), all of it scrolls together; else only
+    // the projects do.
+    let head_id = egui::Id::unique("sidebar-head");
+    let short = |ui: &Ui| ui.data(|d| d.get_temp::<f32>(head_id)).is_some_and(|head| head + ROW_H > top_h);
+    let whole = short(ui);
+    if fold {
+        // The bar fits beside the icons: room of its own would push them off the line the switch
+        // and Settings under them keep.
+        list.spacing_mut().scroll.floating_allocated_width = 0.0;
+    }
+    let head = if whole {
+        egui::ScrollArea::vertical().named(tr("Sidebar")).auto_shrink([false, false]).show(&mut list, |ui| rows(app, ui, fold, true)).inner
+    } else {
+        rows(app, &mut list, fold, false)
+    };
+    ui.data_mut(|d| d.insert_temp(head_id, head));
+    if short(ui) != whole {
+        ui.ctx().request_discard("the sidebar's rows no longer fit, or fit again");
+    }
     ui.advance_cursor_after_rect(top);
-    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top() + 1.0, egui::Stroke::new(1.0, t.separator));
+    // As the title bar's rules: `separator` can't be seen on the chrome in Studio Light.
+    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top() + 1.0, egui::Stroke::new(1.0, t.card_border));
     ui.add_space(theme::space::MD);
     theme_switch(app, ui, fold);
     // Settings is a dialog, not a place: its row never takes the chosen look, which belongs to the
@@ -48,9 +68,20 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
     }
 }
 
-/// Everything above the rule: New project, the workbench, pinned builds and the projects.
-fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
+/// A control the keyboard comes to is brought into view, where the sidebar's rows scroll
+/// (`scrolls`). Everything in [`rows`] that takes the focus goes through here.
+pub(crate) fn seen(scrolls: bool, r: &egui::Response) {
+    if scrolls && r.gained_focus() {
+        r.scroll_to_me(None);
+    }
+}
+
+/// Everything above the rule: New project, the workbench, pinned builds and the projects, which
+/// scroll on their own unless everything already does (`whole`). Returns the height of what is
+/// over the projects.
+fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool, whole: bool) -> f32 {
     let t = Tokens::get(ui.ctx());
+    let top = ui.cursor().top();
     ui.add_space(EDGE);
     let home = app.state.screen == Screen::Home;
     // Folded, a row shows only its icon: its name is its tooltip.
@@ -58,20 +89,25 @@ fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
     let new_project = named(row(ui, "plus", "New project", None, home), tr("New project"));
     // Where F6 puts the keyboard in the sidebar: here, unless the open project's row is drawn.
     app.state.keys.sidebar_first = Some(new_project.id);
+    seen(whole, &new_project);
     if new_project.clicked() {
         app.state.screen = Screen::Home;
     }
     // Advanced mode's workbench sits beside the projects, so builds stay in sight.
-    if !app.beginner() && named(row(ui, "microscope", "Workbench", None, false), tr("Workbench")).clicked() {
-        app.state.screen = Screen::Workbench;
-        app.ensure_rail_loaded();
+    if !app.beginner() {
+        let workbench = named(row(ui, "microscope", "Workbench", None, false), tr("Workbench"));
+        seen(whole, &workbench);
+        if workbench.clicked() {
+            app.state.screen = Screen::Workbench;
+            app.ensure_rail_loaded();
+        }
     }
     section_gap(ui, fold, 18.0);
     // Pinned builds, between the screens and the projects, to open in one click.
-    crate::pins::section(app, ui, fold);
+    crate::pins::section(app, ui, fold, whole);
     // Folded, the heading's words don't fit: the rule and the icon stay, on the same line, so
     // nothing moves when the sidebar folds.
-    let refresh = |ui: &mut Ui| icons::button(ui, crate::icons::Meaning::Reload.icon(), theme::ControlSize::Small, false, "Look for projects again").clicked();
+    let refresh = |ui: &mut Ui| icons::button(ui, crate::icons::Meaning::Reload.icon(), theme::ControlSize::Small, false, "Look for projects again");
     let again = if fold {
         centred_row(ui, 22.0, refresh)
     } else {
@@ -82,11 +118,13 @@ fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
         })
         .inner
     };
-    if again {
+    seen(whole, &again);
+    if again.clicked() {
         app.refresh_projects();
     }
     ui.add_space(theme::space::XS);
-    egui::ScrollArea::vertical().named(tr("Projects")).auto_shrink([false, false]).show(ui, |ui| {
+    let head = ui.cursor().top() - top;
+    let mut projects = |ui: &mut Ui| {
         if app.projects.is_empty() && !fold {
             egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 8, top: 2, bottom: 2 }).show(ui, |ui| {
                 ui.label(RichText::new(tr("Nothing made yet. What you make shows up here.")).color(t.text_faint).size(theme::SMALL));
@@ -103,6 +141,7 @@ fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
             let r = row(ui, crate::make::project_icon(m), &m.name, Some((fg, label, urgent)), open_root.as_ref() == Some(&ws.root));
             let tone = if urgent { Tone::Careful } else { Tone::Plain };
             let r = r.tip(Tip::titled(m.name.as_str()).state(tone, None, tr(label)).body(&m.request).note(ago(m.updated_ms)));
+            seen(true, &r);
             if open_root.as_ref() == Some(&ws.root) {
                 app.state.keys.sidebar_first = Some(r.id);
             }
@@ -115,7 +154,13 @@ fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
         if let Some(ws) = open {
             app.open_workspace(ws);
         }
-    });
+    };
+    if whole {
+        projects(ui);
+    } else {
+        egui::ScrollArea::vertical().named(tr("Projects")).auto_shrink([false, false]).show(ui, projects);
+    }
+    head
 }
 
 /// Light or dark, apart from Settings: a switch with both, or folded, one button that flips it.
@@ -158,7 +203,7 @@ pub(crate) fn section_gap(ui: &mut Ui, fold: bool, height: f32) {
     ui.add_space(height);
     if fold {
         let t = Tokens::get(ui.ctx());
-        ui.painter().hline(ui.max_rect().shrink2(Vec2::new(12.0, 0.0)).x_range(), y, egui::Stroke::new(1.0, t.separator));
+        ui.painter().hline(ui.max_rect().shrink2(Vec2::new(12.0, 0.0)).x_range(), y, egui::Stroke::new(1.0, t.card_border));
     }
 }
 

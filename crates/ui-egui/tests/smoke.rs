@@ -8797,6 +8797,164 @@ fn folding_a_pane_from_the_palette_is_said_without_moving_the_keyboard() {
     }
 }
 
+// ---- R2.14: Advanced mode's project page keeps the same lines and gaps as Simple mode's --------
+
+/// [`pane_harness`] in Advanced mode, at `zoom`.
+fn advanced_project(size: egui::Vec2, zoom: f32) -> Harness<'static, CraftApp> {
+    let mut h = pane_harness(size);
+    h.state_mut().settings.mode = Mode::Experienced;
+    h.ctx.set_zoom_factor(zoom);
+    h.run_steps(SETTLE);
+    h
+}
+
+/// Where the words `text` are painted, whole, with the clip they are painted in.
+fn painted(h: &Harness<'static, CraftApp>, text: &str) -> Vec<(egui::Rect, egui::Rect)> {
+    let one = |s: &egui::epaint::ClippedShape| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text() == text => Some((t.galley.rect.translate(t.pos.to_vec2()), s.clip_rect)),
+        _ => None,
+    };
+    h.output().shapes.iter().filter_map(one).collect()
+}
+
+#[test]
+fn the_title_bar_s_controls_share_a_line_and_keep_their_gap_in_advanced_mode() {
+    use egui::accesskit::Role;
+    let (gap, bar) = (craft_anything_ui_egui::theme::space::SM, craft_anything_ui_egui::titlebar::HEIGHT);
+    for (size, zoom) in [((1280.0, 820.0), 1.0), ((1000.0, 700.0), 1.0), ((760.0, 520.0), 1.0), ((760.0, 520.0), 2.0)] {
+        let h = advanced_project(egui::vec2(size.0, size.1), zoom);
+        let case = format!("{size:?} at {zoom}x");
+        let mut controls: Vec<_> = title_bar_parts(&h)
+            .into_iter()
+            .filter(|(name, role, rect)| *role != Role::Label && name != "Home" && rect.top() >= 0.0 && rect.bottom() <= bar)
+            .collect();
+        controls.sort_by(|a, b| a.2.left().total_cmp(&b.2.left()));
+        assert!(controls.len() >= 6, "the bar's controls were found: {controls:?}, {case}");
+        let middle = controls[0].2.center().y;
+        for (name, _, rect) in &controls {
+            assert!((rect.center().y - middle).abs() < 1.0, "{name} at {rect:?} is off the line at {middle}, {case}");
+        }
+        // Clean room comes first; those beside it are as tall (the mode switch's halves lie in its track).
+        for (name, _, rect) in controls.iter().filter(|(name, _, _)| ["AI", "Settings", "Help", "More"].contains(&name.as_str())) {
+            assert!((rect.height() - controls[0].2.height()).abs() < 0.5, "{name} at {rect:?} isn't as tall as {:?}, {case}", controls[0]);
+        }
+        for pair in controls.windows(2) {
+            let (left, right) = (&pair[0], &pair[1]);
+            // The mode switch's two halves, and the window's own buttons, touch.
+            let joined = (left.0 == "Simple" && right.0 == "Advanced") || ["Minimise", "Maximise", "Restore"].contains(&left.0.as_str());
+            assert!(joined || right.2.left() - left.2.right() >= gap - 0.5, "{} is crowded by {}: {pair:?}, {case}", left.0, right.0);
+        }
+    }
+}
+
+/// The four tabs' words keep room either side of them, however narrow the panel, and are never cut.
+#[test]
+fn the_side_panel_s_four_tabs_are_never_crowded_or_cut() {
+    use craft_anything_ui_egui::theme::space;
+    use egui::accesskit::Role;
+    // At its usual width the panel has room for every word.
+    for (size, zoom, width, pad) in [
+        ((1280.0, 820.0), 1.0, panes::SIDE.default, Some(space::SM)),
+        ((1280.0, 820.0), 1.0, panes::SIDE.max, Some(space::SM)),
+        ((1280.0, 820.0), 1.0, panes::SIDE.min, None),
+        ((760.0, 520.0), 2.0, panes::SIDE.default, None),
+    ] {
+        let mut h = advanced_project(egui::vec2(size.0, size.1), zoom);
+        h.state_mut().state.side_width = width;
+        panes::set_open(h.state_mut(), Pane::Side, true);
+        h.run_steps(SETTLE * 2);
+        let case = format!("{size:?} at {zoom}x, {width} wide");
+        let list = h.get_by_role(Role::TabList).rect();
+        for name in ["Overview", "Checks", "Outline", "Saved"] {
+            let tab = h.get_by_role_and_label(Role::Tab, name).rect();
+            assert!(list.contains_rect(tab), "{name}'s tab {tab:?} is outside the tabs {list:?}, {case}");
+            let words = painted(&h, name).into_iter().find(|(words, _)| tab.intersects(*words));
+            assert!(words.is_some() || pad.is_none(), "{name} lost its word, {case}");
+            if let Some((words, clip)) = words {
+                let least = pad.unwrap_or(space::XS) - 0.5;
+                let (before, after) = (words.left() - tab.left(), tab.right() - words.right());
+                assert!(before >= least && after >= least, "{name} is crowded: {before} before it and {after} after, {case}");
+                assert!(clip.x_range().contains(words.left()) && clip.x_range().contains(words.right()), "{name} is cut, {case}");
+            }
+        }
+    }
+}
+
+/// A message, a step and the tool calls in an opened run of work all start their words in one line.
+#[test]
+fn work_in_the_feed_starts_in_line_with_the_messages() {
+    use craft_anything_ui_egui::state::{FeedItem, UserItem};
+    let mut h = advanced_project(egui::vec2(1280.0, 820.0), 1.0);
+    h.state_mut().state.feed = vec![
+        FeedItem::User(UserItem::Text("A notes app".into())),
+        FeedItem::Agent { text: "The list is in place.".into(), streaming: false },
+        FeedItem::Step { step: craft_anything_ai::rebuild::Step::Build, text: "Adding tags".into() },
+        FeedItem::Agent { text: "Tags are in too.".into(), streaming: false },
+        FeedItem::Work { tools: vec![("write".into(), Some(true)), ("bash".into(), Some(true))], notes: Vec::new() },
+        FeedItem::Agent { text: "Done.".into(), streaming: false },
+    ]
+    .into();
+    h.run_steps(SETTLE);
+    h.get_by_label("2 actions").click();
+    h.run_steps(SETTLE * 2);
+    let left = |text: &str| painted(&h, text).first().unwrap_or_else(|| panic!("{text} is shown")).0.left();
+    let line = left("The list is in place.");
+    for text in ["Adding tags", "Worked through 2 steps"] {
+        assert!((left(text) - line).abs() < 1.0, "{text} starts at {}, the messages at {line}", left(text));
+    }
+}
+
+/// In the smallest window at 200% the rows over the projects leave them no room of their own:
+/// every row, pinned builds and the last project included, is still reached by keyboard, from
+/// above and from below, and is then in view over the theme switch.
+#[test]
+fn the_projects_are_reached_in_the_smallest_window_at_200_percent_in_advanced_mode() {
+    use craft_anything_engine::pins::{Pin, PinMode};
+    let mut h = advanced_project(egui::vec2(760.0, 520.0), 2.0);
+    let last = format!("{}, ", h.state().projects.last().expect("the demo has projects").manifest.name);
+    let pin = |id: u32| craft_anything_ui_egui::pins::PinRow {
+        project: "/projects/snake".into(),
+        project_name: "Snake".into(),
+        pin: Pin {
+            version: 1,
+            id,
+            name: format!("Snake · pin {id}"),
+            mode: PinMode::Frozen,
+            created_ms: 1,
+            round: None,
+            bytes: 0,
+            shared_bytes: 0,
+            copied_shared_bytes: 0,
+            program: None,
+            site: false,
+        },
+        running: false,
+    };
+    h.state_mut().pins = (1..=4).map(pin).collect();
+    h.run_steps(SETTLE);
+    let focused = |h: &mut Harness<'static, CraftApp>, name: &str| {
+        let row = |h: &Harness<'static, CraftApp>, focus: bool| {
+            let row = h.get_by(|n| n.label().is_some_and(|l| l.starts_with(name)));
+            if focus {
+                row.focus();
+            }
+            row.rect()
+        };
+        row(h, true);
+        h.run_steps(SETTLE);
+        row(h, false)
+    };
+    let under = h.get_by(|n| n.label().is_some_and(|l| l.starts_with("Switch to the"))).rect();
+    let bar = craft_anything_ui_egui::titlebar::HEIGHT;
+    for name in ["Pinned builds", "Snake · pin 1", "Snake · pin 4", "Look for projects again", &last] {
+        for from in ["New project", &last] {
+            focused(&mut h, from);
+            let row = focused(&mut h, name);
+            assert!(row.top() >= bar && row.bottom() <= under.top(), "{name} at {row:?}, from {from}, isn't in view between {bar} and {under:?}");
+        }
+    }
+}
+
 // ---- R2.14: the side panel as Overview and Checks ---------------------------------------------
 
 mod side_tabs {

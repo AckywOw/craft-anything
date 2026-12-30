@@ -2184,7 +2184,8 @@ pub(crate) fn side_details(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
             }
             // Under its row, in line with the row's words.
             ui.horizontal(|ui| {
-                ui.add_space(theme::space::SM + theme::ControlSize::Medium.icon());
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(widgets::action_row_words());
                 ui.add(egui::Label::new(RichText::new(note).color(t.text_faint).size(theme::CAPTION).line_height(Some(theme::leading(theme::CAPTION)))).wrap());
             });
             ui.add_space(theme::space::XS);
@@ -2506,7 +2507,9 @@ fn run_details(app: &mut CraftApp, ui: &mut Ui, status_row: bool) {
     let log = run.activity_log();
     let mut open_log = false;
     let mut pop_out = false;
-    egui::CollapsingHeader::new(RichText::new(title).color(t.text_dim).size(theme::CAPTION)).id_salt("run_details").icon(widgets::disclosure_icon).show(
+    // In line with the folded work above it.
+    let indent = std::mem::replace(&mut ui.spacing_mut().indent, feed_view::GUTTER);
+    egui::CollapsingHeader::new(RichText::new(title).color(t.text_dim).size(theme::CAPTION)).id_salt("run_details").icon(feed_view::gutter_arrow).show(
         ui,
         |ui| {
             // Each project's box keeps its own height and wrapping.
@@ -2517,6 +2520,7 @@ fn run_details(app: &mut CraftApp, ui: &mut Ui, status_row: bool) {
             });
         },
     );
+    ui.spacing_mut().indent = indent;
     if running {
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
     }
@@ -3308,9 +3312,14 @@ fn work(ui: &mut Ui, tools: &[(String, Option<bool>)], notes: &[String], advance
     // The notes in the body wrap inside the window (#666). A collapsing header's title never wraps
     // (egui lays it out on one line), so with no tool the title is the note's first line only.
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-    egui::CollapsingHeader::new(RichText::new(title).color(t.text_dim).size(theme::CAPTION)).default_open(advanced).icon(widgets::disclosure_icon).show(
+    // Its arrow under the run's own, its words in line with the messages'.
+    ui.spacing_mut().indent = feed_view::GUTTER;
+    egui::CollapsingHeader::new(RichText::new(title).color(t.text_dim).size(theme::CAPTION)).default_open(advanced).icon(feed_view::gutter_arrow).show(
         ui,
         |ui| {
+            // One list: its lines sit close together, no taller than their words.
+            ui.spacing_mut().interact_size.y = theme::leading(theme::CODE);
+            ui.spacing_mut().item_spacing.y = theme::space::XS;
             for (tool, done) in tools {
                 ui.horizontal(|ui| {
                     let (icon, col) = match done {

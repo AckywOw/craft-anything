@@ -268,6 +268,11 @@ pub fn menu_action(ui: &mut Ui, icon: &str, label: &str, danger: bool) -> Respon
     if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
 
+/// How far into an [`action_row`] its words start, for a line under it in line with them.
+pub fn action_row_words() -> f32 {
+    ControlSize::Medium.icon() + theme::space::SM * 2.0
+}
+
 /// One of a list of things to do with what is shown (a panel's actions): an icon and a label on
 /// a row as wide as the list, with a soft fill under the pointer. `danger` letters it in the
 /// danger colour, for the one that deletes.
@@ -287,7 +292,8 @@ pub fn action_row(ui: &mut Ui, icon: &str, label: &str, danger: bool) -> Respons
     let ink = if danger { t.danger } else { theme::mix(t.text_dim, t.text, h) };
     let at = egui::Rect::from_min_size(egui::pos2(rect.left() + theme::space::SM, rect.center().y - size.icon() / 2.0), Vec2::splat(size.icon()));
     icons::paint(ui, at, icon, size.icon(), if danger { t.danger } else { theme::mix(t.icon, t.text, h) });
-    ui.painter().galley_with_override_text_color(egui::pos2(at.right() + theme::space::SM, rect.center().y - galley.size().y / 2.0), galley, ink);
+    let words_at = egui::pos2(rect.left() + action_row_words(), rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley_with_override_text_color(words_at, galley, ink);
     focus_ring(ui, &resp, rect);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr(label)));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1475,7 +1481,7 @@ pub fn open_log_button(ui: &mut Ui, path: &std::path::Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// #2488: a right-click on a text box offers Paste, which gives the box its focus and asks the
@@ -1588,7 +1594,7 @@ mod tests {
     /// The colour of the edge that belongs to the control at `at`: the smallest opaque one around it,
     /// so not the frame of something the control sits in, whichever was painted last. Of edges on the
     /// same box, such as a field's own and its focus ring, the last covers the others.
-    fn painted_edge(shapes: &[egui::epaint::ClippedShape], at: egui::Rect) -> Option<Color32> {
+    pub(crate) fn painted_edge(shapes: &[egui::epaint::ClippedShape], at: egui::Rect) -> Option<Color32> {
         fn edges(shape: &egui::Shape, at: egui::Rect, out: &mut Vec<(f32, Color32)>) {
             match shape {
                 egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| edges(s, at, out)),

@@ -515,11 +515,14 @@ pub(crate) fn answer_bubble(ui: &mut Ui, dense: bool, text: &str, content: impl 
     copy_button(ui, r, egui::pos2(r.right() - f32::from(m.right) - COPY, r.top() + f32::from(m.top) - 1.0), text);
 }
 
-/// A one-line activity row (icon and text) that wraps instead of running off the side.
+/// A one-line activity row (icon and text) that wraps instead of running off the side. Its icon
+/// sits under a speaker's mark, and its words in line with the messages' (`feed_view::GUTTER`).
 pub(crate) fn activity_row(ui: &mut Ui, text: RichText) {
     let t = Tokens::get(ui.ctx());
     ui.horizontal_top(|ui| {
-        icons::show(ui, "activity", theme::icon::SM, t.accent);
+        ui.spacing_mut().item_spacing.x = theme::space::XS;
+        let (mark, _) = ui.allocate_exact_size(Vec2::splat(theme::icon::MD), egui::Sense::hover());
+        icons::paint(ui, mark, "activity", theme::icon::SM, t.accent);
         ui.add(egui::Label::new(text).wrap());
     });
 }

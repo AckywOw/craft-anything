@@ -177,8 +177,9 @@ pub(crate) fn quit_at_once(v: &Value) -> String {
     if said.is_empty() { tr("It closed straight away.") } else { format!("{} {said}", tr("It closed straight away. It said:")) }
 }
 
-/// The sidebar's Pinned section: nothing until something is pinned.
-pub fn section(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
+/// The sidebar's Pinned section: nothing until something is pinned. Where the rows scroll
+/// (`scrolls`), what the keyboard comes to is brought into view.
+pub fn section(app: &mut CraftApp, ui: &mut Ui, fold: bool, scrolls: bool) {
     if app.pins.is_empty() {
         return;
     }
@@ -202,6 +203,7 @@ pub fn section(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
     };
     let r = r.tip(Tip::titled(tr(if collapsed { "Show pinned builds" } else { "Hide pinned builds" })));
     widgets::named(r.clone(), "Pinned builds");
+    crate::sidebar::seen(scrolls, &r);
     if r.clicked() {
         app.state.pins_collapsed = !collapsed;
     }
@@ -214,6 +216,7 @@ pub fn section(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
     for row in app.pins.clone() {
         let status = row.running.then_some((t.success, "Running", false));
         let r = crate::sidebar::row(ui, "pin", &row.pin.name, status, false);
+        crate::sidebar::seen(scrolls, &r);
         if fold && row.running {
             ui.painter().circle_filled(egui::pos2(r.rect.right() - 10.0, r.rect.top() + 9.0), 4.0, t.success);
         }

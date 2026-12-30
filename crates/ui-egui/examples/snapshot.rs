@@ -8,7 +8,9 @@
 //! `--height 1000`, so Start shows), `project-plan` → project-website.png, `experienced` → workbench.png.
 //!
 //! Scenes: first run (welcome, brain, purpose), Beginner Home, Beginner Ask (with an evidence
-//! card), Experienced workbench, and Home in Studio Light.
+//! card), Experienced workbench, Home in Studio Light, and the project's page in every state. Each
+//! project page shown in Simple mode is rendered again in Advanced mode, as `<name>-advanced`;
+//! `--only -advanced` renders only those.
 
 use craft_anything_engine::Mode;
 use craft_anything_ui_egui::panes::Pane;
@@ -26,6 +28,12 @@ static LANG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// `--light`: every scene in Studio Light.
 static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The second round over the scenes: each project page a scene shows in Simple mode again in
+/// Advanced mode, under the scene's name and [`TWIN`]. The other scenes are skipped.
+static ADVANCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+const TWIN: &str = "-advanced";
+
 fn render(out: &std::path::Path, name: &str, w: f32, h: f32, scale: f32, make: impl FnOnce() -> CraftApp + 'static) {
     render_then(out, name, w, h, scale, make, |_| {});
 }
@@ -40,9 +48,18 @@ fn render_then(
     make: impl FnOnce() -> CraftApp + 'static,
     act: impl FnOnce(&mut egui_kittest::Harness<'static, CraftApp>),
 ) {
+    let mut app = make();
+    let mut name = name.to_string();
+    if ADVANCED.load(std::sync::atomic::Ordering::Relaxed) {
+        if app.state.screen != Screen::Project || !app.beginner() {
+            return;
+        }
+        app.settings.mode = Mode::Experienced;
+        app.engine.session().settings.mode = Mode::Experienced;
+        name.push_str(TWIN);
+    }
     let mut harness =
         egui_kittest::Harness::builder().with_size(egui::vec2(w, h)).with_pixels_per_point(scale).with_max_steps(64).wgpu().build_eframe(move |cc| {
-            let mut app = make();
             // A made-up folder: the default names the account of whoever renders the pictures.
             app.settings.projects_dir = Some(PathBuf::from("~/Documents/Craft Anything"));
             if LIGHT.load(std::sync::atomic::Ordering::Relaxed) {
@@ -86,6 +103,10 @@ fn render_ui_then(
     act: impl FnOnce(&mut egui_kittest::Harness<'static>),
 ) {
     use craft_anything_ui_egui::theme::{self, ThemeKind, Tokens};
+    // A part on its own is the same in both modes.
+    if ADVANCED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let mut ready = false;
     let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(w, h)).with_pixels_per_point(scale).with_max_steps(64).wgpu().build_ui(move |ui| {
         if !ready {
@@ -116,20 +137,27 @@ fn render_ui_then(
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let out = PathBuf::from(arg(&args, "--out-dir").unwrap_or_else(|| "target/snapshots".into()));
-    let scale: f32 = arg(&args, "--scale").and_then(|s| s.parse().ok()).unwrap_or(1.5);
-    let only = arg(&args, "--only");
+    scenes(&args);
+    ADVANCED.store(true, std::sync::atomic::Ordering::Relaxed);
+    scenes(&args);
+}
+
+fn scenes(args: &[String]) {
+    let out = PathBuf::from(arg(args, "--out-dir").unwrap_or_else(|| "target/snapshots".into()));
+    let scale: f32 = arg(args, "--scale").and_then(|s| s.parse().ok()).unwrap_or(1.5);
+    let only = arg(args, "--only");
     LIGHT.store(args.iter().any(|a| a == "--light"), std::sync::atomic::Ordering::Relaxed);
-    if let Some(l) = arg(&args, "--lang") {
+    if let Some(l) = arg(args, "--lang") {
         let _ = LANG.set(l);
     }
     if let Err(e) = std::fs::create_dir_all(&out) {
         eprintln!("can't create {}: {e}", out.display());
         return;
     }
-    let want = |n: &str| only.as_deref().is_none_or(|o| n.contains(o));
-    let w = arg(&args, "--width").and_then(|s| s.parse().ok()).unwrap_or(1440.0);
-    let h = arg(&args, "--height").and_then(|s| s.parse().ok()).unwrap_or(900.0);
+    let twin = if ADVANCED.load(std::sync::atomic::Ordering::Relaxed) { TWIN } else { "" };
+    let want = |n: &str| only.as_deref().is_none_or(|o| format!("{n}{twin}").contains(o));
+    let w = arg(args, "--width").and_then(|s| s.parse().ok()).unwrap_or(1440.0);
+    let h = arg(args, "--height").and_then(|s| s.parse().ok()).unwrap_or(900.0);
 
     if want("builder-replacement") {
         render(&out, "builder-replacement", w, h, scale, || {
@@ -788,7 +816,11 @@ fn main() {
         };
         render_then(&out, "zz-more-menu-open", w, h, scale, worked_on, |harness| {
             use egui_kittest::kittest::Queryable as _;
-            harness.get_by_role_and_label(egui::accesskit::Role::Button, "More").click();
+            // The title bar over it has a More of its own where it is short of room.
+            let more = harness.query_all_by_role_and_label(egui::accesskit::Role::Button, "More");
+            if let Some(more) = more.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())) {
+                more.click();
+            }
             harness.step();
             // The menu fades in on the clock.
             std::thread::sleep(std::time::Duration::from_millis(200));
@@ -1383,7 +1415,6 @@ fn open_questions_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want
         ("zz-open-questions-smallest-away", 760.0, 520.0, 1.0, Mode::Beginner, 7),
         ("zz-open-questions-smallest-200", 760.0, 520.0, 2.0, Mode::Beginner, 12),
         ("zz-open-questions-smallest-200-answer", 760.0, 520.0, 2.0, Mode::Beginner, 12),
-        ("zz-open-questions-advanced", w, h, 1.0, Mode::Experienced, 7),
     ] {
         if !want(name) {
             continue;
@@ -1621,11 +1652,17 @@ fn outline_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn 
             question,
             step("Adding tags"),
             tools(&["write", "bash", "bash"], true),
-            FeedItem::Check(CheckResult { similarity: Some(71.0), ..CheckResult::new(CheckResult::WEB_VISUAL, 1, false, "compared") }),
+            FeedItem::Check(CheckResult {
+                similarity: Some(71.0),
+                ..CheckResult::new(CheckResult::WEB_VISUAL, 1, false, "1440 px: 71% alike (page height 900 vs 1120 px)")
+            }),
             FeedItem::Error { message: "npm couldn't install react-markdown.".into(), remediation: None, log: None },
             FeedItem::User(UserItem::Text("Use plain text for now, no markdown".into())),
             tools(&["write", "bash"], true),
-            FeedItem::Check(CheckResult { similarity: Some(86.0), ..CheckResult::new(CheckResult::WEB_VISUAL, 2, true, "compared") }),
+            FeedItem::Check(CheckResult {
+                similarity: Some(86.0),
+                ..CheckResult::new(CheckResult::WEB_VISUAL, 2, true, "1440 px: 86% alike (page height 900 vs 940 px)")
+            }),
             FeedItem::Agent { text: "Done: tags filter the list, and the dark theme follows the system.".into(), streaming: false },
         ];
         let mut f = craft_anything_engine::feed::load_for_write(&ws);
@@ -1663,6 +1700,7 @@ fn outline_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn 
         ("zz-outline-smallest", 760.0, 520.0, Mode::Experienced, None, &[][..], 1.0),
         ("zz-outline-200", w, h, Mode::Experienced, Some(260.0), &[][..], 2.0),
         ("zz-outline-simple", w, h, Mode::Beginner, None, &[][..], 1.0),
+        ("zz-work-open", w, h, Mode::Experienced, None, &[][..], 1.0),
     ] {
         if !want(name) {
             continue;
@@ -1673,6 +1711,16 @@ fn outline_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn 
             if zoom != 1.0 {
                 harness.ctx.set_zoom_factor(zoom);
                 settle(harness);
+            }
+            // A run of finished work, opened: its steps and tool calls under its line.
+            if name == "zz-work-open" {
+                if let Some(run) =
+                    harness.query_all_by(|n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.contains(" action"))).last()
+                {
+                    run.click();
+                }
+                settle(harness);
+                return;
             }
             // In the smallest window the side panel opens over the feed.
             if !craft_anything_ui_egui::panes::is_open(harness.state(), craft_anything_ui_egui::panes::Pane::Side) {
@@ -1711,12 +1759,10 @@ fn outline_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn 
     for (name, width, height, mode, tab, starred, act, zoom) in [
         ("zz-message-actions-you", w, h, Mode::Beginner, SideTab::Overview, true, Do::Point("Keep the tags"), 1.0),
         ("zz-message-actions-builder", w, h, Mode::Beginner, SideTab::Overview, true, Do::Point("Tags keep"), 1.0),
-        ("zz-message-actions-advanced", w, h, Mode::Experienced, SideTab::Overview, true, Do::Point("Tags keep"), 1.0),
         ("zz-message-actions-smallest", 760.0, 520.0, Mode::Beginner, SideTab::Overview, true, Do::Point("Keep the tags"), 1.0),
         ("zz-message-actions-200", 760.0, 520.0, Mode::Beginner, SideTab::Overview, true, Do::Point("Keep the tags"), 2.0),
         ("zz-message-actions-builder-200", 760.0, 520.0, Mode::Beginner, SideTab::Overview, true, Do::Point("Tags keep"), 2.0),
         ("zz-starred", w, h, Mode::Beginner, SideTab::Saved, true, Do::Nothing, 1.0),
-        ("zz-starred-advanced", w, h, Mode::Experienced, SideTab::Saved, true, Do::Nothing, 1.0),
         ("zz-starred-smallest", 760.0, 520.0, Mode::Experienced, SideTab::Saved, true, Do::Nothing, 1.0),
         ("zz-starred-200", 760.0, 520.0, Mode::Experienced, SideTab::Saved, true, Do::Nothing, 2.0),
         ("zz-starred-empty", w, h, Mode::Beginner, SideTab::Saved, false, Do::Nothing, 1.0),
@@ -1806,7 +1852,6 @@ fn outline_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn 
     }
     for (name, width, height, mode, act, zoom) in [
         ("zz-selecting", w, h, Mode::Beginner, Pick::Tick, 1.0),
-        ("zz-selecting-advanced", w, h, Mode::Experienced, Pick::Tick, 1.0),
         ("zz-selecting-smallest", 760.0, 520.0, Mode::Beginner, Pick::Tick, 1.0),
         ("zz-selecting-200", 760.0, 520.0, Mode::Beginner, Pick::Tick, 2.0),
         ("zz-selecting-midway", w, h, Mode::Beginner, Pick::Midway, 1.0),
