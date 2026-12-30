@@ -10,6 +10,7 @@
 use crate::i18n::tr;
 use crate::palette::{self, AppCommand};
 use crate::theme::{self, ControlSize, Tokens};
+use crate::tooltip::{Hover as _, Tip};
 use crate::{CraftApp, icons, make, widgets};
 use craft_anything_engine::workspace::{Status, Workspace};
 use egui::{Response, Ui, Vec2};
@@ -110,8 +111,12 @@ fn more_widget(size: ControlSize) -> widgets::Button<'static> {
 fn more(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, words: bool, size: ControlSize) {
     let id = egui::Id::unique(MORE_MENU);
     let was_open = egui::Popup::is_id_open(ui.ctx(), id);
-    let button = if words { ui.add(more_widget(size)) } else { icons::button_box(ui, crate::icons::Meaning::More.icon(), size.height(), was_open, "More") };
-    let button = button.on_hover_text(tr("Rename, duplicate, build limits, build report, new conversation or delete"));
+    let tip = Tip::titled(tr("More")).body(&tr("Rename, duplicate, build limits, build report, new conversation or delete"));
+    let button = if words {
+        ui.add(more_widget(size)).tip(tip)
+    } else {
+        icons::button_tip(ui, crate::icons::Meaning::More.icon(), size.height(), was_open, &tr("More"), tip)
+    };
     let by_keys = button.clicked() && !button.clicked_by(egui::PointerButton::Primary);
     let busy = app.runs.is_busy(&ws.root);
     let mut picked: Option<(AppCommand, bool)> = None;
@@ -128,7 +133,7 @@ fn more(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, words: bool, size: Cont
             let (label, icon) = menu_entry(command);
             let r = widgets::menu_action(ui, icon, &label, false);
             let r = match tip {
-                Some(tip) => r.on_hover_text(tip),
+                Some(tip) => r.tip(tip),
                 None => r,
             };
             if i == 0 && by_keys {
@@ -146,7 +151,7 @@ fn more(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, words: bool, size: Cont
         if matches!(fresh, Ready | Asked) {
             let (label, icon) = menu_entry(AppCommand::FreshConversation);
             let label = if fresh == Asked { tr("The builder's next turn starts a new conversation.") } else { label };
-            let start = ui.add_enabled_ui(fresh == Ready, |ui| widgets::menu_action(ui, icon, &label, false)).inner.on_hover_text(tr(
+            let start = ui.add_enabled_ui(fresh == Ready, |ui| widgets::menu_action(ui, icon, &label, false)).inner.tip(tr(
                 "The builder's next turn starts fresh from the brief and what the project kept, instead of carrying the whole earlier conversation. Long builds cost much less this way.",
             ));
             if start.clicked() {
@@ -157,7 +162,7 @@ fn more(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, words: bool, size: Cont
         ui.separator();
         // Not while it builds, as `delete_project` refuses it then; the reason is on the entry.
         let (label, icon) = menu_entry(AppCommand::DeleteProject);
-        let delete = ui.add_enabled_ui(!busy, |ui| widgets::menu_action(ui, icon, &label, true)).inner.on_disabled_hover_text(tr("Pause the build first."));
+        let delete = ui.add_enabled_ui(!busy, |ui| widgets::menu_action(ui, icon, &label, true)).inner.off_tip(tr("Pause the build first."));
         if delete.clicked() {
             picked = Some((AppCommand::DeleteProject, !delete.clicked_by(egui::PointerButton::Primary)));
             ui.close();
@@ -219,7 +224,7 @@ fn status_pill(ui: &mut Ui, label: &str, look: Status, with_words: bool) -> Resp
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &words));
     ui.ctx().accesskit_node_builder(resp.id, |n| n.set_live(egui::accesskit::Live::Polite));
-    if with_words { resp } else { resp.on_hover_text(words) }
+    if with_words { resp } else { resp.tip(Tip::titled(words)) }
 }
 
 /// The icon beside a status's words (`make::status_of`'s label and look).

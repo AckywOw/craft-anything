@@ -9,6 +9,7 @@ use crate::i18n::{tr, trf};
 use crate::icons::{self, Meaning};
 use crate::state::{Feed, Modal, SideTab};
 use crate::theme::{self, ControlSize, Tokens};
+use crate::tooltip::{Hover as _, Tip};
 use crate::{CraftApp, feed_view, message_actions, selecting, widgets};
 use craft_anything_engine::evidence::ToolError;
 use craft_anything_engine::tools::selection_tools::{EDIT_TOOL, REMOVE_TOOL, SAVE_TOOL};
@@ -226,11 +227,9 @@ fn row(ui: &mut Ui, id: Id, s: &Selection, left: usize, t: &Tokens) -> Option<Pr
     ui.painter().galley(pos2(top.left(), top.center().y - name.size().y / 2.0), name, t.text);
     ui.painter().galley(pos2(top.left(), top.bottom() + gap), under, t.text_dim);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListItem, true, trf("{name}, {what}", &[("name", &s.name), ("what", &facts)])));
-    let mut tip = tr("Open in its own window");
-    if cut {
-        tip = format!("{}\n{tip}", s.name);
-    }
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+    let does = tr("Open in its own window");
+    let tip = if cut { Tip::titled(s.name.as_str()).note(does) } else { Tip::titled(does) };
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).tip(tip);
     let (show_id, icon) = (id.with("show"), Meaning::InPlace.icon());
     let show = if left > 0 {
         icons::button_at(ui, button(2), show_id, icon, "Show in the conversation, to change it").clicked()

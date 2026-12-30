@@ -21,6 +21,7 @@ use crate::motion::{self, Motion};
 use crate::project::Thumb;
 use crate::state::{FeedItem, SideTab};
 use crate::theme::{self, ControlSize, Tokens};
+use crate::tooltip::{Hover as _, Tip};
 use crate::{CraftApp, icons, widgets};
 use craft_anything_ai::rebuild::Step;
 use craft_anything_engine::workspace::rounds::{self, ListVerdict, RoundEnd, RoundRecord};
@@ -192,10 +193,7 @@ fn tab_row(ui: &mut Ui, tabs: &[(SideTab, &'static str)], tab: &mut SideTab) {
                 TabForm::Icon => icons::paint(ui, Rect::from_center_size(seg.center(), Vec2::splat(icon)), glyph, icon, ink),
             }
             widgets::focus_ring(ui, &resp, seg);
-            if let Some(keys) = crate::commands::keys(ui.ctx(), tab_command(*which)) {
-                ui.ctx().accesskit_node_builder(resp.id, |n| n.set_keyboard_shortcut(keys));
-            }
-            let resp = resp.on_hover_text(crate::commands::with_keys(ui.ctx(), tab_command(*which), &name));
+            let resp = resp.tip(Tip::titled(name.as_str()).command(tab_command(*which)));
             if resp.clicked() {
                 picked = Some(i);
             }
@@ -255,6 +253,9 @@ pub(crate) fn stalled(quiet: Option<Duration>, after: Duration, waiting_for_pers
     !waiting_for_person && quiet.is_some_and(|q| q >= after)
 }
 
+/// The most checks the chart's tooltip gives a row each.
+const MOST_CHECK_ROWS: usize = 8;
+
 /// One of the Overview's four tiles.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Tile {
@@ -263,7 +264,8 @@ pub(crate) struct Tile {
     pub label: String,
     /// Under the label, faint: what the number covers.
     pub note: Option<String>,
-    pub tip: String,
+    /// Its tooltip, under the label.
+    pub tip: Tip,
 }
 
 /// The highest round number a project has, from its records or, before rounds were recorded,
@@ -294,7 +296,8 @@ pub(crate) fn rounds_tile(records: &[RoundRecord], checks: &[CheckResult], this_
                 tip: trf(
                     "The round under way in this build. A build is the first version and up to {fixes} rounds of fixes (Settings, Builds); it stops sooner once it is good enough, and notes you send add rounds.",
                     &[("fixes", &fixes.to_string())],
-                ),
+                )
+                .into(),
             }
         }
         None => Tile {
@@ -302,7 +305,7 @@ pub(crate) fn rounds_tile(records: &[RoundRecord], checks: &[CheckResult], this_
             value: rounds_so_far(records, checks).to_string(),
             label: tr("Rounds"),
             note: None,
-            tip: tr("Each round is the builder's turn and the check after it."),
+            tip: tr("Each round is the builder's turn and the check after it.").into(),
         },
     }
 }
@@ -311,21 +314,17 @@ pub(crate) fn rounds_tile(records: &[RoundRecord], checks: &[CheckResult], this_
 pub(crate) fn files_tile(records: &[RoundRecord]) -> Tile {
     let latest = records.iter().rev().find(|r| r.builder_worked);
     let (value, tip) = match latest {
-        None => ("—".to_string(), tr("Recorded from the next build.")),
+        None => ("—".to_string(), tr("Recorded from the next build.").into()),
         Some(r) => match &r.files {
-            None => ("—".to_string(), r.files_not_counted.clone().unwrap_or_else(|| tr("The files weren't counted in that round."))),
+            None => ("—".to_string(), r.files_not_counted.clone().unwrap_or_else(|| tr("The files weren't counted in that round.")).into()),
             Some(f) => (
                 f.total().to_string(),
-                trf(
-                    "{added} added, {changed} changed, {removed} removed; {plus} lines added, {minus} removed.",
-                    &[
-                        ("added", &f.added.to_string()),
-                        ("changed", &f.modified.to_string()),
-                        ("removed", &f.removed.to_string()),
-                        ("plus", &f.lines_added.to_string()),
-                        ("minus", &f.lines_removed.to_string()),
-                    ],
-                ),
+                Tip::default()
+                    .row(tr("Files added"), f.added.to_string())
+                    .row(tr("Files edited"), f.modified.to_string())
+                    .row(tr("Files removed"), f.removed.to_string())
+                    .row(tr("Lines added"), f.lines_added.to_string())
+                    .row(tr("Lines removed"), f.lines_removed.to_string()),
             ),
         },
     };
@@ -335,7 +334,7 @@ pub(crate) fn files_tile(records: &[RoundRecord]) -> Tile {
 /// The Time and Cost tiles, from the project's usage record (every build, the one going now too).
 pub(crate) fn usage_tiles(clock: Option<&crate::usage::ProjectClock>) -> [Tile; 2] {
     let clock = clock.filter(|c| c.shown());
-    let tip = clock.map_or_else(|| tr("Nothing has been built yet."), |c| c.explain("Every build of this project."));
+    let tip = clock.map_or_else(|| tr("Nothing has been built yet.").into(), |c| c.tip("Every build of this project."));
     let time = Tile {
         icon: crate::icons::Meaning::Time.icon(),
         value: clock.map_or_else(|| "—".into(), crate::usage::ProjectClock::time_words),
@@ -350,7 +349,7 @@ pub(crate) fn usage_tiles(clock: Option<&crate::usage::ProjectClock>) -> [Tile; 
             value: "—".into(),
             label: tr("AI cost"),
             note: None,
-            tip: tr("The builder hasn't reported a price, so the cost isn't known."),
+            tip: tr("The builder hasn't reported a price, so the cost isn't known.").into(),
         },
     };
     [time, cost]
@@ -583,7 +582,7 @@ fn likeness(app: &CraftApp, ui: &mut Ui, ws: &Workspace) {
                     .response;
                 let chip = ui.interact(chip.rect, Id::unique(("likeness-change", &ws.root)), Sense::hover());
                 chip.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &said));
-                chip.on_hover_text(said);
+                chip.tip(said);
             }
         });
         if history.len() > 1 {
@@ -638,7 +637,13 @@ fn sparkline(ui: &mut Ui, history: &[(u32, f64)], good: f64, t: &Tokens) {
     let value = values.clone();
     ui.ctx().accesskit_node_builder(resp.id, |n| n.set_value(value));
     let good_words = trf("The dashed line is good enough: {n}%.", &[("n", &format!("{good:.0}"))]);
-    resp.on_hover_text(format!("{values}\n{good_words}"));
+    // A row for each check, while they are few enough to read as a list.
+    let tip = if history.len() <= MOST_CHECK_ROWS {
+        history.iter().fold(Tip::titled(name), |tip, (n, v)| tip.row(trf("Check {n}", &[("n", &n.to_string())]), format!("{v:.0}%")))
+    } else {
+        Tip::titled(name).body(&values)
+    };
+    resp.tip(tip.note(good_words));
 }
 
 /// The four tiles, two by two, each an icon and a number with a short label; or, before anything
@@ -712,7 +717,7 @@ fn tile_frame(ui: &mut Ui, tile: &Tile, w: f32, min_h: f32, t: &Tokens) -> f32 {
             needed = ui.cursor().min.y - top;
         });
     });
-    r.response.on_hover_text(&tile.tip);
+    r.response.tip(tile.tip.clone().title(tile.label.as_str()));
     needed + f32::from(pad.top) + f32::from(pad.bottom)
 }
 
@@ -800,7 +805,7 @@ fn round_entry(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, entry: &Entry, n
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
         ui.ctx().accesskit_node_builder(resp.id, |n| n.set_expanded(open));
         widgets::focus_ring(ui, &resp, head.response.rect);
-        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&how);
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).tip(&how);
         if resp.clicked() {
             ui.data_mut(|d| d.insert_temp(fold, !open));
         }
@@ -1066,7 +1071,7 @@ fn what_changed(ui: &mut Ui, r: &RoundRecord, t: &Tokens) {
                 let shown = note(ui, glyph, ink, &item.text);
                 let name = format!("{} ({})", item.text, tip.trim_end_matches('.'));
                 ui.ctx().accesskit_node_builder(shown.id, |n| n.set_label(name));
-                shown.on_hover_text(tip);
+                shown.tip(tip);
             }
             if list.cut {
                 note(ui, Meaning::Info.icon(), t.text_faint, &tr("The builder listed more; the rest were left out."));

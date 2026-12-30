@@ -13,6 +13,7 @@
 
 use crate::i18n::{tr, trf};
 use crate::theme::{self, ControlSize, Tokens};
+use crate::tooltip::{Hover as _, Tip};
 use crate::{CraftApp, feed_view, icons, message_actions, widgets};
 use craft_anything_ai::rebuild::feed::FeedId;
 use craft_anything_engine::evidence::ToolError;
@@ -84,7 +85,7 @@ pub fn toggle_sensing(ui: &mut Ui, rect: Rect, id: Id, sense: Sense, starred: bo
     let label = tr("Star");
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, starred, &label));
     let tip = if starred { tr("Unstar this message") } else { tr("Star this message") };
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip)
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).tip(Tip::titled(tip).command(crate::palette::AppCommand::StarMessage))
 }
 
 /// "Star or unstar this message": on the message the keyboard is in, or says why it can't.
@@ -230,10 +231,7 @@ fn starred_row(ui: &mut Ui, id: Id, e: &craft_anything_ai::rebuild::feed::FeedEn
         };
         egui::WidgetInfo::labeled(egui::Role::ListItem, true, said)
     });
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_ui(|ui| {
-        ui.set_max_width(ui.spacing().tooltip_width);
-        ui.add(egui::Label::new(crate::evidence_ui::truncate(&words, TIP_CHARS)).wrap());
-    });
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).tip(crate::evidence_ui::truncate(&words, TIP_CHARS));
     // Its message is in the conversation, or it had no row: never off.
     let shown = crate::outline::show_button(ui, show_at, id.with("show"), None);
     let opened = icons::button_at(ui, open_at, id.with("open"), icons::Meaning::OwnWindow.icon(), "Open in its own window");

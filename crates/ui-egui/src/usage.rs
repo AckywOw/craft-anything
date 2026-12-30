@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use craft_anything_engine::workspace::{LimitStatus, LimitWindow, ProjectUsage, RunUsage};
 
 use crate::i18n::{tr, trf};
+use crate::tooltip::Tip;
 
 /// A project's usage as the app shows it: what its runs saved, plus the time since the run going
 /// now last saved (it saves at each agent turn and when it ends).
@@ -105,17 +106,16 @@ impl ProjectClock {
         (self.saved.tokens() > 0 || self.saved.tokens_incomplete).then(|| token_total(&self.saved, false))
     }
 
-    /// The tooltip for these rows (`counts` as in [`explain`]).
-    pub fn explain(&self, counts: &str) -> String {
+    /// The tooltip for these rows (`counts` as in [`tip`]).
+    pub fn tip(&self, counts: &str) -> Tip {
         if self.unreadable {
-            return tr("This project's usage record couldn't be read, so what its builds spent isn't known.");
+            return Tip::default().warn(tr("This project's usage record couldn't be read, so what its builds spent isn't known."));
         }
-        let mut words = explain(&self.saved, counts);
-        if self.saved.restarted {
-            words.push('\n');
-            words.push_str(&tr("Counted again since an unreadable usage record was set aside (usage.unreadable.json): earlier builds aren't included."));
+        let shown = tip(&self.saved, counts);
+        if !self.saved.restarted {
+            return shown;
         }
-        words
+        shown.warn(tr("Counted again since an unreadable usage record was set aside (usage.unreadable.json): earlier builds aren't included."))
     }
 }
 
@@ -366,18 +366,14 @@ pub fn duration_words(d: Duration) -> String {
 
 /// The tooltip for usage: what each number is, and what it counts (`counts`, e.g. "Every build
 /// of this project." or "Since Craft Anything opened.").
-pub fn explain(u: &ProjectUsage, counts: &str) -> String {
-    let input = reported_tokens(u.input_tokens, u.tokens_incomplete, true);
-    let output = reported_tokens(u.output_tokens, u.tokens_incomplete, true);
-    let mut lines = vec![trf("{in} in, {out} out.", &[("in", &input), ("out", &output)])];
-    if u.priced && u.estimated_usd() >= NOT_MONEY {
-        lines.push(tr(ESTIMATE_NOTE));
-        if u.api_billed_usd >= NOT_MONEY {
-            lines.push(trf("Of this, {cost} was charged to an API key.", &[("cost", &cost_words(u.api_billed_usd))]));
-        }
+pub fn tip(u: &ProjectUsage, counts: &str) -> Tip {
+    let tokens = |n: u64| reported_tokens(n, u.tokens_incomplete, false);
+    let tip = Tip::default().row(tr("Tokens in"), tokens(u.input_tokens)).row(tr("Tokens out"), tokens(u.output_tokens));
+    if !u.priced || u.estimated_usd() < NOT_MONEY {
+        return tip.note(tr(counts));
     }
-    lines.push(tr(counts));
-    lines.join("\n")
+    let tip = if u.api_billed_usd >= NOT_MONEY { tip.row(tr("Charged to an API key"), cost_words(u.api_billed_usd)) } else { tip };
+    tip.note(tr(ESTIMATE_NOTE)).note(tr(counts))
 }
 
 #[cfg(test)]
@@ -410,8 +406,8 @@ mod tests {
         assert_eq!((cost.label, cost.value.as_str()), ("AI cost", "Unknown"));
         assert_eq!(c.tokens().as_deref(), Some("Unknown"));
         assert_eq!(c.time_words(), "Unknown");
-        assert!(c.explain("x").contains("couldn't be read"));
-        for shown in [cost.value, c.tokens().unwrap(), c.time_words(), c.explain("x")] {
+        assert!(c.tip("x").details().contains("couldn't be read"));
+        for shown in [cost.value, c.tokens().unwrap(), c.time_words(), c.tip("x").details()] {
             assert!(!shown.contains('$') && !shown.contains('0'), "no amount stands in for it: {shown}");
         }
 
@@ -448,7 +444,7 @@ mod tests {
         c.saved_again(dir.path(), false);
         assert_eq!(c.cost().unwrap().value, "at least $0.40", "a lower bound isn't rounded up");
         assert_eq!(c.tokens().as_deref(), Some("17+"));
-        assert!(c.explain("x").contains("earlier builds aren't included"), "{}", c.explain("x"));
+        assert!(c.tip("x").details().contains("earlier builds aren't included"), "{:?}", c.tip("x"));
     }
 
     #[test]
@@ -459,19 +455,19 @@ mod tests {
         assert_eq!((stat.label, stat.value.as_str()), ("AI cost (estimate)", "$3.12"));
         assert!(stat.note.unwrap().contains("not your bill"));
         assert_eq!(cost_short(&agent), "$3.12 (estimate)");
-        assert!(explain(&agent, "x").contains("not your bill"));
+        assert!(tip(&agent, "x").details().contains("not your bill"));
 
         let mut key = ProjectUsage::default();
         key.add_turn(10, 10, Some(1.5), false);
         assert_eq!(cost_stat(&key), CostStat { label: "AI cost", value: "about $1.50".into(), note: None });
         assert_eq!(cost_short(&key), "about $1.50");
-        assert!(!explain(&key, "x").contains("estimate"));
+        assert!(!tip(&key, "x").details().contains("estimate"));
 
         // Both in one project: the total, said to be partly an estimate, and the charged part.
         key.add_turn(10, 10, Some(2.0), true);
         assert_eq!(cost_stat(&key).label, "AI cost (part estimate)");
         assert_eq!(cost_stat(&key).value, "$3.50");
-        assert!(explain(&key, "x").contains("about $1.50 was charged"));
+        assert!(tip(&key, "x").details().contains("Charged to an API key: about $1.50"));
     }
 
     #[test]
@@ -492,7 +488,7 @@ mod tests {
         let mut usage = ProjectUsage::read(dir.path()).known().unwrap();
         assert!(usage.used_anything());
         assert_eq!(token_total(&usage, true), "Unknown");
-        assert!(explain(&usage, "x").starts_with("Unknown in, Unknown out."));
+        assert!(tip(&usage, "x").details().starts_with("Tokens in: Unknown\nTokens out: Unknown"));
         usage.add_turn(17, 0, None, false);
         assert_eq!(token_total(&usage, true), "17+ tokens");
         assert_eq!(token_total(&usage, false), "17+");
@@ -500,7 +496,7 @@ mod tests {
         assert_eq!(reported_tokens(12_999, true, false), "12k+");
         assert_eq!(reported_tokens(1_000_000, true, false), "1.0M+");
         assert_eq!(reported_tokens(1_980_000, true, false), "1.9M+");
-        assert!(explain(&usage, "x").starts_with("17+ tokens in, Unknown out."));
+        assert!(tip(&usage, "x").details().starts_with("Tokens in: 17+\nTokens out: Unknown"));
     }
 
     #[test]

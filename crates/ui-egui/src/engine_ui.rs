@@ -9,6 +9,7 @@
 use crate::i18n::{tr, trf};
 use crate::state::{MakeDraft, Modal, Screen};
 use crate::theme::{self, Tokens};
+use crate::tooltip::Hover as _;
 use crate::{CraftApp, Done, icons, widgets};
 use craft_anything_ai::rebuild::KindRegistry;
 use craft_anything_engine::{CallOptions, Caller, ToolOutput};
@@ -260,7 +261,7 @@ pub fn no_decompiler_note(app: &mut CraftApp, ui: &mut Ui) -> bool {
     ui.horizontal_wrapped(|ui| {
         // With its folder, so it works from wherever the terminal opens.
         let command = format!("cd \"{}\" && {}", missing.folder.display(), missing.command);
-        if widgets::secondary(ui, Some(crate::icons::Meaning::Copy.icon()), "Copy the command").on_hover_text(&command).clicked() {
+        if widgets::secondary(ui, Some(crate::icons::Meaning::Copy.icon()), "Copy the command").tip(&command).clicked() {
             ui.ctx().copy_text(command);
         }
         if widgets::secondary(ui, Some(crate::icons::Meaning::Reload.icon()), "Check again").clicked() {
@@ -361,14 +362,14 @@ pub fn ghidra_modal(app: &mut CraftApp, ui: &mut Ui, close: &mut bool) {
                 }
             }
         } else if downloading.is_some() {
-            if widgets::secondary(ui, None, "Close").on_hover_text(tr("The download keeps going in the background.")).clicked() {
+            if widgets::secondary(ui, None, "Close").tip(tr("The download keeps going in the background.")).clicked() {
                 *close = true;
             }
         } else {
             if get::can_install() && widgets::primary_icon(ui, Some("download"), "Download and use Ghidra", true).clicked() {
                 app.get_ghidra();
             }
-            if widgets::secondary(ui, Some("folder-open"), "I have Ghidra").on_hover_text(tr("Choose the folder Ghidra is installed in.")).clicked() {
+            if widgets::secondary(ui, Some("folder-open"), "I have Ghidra").tip(tr("Choose the folder Ghidra is installed in.")).clicked() {
                 app.pick(crate::Pick::GhidraDir);
             }
             let without = if app.ghidra.start_after.is_some() { "Build without it" } else { "Not now" };
@@ -498,23 +499,23 @@ pub fn ghidra_status(app: &mut CraftApp, ui: &mut Ui) {
             });
         }
         Some(GhidraState::Ready) => {
-            installed(ui).on_hover_text(detail(st).unwrap_or_default());
+            installed(ui).tip(detail(st).unwrap_or_default());
         }
         // Kept working: the person may still bring this release in, beside it.
         Some(GhidraState::Legacy) => {
-            installed(ui).on_hover_text(tr("A newer version of Ghidra is available."));
+            installed(ui).tip(tr("A newer version of Ghidra is available."));
             get(app, ui, &trf("Get Ghidra {version}", &[("version", get::VERSION)]), true);
         }
         Some(GhidraState::JavaTooOld) => {
-            widgets::pill(ui, "Needs a newer Java", t.warning, t.raised).on_hover_text(detail(st).unwrap_or_default());
+            widgets::pill(ui, "Needs a newer Java", t.warning, t.raised).tip(detail(st).unwrap_or_default());
             get(app, ui, "Get Ghidra", false);
         }
         Some(GhidraState::Incomplete) => {
-            widgets::pill(ui, "Install incomplete", t.warning, t.raised).on_hover_text(detail(st).unwrap_or_else(|| tr("Ghidra's install is incomplete.")));
+            widgets::pill(ui, "Install incomplete", t.warning, t.raised).tip(detail(st).unwrap_or_else(|| tr("Ghidra's install is incomplete.")));
             get(app, ui, "Get Ghidra", false);
         }
         Some(GhidraState::UnsupportedVersion) => {
-            widgets::pill(ui, "Unsupported version", t.warning, t.raised).on_hover_text(detail(st).unwrap_or_default());
+            widgets::pill(ui, "Unsupported version", t.warning, t.raised).tip(detail(st).unwrap_or_default());
             get(app, ui, &trf("Get Ghidra {version}", &[("version", get::VERSION)]), true);
         }
     }
@@ -1092,7 +1093,7 @@ pub fn modal(app: &mut CraftApp, ui: &mut Ui, b: Builder, close: &mut bool) {
                     app.start_make();
                 }
             }
-            if widgets::secondary(ui, None, "Close").on_hover_text(tr("Downloads keep going in the background.")).clicked() {
+            if widgets::secondary(ui, None, "Close").tip(tr("Downloads keep going in the background.")).clicked() {
                 *close = true;
                 app.engine_flow.start_after = false;
             }

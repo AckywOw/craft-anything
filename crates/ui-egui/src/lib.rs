@@ -67,6 +67,7 @@ pub mod state;
 pub mod tell;
 pub mod theme;
 pub mod titlebar;
+pub mod tooltip;
 pub mod try_next;
 pub mod usage;
 pub mod widgets;
@@ -83,6 +84,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use theme::ThemeKind;
+use tooltip::Hover as _;
 
 pub use i18n::tr;
 
@@ -1739,7 +1741,7 @@ impl CraftApp {
                 ui.add_space(theme::space::XS);
                 ui.horizontal_wrapped(|ui| {
                     if let Some(path) = &problem.log
-                        && widgets::secondary(ui, None, "Open log").on_hover_text(path.display().to_string()).clicked()
+                        && widgets::secondary(ui, None, "Open log").tip(path.display().to_string()).clicked()
                     {
                         self.open_log(path);
                     }

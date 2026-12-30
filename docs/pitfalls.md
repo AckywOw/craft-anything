@@ -2064,3 +2064,8 @@ corrects for is read once per frame (`cumulative_frame_nr`).
 **Words given no height in a row of buttons.** egui centres an item taller than the row's height
 from its top, so the prompt box's hint, laid out in a child of height 0, hung below the middle line
 of the buttons. Give a child in a centred row the row's own height, and compare centres in a test.
+
+**A demo's state was overwritten by the project's save.** A snapshot scene set approvals on a
+workspace before opening it, and the picture showed the defaults: `Workspace::save` keeps the
+choices already on disk. Set such state on the open workspace, and look at the picture for what
+the scene is about, not only for that it was written.

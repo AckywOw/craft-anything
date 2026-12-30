@@ -469,14 +469,18 @@ pub fn keycaps(ui: &Ui, k: Shortcut, right_mid: Pos2) -> Rect {
     all
 }
 
+/// The size [`keycaps`] paints `k` in.
+pub fn keycaps_size(ui: &Ui, k: Shortcut) -> Vec2 {
+    let caps: Vec<_> = steps(ui.ctx(), k).iter().map(|s| cap_size(ui, s).1).collect();
+    let gap = theme::space::XXS;
+    let width: f32 = caps.iter().map(|s| s.x).sum::<f32>() + gap * caps.len().saturating_sub(1) as f32;
+    vec2(width, caps.iter().map(|s| s.y).fold(0.0, f32::max))
+}
+
 /// `k`'s keycaps laid out in `ui`, read by screen readers as the keys' words.
 pub fn keycaps_widget(ui: &mut Ui, k: Shortcut) -> egui::Response {
     let words = k.format(ui.ctx());
-    let caps: Vec<_> = steps(ui.ctx(), k).iter().map(|s| cap_size(ui, s)).collect();
-    let gap = theme::space::XXS;
-    let width: f32 = caps.iter().map(|(_, s)| s.x).sum::<f32>() + gap * caps.len().saturating_sub(1) as f32;
-    let height = caps.iter().map(|(_, s)| s.y).fold(0.0, f32::max);
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(keycaps_size(ui, k), egui::Sense::hover());
     keycaps(ui, k, pos2(rect.right(), rect.center().y));
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &words));
     resp

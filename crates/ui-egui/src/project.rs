@@ -9,6 +9,7 @@ use crate::make::{self, resolve_target};
 use crate::notice::Notice;
 use crate::state::{Feed, FeedItem, MakeDraft, Modal, PlanStatus, PlanStep, Screen, UserItem};
 use crate::theme::{self, Tokens};
+use crate::tooltip::Hover as _;
 use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, Done, chat, feed_view, icons, message_actions, prompt_box, widgets};
 use craft_anything_ai::AgentEvent;
@@ -1205,7 +1206,7 @@ fn plan_divider(ui: &mut Ui, t: &Tokens, height: &mut Option<f32>, shown: f32) {
     let hint = tr("Drag to give the plan more or less room; double-click to reset");
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 10.0), egui::Sense::click_and_drag());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Splitter, true, &hint));
-    let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text(&hint);
+    let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeVertical).tip(&hint);
     let active = resp.hovered() || resp.dragged() || resp.has_focus();
     ui.painter().rect_filled(egui::Rect::from_center_size(rect.center(), Vec2::new(36.0, 3.0)), 2.0, if active { t.text_faint } else { t.card_border });
     widgets::focus_ring(ui, &resp, rect);
@@ -1496,7 +1497,7 @@ fn limit_choice(ui: &mut Ui, label: &str, id: &str, selected: String, choices: &
     let row = |ui: &mut Ui| {
         let name = ui.label(name);
         let r = ui.add_enabled_ui(!saving, |ui| widgets::combo(ui, widgets::dropdown(id), width, selected, add).response).inner;
-        r.labelled_by(name.id).on_disabled_hover_text(tr("Saving the last change…"));
+        r.labelled_by(name.id).off_tip(tr("Saving the last change…"));
     };
     if beside {
         widgets::control_line(ui, row);
@@ -1581,7 +1582,7 @@ fn limits_card(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
         Some(c) => {
             let r = limit_note(ui, trf("Billed to API keys so far: {amount}", &[("amount", &c.api_billed_words())]));
             if c.saved.restarted {
-                r.on_hover_text(c.explain("Every build of this project."));
+                r.tip(c.tip("Every build of this project."));
             }
         }
         None => {}
@@ -2166,7 +2167,7 @@ pub(crate) fn side_details(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
             let n = app.facts.references;
             let note = if n == 0 { tr("None yet. Screenshots help it look right.") } else { trf("{n} picture(s) to match.", &[("n", &n.to_string())]) };
             if widgets::action_row(ui, "paperclip", "Add pictures of the original", false)
-                .on_hover_text(tr("Screenshots of how it should look. The builder opens each one and matches it."))
+                .tip(tr("Screenshots of how it should look. The builder opens each one and matches it."))
                 .clicked()
             {
                 app.pick(crate::Pick::Pictures);
@@ -2185,13 +2186,11 @@ pub(crate) fn side_details(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
         // (a preview still being served isn't one).
         if !app.running()
             && (app.facts.site || app.facts.program)
-            && widgets::action_row(ui, "pin", "Pin this build", false).on_hover_text(tr("Keep this version in the sidebar to open any time.")).clicked()
+            && widgets::action_row(ui, "pin", "Pin this build", false).tip(tr("Keep this version in the sidebar to open any time.")).clicked()
         {
             app.ask_pin(&ws.root);
         }
-        if !app.beginner()
-            && widgets::action_row(ui, "microscope", "Open in the workbench", false).on_hover_text(tr("The full toolset, evidence and logs.")).clicked()
-        {
+        if !app.beginner() && widgets::action_row(ui, "microscope", "Open in the workbench", false).tip(tr("The full toolset, evidence and logs.")).clicked() {
             app.state.screen = Screen::Workbench;
             // The workbench shows the target that's open, so open the project's own one first, unless
             // it already is (#1107). A website keeps what's open: it isn't looked inside like this,
@@ -2303,7 +2302,7 @@ pub(crate) fn usage_details(app: &CraftApp, ui: &mut Ui, ws: &Workspace) -> bool
     let t = Tokens::get(ui.ctx());
     let mut reset_usage = false;
     let Some(u) = app.usage.get(&ws.root).filter(|u| u.shown()) else { return false };
-    let tip = || u.explain("Every build of this project.");
+    let tip = || u.tip("Every build of this project.").title(tr("Tokens"));
     let faint = |ui: &mut Ui, text: &str| {
         ui.add(egui::Label::new(RichText::new(text).color(t.text_faint).size(theme::CAPTION).line_height(Some(theme::leading(theme::CAPTION)))).wrap())
     };
@@ -2312,7 +2311,7 @@ pub(crate) fn usage_details(app: &CraftApp, ui: &mut Ui, ws: &Workspace) -> bool
         faint(ui, &tr(note));
     }
     if let Some(usage) = u.tokens() {
-        widgets::stat_row(ui, "Tokens", &usage).on_hover_text(tip());
+        widgets::stat_row(ui, "Tokens", &usage).tip(tip());
     }
     // The plan's limits as the builder last reported them (#941), from memory like the rest.
     let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -2321,7 +2320,7 @@ pub(crate) fn usage_details(app: &CraftApp, ui: &mut Ui, ws: &Workspace) -> bool
             for row in &rows {
                 let shown = widgets::stat_row(ui, &row.label, &row.value);
                 if let Some(when) = &reported {
-                    shown.on_hover_text(when);
+                    shown.tip(when);
                 }
             }
             if let Some(when) = &reported {
@@ -2336,7 +2335,7 @@ pub(crate) fn usage_details(app: &CraftApp, ui: &mut Ui, ws: &Workspace) -> bool
     // Said where it can be fixed: until then no run adds to the record.
     if u.unreadable {
         faint(ui, &tr("Builds aren't counted while this record can't be read."));
-        reset_usage = widgets::link(ui, &tr("Set it aside and count again")).on_hover_text(tr(
+        reset_usage = widgets::link(ui, &tr("Set it aside and count again")).tip(tr(
             "Moves usage.json aside as usage.unreadable.json in the project folder and starts a new record. Builds from now on are counted; earlier ones aren't included.",
         )).clicked();
     }
@@ -3179,7 +3178,7 @@ impl Pass<'_> {
                                 done_button(app, ui, ws);
                                 // A fix that names a command to run (sign in, install…) offers to copy it.
                                 if let Some(cmd) = remediation.as_deref().and_then(command_in)
-                                    && widgets::secondary(ui, Some(Meaning::Copy.icon()), "Copy the command").on_hover_text(cmd).clicked()
+                                    && widgets::secondary(ui, Some(Meaning::Copy.icon()), "Copy the command").tip(cmd).clicked()
                                 {
                                     ui.ctx().copy_text(cmd.to_string());
                                 }
@@ -3372,7 +3371,7 @@ fn continue_card(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
 /// (#210). Shown only when nothing is running.
 fn done_button(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
     if widgets::secondary(ui, Some(crate::icons::Meaning::Chosen.icon()), "It's done")
-        .on_hover_text(tr("Keep the build as it is and stop offering to carry on."))
+        .tip(tr("Keep the build as it is and stop offering to carry on."))
         .clicked()
     {
         app.act("project_build_finish", serde_json::json!({"project": ws.root}), tr("Call the build done"));
@@ -3558,10 +3557,7 @@ fn waiting_notes(app: &mut CraftApp, ui: &mut Ui, waiting: &[Note], t: &Tokens) 
                 }
                 // Said once, under the last note.
                 if i + 1 == waiting.len() {
-                    if widgets::link_sized(ui, "Send now", theme::SMALL)
-                        .on_hover_text(tr("Stops the current step and sends your notes straight away."))
-                        .clicked()
-                    {
+                    if widgets::link_sized(ui, "Send now", theme::SMALL).tip(tr("Stops the current step and sends your notes straight away.")).clicked() {
                         app.pause();
                     }
                     let line = if waiting.len() == 1 {

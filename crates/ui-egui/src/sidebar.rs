@@ -7,6 +7,7 @@ use crate::i18n::tr;
 use crate::make::{ago, status_shown};
 use crate::state::Screen;
 use crate::theme::{self, ControlSize, ThemeKind, Tokens};
+use crate::tooltip::{Hover as _, Tip, Tone};
 use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, icons, widgets};
 use egui::{RichText, Sense, Ui, Vec2};
@@ -40,7 +41,9 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
     theme_switch(app, ui, fold);
     // Settings is a dialog, not a place: its row never takes the chosen look, which belongs to the
     // one place you are (the dialog shows that it is open).
-    if row_with(ui, crate::icons::Meaning::Settings.icon(), "Settings", None, None).clicked() {
+    let settings = row_with(ui, crate::icons::Meaning::Settings.icon(), "Settings", None, None);
+    let settings = settings.tip(Tip::titled(tr("Settings")).command(crate::palette::AppCommand::Settings));
+    if settings.clicked() {
         app.state.settings_open = !app.state.settings_open;
     }
 }
@@ -50,14 +53,16 @@ fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
     let t = Tokens::get(ui.ctx());
     ui.add_space(EDGE);
     let home = app.state.screen == Screen::Home;
-    let new_project = row(ui, "plus", "New project", None, home);
+    // Folded, a row shows only its icon: its name is its tooltip.
+    let named = |r: egui::Response, name: String| if fold { r.tip(Tip::titled(name)) } else { r };
+    let new_project = named(row(ui, "plus", "New project", None, home), tr("New project"));
     // Where F6 puts the keyboard in the sidebar: here, unless the open project's row is drawn.
     app.state.keys.sidebar_first = Some(new_project.id);
     if new_project.clicked() {
         app.state.screen = Screen::Home;
     }
     // Advanced mode's workbench sits beside the projects, so builds stay in sight.
-    if !app.beginner() && row(ui, "microscope", "Workbench", None, false).clicked() {
+    if !app.beginner() && named(row(ui, "microscope", "Workbench", None, false), tr("Workbench")).clicked() {
         app.state.screen = Screen::Workbench;
         app.ensure_rail_loaded();
     }
@@ -95,11 +100,9 @@ fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
             let (label, fg, _) = status_shown(app, ws, &t);
             // What needs the person is said in words, not only a dot.
             let urgent = matches!(label, "Needs you" | "Interrupted" | "May be stuck");
-            let r = row(ui, crate::make::project_icon(m), &m.name, Some((fg, label, urgent)), open_root.as_ref() == Some(&ws.root)).on_hover_text(format!(
-                "{} · {}",
-                m.request,
-                ago(m.updated_ms)
-            ));
+            let r = row(ui, crate::make::project_icon(m), &m.name, Some((fg, label, urgent)), open_root.as_ref() == Some(&ws.root));
+            let tone = if urgent { Tone::Careful } else { Tone::Plain };
+            let r = r.tip(Tip::titled(m.name.as_str()).state(tone, None, tr(label)).body(&m.request).note(ago(m.updated_ms)));
             if open_root.as_ref() == Some(&ws.root) {
                 app.state.keys.sidebar_first = Some(r.id);
             }
@@ -190,7 +193,7 @@ fn row_with(ui: &mut Ui, icon: &str, label: &str, status: Option<(egui::Color32,
             ui.painter().circle_filled(egui::pos2(rect.right() - 10.0, rect.top() + 9.0), 4.0, color);
         }
         describe(&resp, place, &name);
-        return resp.on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
+        return resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
     // An urgent status is a small pill on the right; the name gives way to it.
     let pill = status.filter(|s| s.2).map(|(color, s, _)| (color, ui.painter().layout_no_wrap(tr(s), theme::semibold(theme::CAPTION), color)));

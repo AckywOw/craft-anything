@@ -4,6 +4,7 @@
 use crate::i18n::tr;
 use crate::state::{ChatItem, ConsentAnswer};
 use crate::theme::{self, Tokens};
+use crate::tooltip::{Hover as _, Tip};
 use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, evidence_ui, glossary, icons, widgets};
 use craft_anything_ai::AgentEvent;
@@ -174,7 +175,7 @@ fn target_card(app: &mut CraftApp, ui: &mut Ui) {
                 ui.add_space(theme::space::MD);
                 ui.horizontal_wrapped(|ui| {
                     if app.view.clean_room {
-                        widgets::pill(ui, "Clean room", t.success, t.raised).on_hover_text(tr("Nothing inside it is read."));
+                        widgets::pill(ui, "Clean room", t.success, t.raised).tip(tr("Nothing inside it is read."));
                     } else {
                         widgets::pill(ui, "Deep", t.accent_ink, t.accent_soft);
                     }
@@ -208,11 +209,10 @@ fn target_card(app: &mut CraftApp, ui: &mut Ui) {
     });
     ui.add_space(theme::space::LG);
     ui.horizontal(|ui| {
-        widgets::toggle(ui, &mut app.state.explain_new, "Explain like I'm new")
-            .on_hover_text(tr("Plain words, short sentences, and every technical word explained."));
+        widgets::toggle(ui, &mut app.state.explain_new, "Explain like I'm new").tip(tr("Plain words, short sentences, and every technical word explained."));
     });
     ui.add_space(theme::space::MD);
-    if widgets::secondary(ui, Some("download"), "Export a report").on_hover_text(tr("Everything found so far, as a Markdown file.")).clicked() {
+    if widgets::secondary(ui, Some("download"), "Export a report").tip(tr("Everything found so far, as a Markdown file.")).clicked() {
         app.export_report();
     }
 }
@@ -775,10 +775,7 @@ fn paragraph(ui: &mut Ui, text: &str, bullet: bool, with_glossary: bool, body: &
         }
     }
     if let Some(span) = meaning {
-        response.on_hover_ui(|ui| {
-            ui.label(RichText::new(&span.word).font(theme::semibold(theme::SMALL)));
-            ui.label(tr(span.meaning));
-        });
+        response.tip(Tip::titled(&span.word).body(&tr(span.meaning)));
     }
 }
 

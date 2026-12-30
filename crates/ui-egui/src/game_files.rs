@@ -5,6 +5,7 @@
 use crate::i18n::{tr, trf};
 use crate::state::{GameFiles, GameJob, Modal, PendingPicture};
 use crate::theme::{self, Tokens};
+use crate::tooltip::Hover as _;
 use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, Pick, icons, widgets};
 use craft_anything_engine::evidence::ToolError;
@@ -59,8 +60,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                         ui.add_space(theme::space::SM);
                         // Like every chosen folder: short, cut to fit the row, whole on hover.
                         let full = folder.display().to_string();
-                        ui.add(egui::Label::new(RichText::new(crate::short_path(folder)).color(t.text_faint).size(theme::CAPTION)).truncate())
-                            .on_hover_text(full);
+                        ui.add(egui::Label::new(RichText::new(crate::short_path(folder)).color(t.text_faint).size(theme::CAPTION)).truncate()).tip(full);
                     }
                 });
                 ui.add_space(theme::space::LG);
@@ -102,7 +102,7 @@ fn about(app: &mut CraftApp, ui: &mut Ui, w: f32) {
             widgets::caption(ui, "Built with");
             ui.horizontal_wrapped(|ui| {
                 for s in &stack {
-                    widgets::pill(ui, s["name"].as_str().unwrap_or_default(), t.text, t.raised).on_hover_text(s["what"].as_str().unwrap_or_default());
+                    widgets::pill(ui, s["name"].as_str().unwrap_or_default(), t.text, t.raised).tip(s["what"].as_str().unwrap_or_default());
                 }
             });
         }

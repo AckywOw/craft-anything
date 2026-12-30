@@ -16,6 +16,7 @@
 use crate::i18n::tr;
 use crate::motion::{self, Motion};
 use crate::theme::{self, Tokens};
+use crate::tooltip::{Hover as _, Tip};
 use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, icons, widgets};
 use egui::{Id, Rangef, Rect, Sense, Ui, Vec2, pos2, vec2};
@@ -520,12 +521,8 @@ fn handle(ui: &mut Ui, app: &mut CraftApp, pane: Pane, edge_x: f32, y: f32) {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     ui.ctx().accesskit_node_builder(id, |n| n.set_expanded(open));
     // The tooltip adds the command's keys.
-    let command = crate::keys::tab_command(pane, open);
-    let tip = crate::commands::with_keys(ui.ctx(), command, &label);
-    if let Some(keys) = crate::commands::keys(ui.ctx(), command) {
-        ui.ctx().accesskit_node_builder(resp.id, |n| n.set_keyboard_shortcut(keys));
-    }
-    let resp = resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let tip = Tip::titled(label.as_str()).command(crate::keys::tab_command(pane, open));
+    let resp = resp.tip(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
     if resp.clicked() {
         set_open(app, pane, !open);
     }
@@ -563,7 +560,7 @@ fn strip(ui: &mut Ui, app: &mut CraftApp, pane: Pane, edge: Edge) {
         n.add_action(egui::accesskit::Action::Increment);
         n.add_action(egui::accesskit::Action::Decrement);
     });
-    let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeHorizontal).on_hover_text(tr("Drag to resize; double-click for the usual width"));
+    let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeHorizontal).tip(tr("Drag to resize; double-click for the usual width"));
     if resp.hovered() || resp.dragged() {
         ui.painter().vline(edge.x, edge.ys, egui::Stroke::new(2.0, if resp.dragged() { t.accent } else { t.text_faint }));
     }

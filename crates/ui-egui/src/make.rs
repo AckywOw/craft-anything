@@ -6,6 +6,7 @@ use crate::i18n::tr;
 use crate::notice::Notice;
 use crate::state::{MakeDraft, Screen};
 use crate::theme::{self, Tokens};
+use crate::tooltip::{Hover as _, Tip};
 use crate::{CraftApp, Pick, icons, widgets};
 use craft_anything_engine::Mode;
 use craft_anything_engine::tools::web_common;
@@ -167,7 +168,7 @@ pub fn hero(app: &mut CraftApp, ui: &mut Ui, w: f32) {
                 !app.state.make.request.trim().is_empty() && url_problem(&app.state.make.url).is_none() && app.creating.is_none() && app.signing_in.is_none();
             let start = ui.add(start_button().enabled(ready));
             let wait = if app.signing_in.is_some() { "Finish signing in to the site first." } else { "Say what you want first." };
-            let start = if ready { start } else { start.on_disabled_hover_text(tr(wait)) };
+            let start = if ready { start } else { start.off_tip(tr(wait)) };
             if (start.clicked() || submit) && ready {
                 app.start_make();
             }
@@ -207,7 +208,7 @@ fn mine(app: &mut CraftApp, ui: &mut Ui, w: f32) {
                 let place = f.display().to_string();
                 ui.horizontal(|ui| {
                     icons::show(ui, "folder", theme::icon::MD, t.icon);
-                    ui.add(egui::Label::new(RichText::new(&place).font(theme::semibold(theme::BODY))).truncate()).on_hover_text(&place);
+                    ui.add(egui::Label::new(RichText::new(&place).font(theme::semibold(theme::BODY))).truncate()).tip(&place);
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(theme::space::XL);
@@ -229,11 +230,8 @@ fn mine(app: &mut CraftApp, ui: &mut Ui, w: f32) {
             let said = !app.state.make.request.trim().is_empty();
             let ready = folder.is_some() && said && app.creating.is_none();
             let start = ui.add(start_button().enabled(ready));
-            let start = if ready {
-                start
-            } else {
-                start.on_disabled_hover_text(tr(if folder.is_none() { "Pick your project's folder first." } else { "Say what you want first." }))
-            };
+            let start =
+                if ready { start } else { start.off_tip(tr(if folder.is_none() { "Pick your project's folder first." } else { "Say what you want first." })) };
             if (start.clicked() || submit) && ready {
                 app.start_make();
             }
@@ -361,7 +359,7 @@ fn extracted_by(app: &mut CraftApp, ui: &mut Ui) {
             .fold(0.0_f32, f32::max);
         let width = (widest + chrome).ceil();
         let r = widgets::combo(ui, widgets::dropdown("extracted-by"), width, shown, |ui| {
-            if widgets::menu_item(ui, app.extractor.is_none(), none.clone()).on_hover_text(tr("The builder takes what it needs itself.")).clicked() {
+            if widgets::menu_item(ui, app.extractor.is_none(), none.clone()).tip(tr("The builder takes what it needs itself.")).clicked() {
                 pick = Some(None);
             }
             for name in &choices {
@@ -469,7 +467,7 @@ fn choose_target(app: &mut CraftApp, ui: &mut Ui) {
             ui.label(RichText::new(tr("You chose:")).size(theme::BODY).color(t.text_dim));
             // A long name (an APK from a mirror) is cut short, whole on hover, so the row never widens the page.
             let name = m.target.label();
-            ui.add(egui::Label::new(RichText::new(name.clone()).font(theme::semibold(theme::BODY))).truncate()).on_hover_text(name);
+            ui.add(egui::Label::new(RichText::new(name.clone()).font(theme::semibold(theme::BODY))).truncate()).tip(name);
             ui.add(egui::Label::new(RichText::new(crate::short_path(&path)).color(t.text_faint).size(theme::SMALL)).truncate());
         });
     } else if website {
@@ -537,13 +535,13 @@ fn sign_in(app: &mut CraftApp, ui: &mut Ui, url: Option<&str>, from_request: boo
             let free = app.creating.is_none();
             let busy = tr("Wait until the new project is made.");
             let button = ui.add(widgets::Button::new(widgets::ButtonKind::Secondary, "Sign in to this site").enabled(free));
-            let button = if free { button.on_hover_text(hint) } else { button.on_disabled_hover_text(busy.as_str()) };
+            let button = if free { button.tip(hint) } else { button.off_tip(busy.as_str()) };
             if button.clicked() && free {
                 app.sign_in_to_site(url);
             }
             if saved {
                 let forget = ui.add(widgets::Button::new(widgets::ButtonKind::Secondary, "Forget the saved sign-in").enabled(free));
-                let forget = if free { forget.on_hover_text(tr("Studies of this site start signed out again.")) } else { forget.on_disabled_hover_text(busy.as_str()) };
+                let forget = if free { forget.tip(tr("Studies of this site start signed out again.")) } else { forget.off_tip(busy.as_str()) };
                 if forget.clicked() && free {
                     app.forget_site_sign_in(url);
                 }
@@ -615,7 +613,7 @@ fn look_inside(app: &mut CraftApp, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             icons::show(ui, "cpu", theme::icon::MD, t.icon);
             let line = format!("{} {}", crate::engine_ui::ghidra_memory_words(app), tr("More makes a big program's first look faster."));
-            ui.label(RichText::new(line).size(theme::SMALL).color(t.text_dim)).on_hover_text(crate::engine_ui::ghidra_memory_guide());
+            ui.label(RichText::new(line).size(theme::SMALL).color(t.text_dim)).tip(crate::engine_ui::ghidra_memory_guide());
             if widgets::link_sized(ui, "Change", theme::SMALL).clicked() {
                 app.state.settings_open = true;
                 app.state.settings_tab = crate::state::SettingsTab::Engines;
@@ -681,8 +679,11 @@ fn mode_choice(app: &mut CraftApp, ui: &mut Ui) {
             app.state.screen = Screen::Home;
         }
     }
-    ui.label(RichText::new(tr("Mode")).size(theme::SMALL).color(t.text_dim))
-        .on_hover_text(tr("Simple: say what you want and it's handled for you. Advanced: every tool, the evidence and the logs."));
+    ui.label(RichText::new(tr("Mode")).size(theme::SMALL).color(t.text_dim)).tip(
+        Tip::titled(tr("Mode"))
+            .part(tr("Simple"), tr("Say what you want and it's handled for you."))
+            .part(tr("Advanced"), tr("Every tool, the evidence and the logs.")),
+    );
 }
 
 /// Clean room or Deep, shown from the start so the choice is in view before anything is picked.

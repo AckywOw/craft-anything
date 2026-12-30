@@ -7,6 +7,7 @@ use crate::notice::Notice;
 use crate::panes::{self, Pane};
 use crate::state::{Screen, SideTab};
 use crate::theme::{self, Tokens};
+use crate::tooltip::{Hover as _, Tip};
 use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, Pick, Route, icons, schema_form, widgets};
 use craft_anything_engine::{Consent, Mode};
@@ -276,7 +277,7 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
                         let cut = title_g.elided;
                         rows.push(Row { name: title.clone(), title: egui::Rect::from_min_size(title_at, title_g.size()), cut, keys: caps, tag: tr_ });
                         ui.painter().galley(title_at, title_g, ink.text);
-                        let r = if cut { r.on_hover_text(&title) } else { r };
+                        let r = if cut { r.tip(Tip::titled(title.as_str())) } else { r };
                         if r.clicked() {
                             chosen = Some(i);
                         }

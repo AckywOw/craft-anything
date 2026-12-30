@@ -9,6 +9,7 @@ use crate::evidence_ui::{self, json_tree, truncate};
 use crate::i18n::tr;
 use crate::state::{BottomTab, CenterTab, Fill, RailKind, RightTab};
 use crate::theme::{self, Tokens};
+use crate::tooltip::{Hover as _, Tip};
 use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, Pick, Route, chat, icons, widgets};
 use craft_anything_engine::Consent;
@@ -258,7 +259,9 @@ fn rail_kinds(app: &mut CraftApp, ui: &mut Ui, narrow: bool) {
 }
 
 fn rail_foot(app: &mut CraftApp, ui: &mut Ui) {
-    if icons::button(ui, "search", theme::ControlSize::Medium, app.state.palette.open, "Command palette (Ctrl/⌘ K)").clicked() {
+    let palette = tr("Command palette");
+    let tip = Tip::titled(palette.as_str()).command(crate::palette::AppCommand::Palette);
+    if icons::button_tip(ui, "search", theme::ControlSize::Medium.height(), app.state.palette.open, &palette, tip).clicked() {
         app.state.palette.open = true;
     }
     // Projects and their builds; a dot when one needs an answer.
@@ -605,7 +608,7 @@ fn targets_list(app: &mut CraftApp, ui: &mut Ui) {
             egui::FontId::proportional(theme::TINY),
             t.text_faint,
         );
-        if resp.on_hover_text(tgt.path.display().to_string()).clicked() && !active {
+        if resp.tip(tgt.path.display().to_string()).clicked() && !active {
             pick = Some(tgt.id.clone());
         }
     }
@@ -649,12 +652,12 @@ fn tab_strip(ui: &mut Ui, tabs: &[(&str, &str)], selected: usize) -> Option<usiz
                     // The title on hover, and while the tab has keyboard focus (its ring is showing), so
                     // a keyboard user can read which tab it is.
                     if resp.has_focus() && !resp.hovered() {
-                        resp.show_tooltip_text(tr(title));
+                        crate::tooltip::show_now(&resp, &Tip::titled(tr(title)));
                     }
                     if scrolls && resp.gained_focus() {
                         resp.scroll_to_me(None);
                     }
-                    resp.on_hover_text(tr(title))
+                    resp.tip(Tip::titled(tr(title)))
                 } else {
                     resp
                 };

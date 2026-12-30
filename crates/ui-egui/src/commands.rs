@@ -241,14 +241,6 @@ pub fn keys(ctx: &egui::Context, c: AppCommand) -> Option<String> {
     get(c).keys.first().map(|k| k.format(ctx))
 }
 
-/// `label` with `c`'s keys after it, for a tooltip: "Fold the side panel (Ctrl+K, Ctrl+P)".
-pub fn with_keys(ctx: &egui::Context, c: AppCommand, label: &str) -> String {
-    match keys(ctx, c) {
-        Some(k) => format!("{label} ({k})"),
-        None => label.to_string(),
-    }
-}
-
 /// A project's page is showing, with its project.
 pub fn on_project(app: &CraftApp) -> bool {
     app.state.screen == Screen::Project && app.workspace.is_some()

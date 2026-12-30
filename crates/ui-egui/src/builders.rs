@@ -6,6 +6,7 @@ use crate::i18n::{tr, trf};
 use crate::notice::Notice;
 use crate::state::Modal;
 use crate::theme::{self, Tokens};
+use crate::tooltip::Hover as _;
 use crate::{CraftApp, icons, widgets};
 use craft_anything_ai::{BackendConfig, BackendKind};
 use egui::{RichText, Ui, Vec2};
@@ -442,12 +443,12 @@ pub fn built_by(app: &mut CraftApp, ui: &mut Ui) {
     ui.label(RichText::new(tr("Built by")).size(theme::BODY).color(t.text_dim));
     let mut pick = None;
     let r = widgets::dropdown("built-by").selected_text(shown).width(BUILT_BY_WIDTH).show_ui(ui, |ui| {
-        if widgets::menu_item(ui, app.state.make.ai.is_none(), automatic).on_hover_text(tr("Whatever Settings → AI builds with.")).clicked() {
+        if widgets::menu_item(ui, app.state.make.ai.is_none(), automatic).tip(tr("Whatever Settings → AI builds with.")).clicked() {
             pick = Some(None);
         }
         for c in &choices {
             let note = if c.found { format!("{} · {}", c.detail, tr("found on this computer; set up when you start")) } else { c.detail.clone() };
-            if widgets::menu_item(ui, app.state.make.ai.as_ref() == Some(&c.name), &c.name).on_hover_text(note).clicked() {
+            if widgets::menu_item(ui, app.state.make.ai.as_ref() == Some(&c.name), &c.name).tip(note).clicked() {
                 pick = Some(Some(c.name.clone()));
             }
         }
@@ -534,7 +535,7 @@ pub fn need_builder_modal(app: &mut CraftApp, ui: &mut Ui, start: bool, close: &
     }
     ui.add_space(theme::space::MD);
     ui.horizontal(|ui| {
-        if !app.detecting && widgets::secondary(ui, Some("radar"), "Look again").on_hover_text(tr("After installing one, look for it again.")).clicked() {
+        if !app.detecting && widgets::secondary(ui, Some("radar"), "Look again").tip(tr("After installing one, look for it again.")).clicked() {
             app.detect_backends();
         }
         if widgets::secondary(ui, Some("key-round"), "Use an API key…").clicked() {

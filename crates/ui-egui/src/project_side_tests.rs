@@ -68,7 +68,7 @@ fn the_tiles_count_rounds_this_build_or_in_all_and_say_what_isnt_known() {
     // passed off as the last round's.
     let files = files_tile(&records);
     assert_eq!(files.value, "—");
-    assert!(files.tip.contains("too many files"), "{files:?}");
+    assert!(files.tip.details().contains("too many files"), "{files:?}");
     assert_eq!(files_tile(&records[..2]).value, "2");
     assert_eq!(files_tile(&[]).value, "—", "nothing recorded yet");
 }

@@ -4,6 +4,7 @@ use crate::i18n::tr;
 use crate::icons;
 use crate::motion::{self, Motion};
 use crate::theme::{self, ControlSize, Tokens, confidence_label};
+use crate::tooltip::{Hover as _, Tip, Tone};
 use craft_anything_engine::evidence::Confidence;
 use egui::{Color32, Frame, Response, RichText, Sense, Stroke, Ui, Vec2};
 
@@ -393,7 +394,7 @@ pub fn idea(ui: &mut Ui, icon: &str, label: &str, line: &str, size: ControlSize)
     focus_ring(ui, &resp, rect);
     let name = format!("{label}. {line}");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(name)
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).tip(Tip::titled(label).body(&line))
 }
 
 /// A big, radio-like choice with an icon and plain words (and an optional line under them,
@@ -898,9 +899,9 @@ pub fn segmented_icons_only_width(count: usize, text: f32, scale: f32) -> f32 {
 }
 
 /// [`segmented_icons_only_scaled`] at a control size, for a row of icon controls: its icons are half
-/// as tall as the control, as a lone icon button's are. Each segment's tooltip is its words, then
-/// its entry in `tips` (when there is one), which screen readers also hear as its description.
-pub fn segmented_icons_only(ui: &mut Ui, segments: &[Segment], selected: usize, size: ControlSize, tips: &[String]) -> Option<usize> {
+/// as tall as the control, as a lone icon button's are. Each segment's tooltip is its
+/// entry in `tips`, or its words without one; the chosen one's says it is on.
+pub fn segmented_icons_only(ui: &mut Ui, segments: &[Segment], selected: usize, size: ControlSize, tips: &[Tip]) -> Option<usize> {
     let labels: Vec<String> = segments.iter().map(|s| tr(s.label)).collect();
     let segments: Vec<Segment> = segments.iter().zip(&labels).map(|(s, label)| Segment { icon: s.icon, label }).collect();
     segments_drawn(ui, &segments, selected, Look { icons_only: true, tips, ..Look::new(size.height(), icons_only_text(size)) })
@@ -959,7 +960,7 @@ pub fn segmented_icons(ui: &mut Ui, segments: &[Segment], selected: usize, size:
 /// share (or each as wide as its label), whether the chosen one can be picked again, what it
 /// is the choice for, said after each segment's words, whether it shows only its icons, and
 /// whether its segments are one under another (each `height` tall, all `width` wide), and what
-/// each icon-only segment's tooltip says after its words.
+/// each icon-only segment's tooltip is (its words, without one).
 struct Look<'a> {
     height: f32,
     text: f32,
@@ -969,7 +970,7 @@ struct Look<'a> {
     of: Option<&'a str>,
     icons_only: bool,
     stacked: bool,
-    tips: &'a [String],
+    tips: &'a [Tip],
 }
 
 impl Look<'_> {
@@ -1018,22 +1019,18 @@ fn segments_drawn(ui: &mut Ui, options: &[Segment], selected: usize, look: Look)
         // An icon alone is a small mark: its target is the switch's whole height.
         let target = if look.icons_only { seg.expand2(Vec2::new(0.0, pad)) } else { seg };
         let resp = ui.interact(target, ui.scope_id().with(("seg", name)), Sense::click());
-        let tip = look.tips.get(i).filter(|tip| look.icons_only && !tip.is_empty());
-        let resp = match tip {
-            Some(tip) => resp.on_hover_text(format!("{name}\n{tip}")),
-            None if look.icons_only => resp.on_hover_text(name),
-            None => resp,
-        };
         let on = i == selected;
         let said = match look.of {
             Some(of) => format!("{name}, {of}"),
             None => name.to_string(),
         };
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &said));
-        if let Some(tip) = tip {
-            let tip = tip.clone();
-            ui.ctx().accesskit_node_builder(resp.id, |n| n.set_description(tip));
-        }
+        let resp = if look.icons_only {
+            let tip = look.tips.get(i).cloned().unwrap_or_else(|| Tip::titled(name));
+            resp.tip(if on { tip.state(Tone::Good, Some(icons::Meaning::Chosen.icon()), tr("On")) } else { tip })
+        } else {
+            resp
+        };
         segments.push((seg, resp));
         if look.stacked {
             at.y += row;
@@ -1149,7 +1146,7 @@ pub fn confidence_badge(ui: &mut Ui, c: Option<Confidence>) -> Response {
         Some(Confidence::Inferred) => "Best guess: a reasonable reading, but not proven.",
         None => "Unknown: we couldn't establish this yet.",
     };
-    resp.on_hover_text(tr(tip))
+    resp.tip(tr(tip))
 }
 
 /// A section caption in the label style, faint.
@@ -1241,10 +1238,7 @@ pub fn glossary_word(ui: &mut Ui, word: &str, meaning: &str, font: egui::FontId)
         ui.painter().hline(x..=(x + 2.0).min(trimmed_right), y, Stroke::new(1.0, t.accent));
         x += 4.0;
     }
-    resp.on_hover_ui(|ui| {
-        ui.label(RichText::new(word.trim()).font(theme::semibold(theme::SMALL)));
-        ui.label(tr(meaning));
-    })
+    resp.tip(Tip::titled(word.trim()).body(&tr(meaning)))
 }
 
 /// Draw an animation's next frame in `every` (about 15 a second is smooth enough for a spinner),
@@ -1491,7 +1485,7 @@ pub fn working_since(ui: &mut Ui, title: &str, detail: Option<&str>, began: Opti
 /// The button that opens a failure's log; hovering shows where the log is. True when clicked.
 pub fn open_log_button(ui: &mut Ui, path: &std::path::Path) -> bool {
     ui.add_space(theme::space::SM);
-    secondary(ui, None, "Open log").on_hover_text(path.display().to_string()).clicked()
+    secondary(ui, None, "Open log").tip(path.display().to_string()).clicked()
 }
 
 #[cfg(test)]

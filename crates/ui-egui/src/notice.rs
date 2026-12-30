@@ -6,6 +6,7 @@
 use crate::i18n::tr;
 use crate::icons::{self, Meaning};
 use crate::theme::{self, ControlSize, Tokens};
+use crate::tooltip::Hover as _;
 use crate::widgets::{Button, ButtonKind};
 use egui::{Color32, RichText, Ui, Vec2};
 
@@ -171,7 +172,7 @@ impl<'a> Notice<'a> {
                     let words = RichText::new(text).color(t.text).size(theme::SMALL).line_height(Some(line));
                     let said = ui.add(egui::Label::new(words).wrap());
                     let said = match hover {
-                        Some(h) => said.on_hover_text(h),
+                        Some(h) => said.tip(h),
                         None => said,
                     };
                     if announce {
@@ -184,7 +185,7 @@ impl<'a> Notice<'a> {
                         ui.add_space(theme::space::XS);
                         let pressed = ui.add(Button::new(ButtonKind::Secondary, label).icon(icon).size(ControlSize::Small));
                         let pressed = match tip {
-                            Some(tip) => pressed.on_hover_text(tip),
+                            Some(tip) => pressed.tip(tip),
                             None => pressed,
                         };
                         out.action = pressed.clicked();

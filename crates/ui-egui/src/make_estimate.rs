@@ -11,6 +11,7 @@ use crate::i18n::{tr, trf};
 use crate::icons::Meaning;
 use crate::state::MakeDraft;
 use crate::theme::{self, ControlSize, Tokens};
+use crate::tooltip::Hover as _;
 use crate::{CraftApp, icons, make, usage, widgets};
 use craft_anything_engine::evidence::ToolError;
 use craft_anything_engine::tools::project_rounds::ESTIMATE_TOOL;
@@ -228,7 +229,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui, limits: bool) {
                         Cost::Known { words, hover } => {
                             let r = ui.label(RichText::new(words).size(theme::SMALL).color(t.text_dim));
                             if let Some(h) = hover {
-                                r.on_hover_text(h);
+                                r.tip(h);
                             }
                         }
                         Cost::Unknown(words) => {
@@ -238,7 +239,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui, limits: bool) {
                 });
                 let r = faint(ui, basis, &t);
                 if !notes.is_empty() {
-                    r.on_hover_text(notes.join("\n"));
+                    r.tip(notes.join("\n"));
                 }
             }
         },

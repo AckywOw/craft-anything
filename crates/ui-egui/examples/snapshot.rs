@@ -1166,6 +1166,102 @@ fn main() {
     needs_you_scenes(&out, w, h, scale, &want);
     open_questions_scenes(&out, w, h, scale, &want);
     prompt_box_scenes(&out, scale, &want);
+    tooltip_scenes(&out, scale, &want);
+}
+
+/// Tooltips, with the pointer resting on their control: Approvals with everything at Default and
+/// with three kinds changed, the row's other controls, a tab with its keys, an explanation, a
+/// message's action, what the AI used, the title bar in Advanced mode, and the smallest window at 200%.
+fn tooltip_scenes(out: &std::path::Path, scale: f32, want: &dyn Fn(&str) -> bool) {
+    use craft_anything_engine::workspace::{ActionKind, Approval};
+    use craft_anything_ui_egui::state::{FeedItem, SideTab, UserItem};
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable as _;
+    let settle = |harness: &mut egui_kittest::Harness<'static, CraftApp>| {
+        for _ in 0..30 {
+            harness.step();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let (simple, advanced) = (Mode::Beginner, Mode::Experienced);
+    let (usual, smallest) = ((1280.0, 820.0, 1.0), (760.0, 520.0, 2.0));
+    // The scene, its window and zoom, the mode, how many kinds of approval are off Default, and how
+    // the name of the control pointed at starts.
+    for (name, (width, height, zoom), mode, changed, control) in [
+        ("zz-tip-approvals-defaults", usual, simple, 0, "Approvals"),
+        ("zz-tip-approvals-changed", usual, simple, 3, "Approvals"),
+        ("zz-tip-approvals-advanced", usual, advanced, 3, "Approvals"),
+        ("zz-tip-options-smallest-200", smallest, simple, 3, "Options"),
+        ("zz-tip-attach", usual, simple, 0, "Attach"),
+        ("zz-tip-just-ask", usual, simple, 0, "Just ask"),
+        ("zz-tip-questions", usual, simple, 0, "Builder's questions: Decide"),
+        ("zz-tip-send", usual, simple, 0, "Send (Enter)"),
+        ("zz-tip-keys", usual, simple, 0, "Checks"),
+        ("zz-tip-fold", usual, simple, 0, "Fold the side panel"),
+        ("zz-tip-more", usual, simple, 0, "More"),
+        ("zz-tip-explain", usual, simple, 0, "Rounds"),
+        ("zz-tip-cost", usual, simple, 0, "AI cost"),
+        ("zz-tip-message", usual, simple, 0, "Open in its own window"),
+        ("zz-tip-star", usual, simple, 0, "Star"),
+        ("zz-tip-advanced-clean-room", usual, advanced, 0, "Clean room"),
+        ("zz-tip-advanced-settings", usual, advanced, 0, "Settings"),
+        ("zz-tip-advanced-ai", usual, advanced, 0, "AI"),
+        ("zz-tip-advanced-usage", usual, advanced, 0, "$"),
+        ("zz-tip-clean-room-smallest-200", smallest, simple, 0, "Clean room"),
+    ] {
+        if !want(name) {
+            continue;
+        }
+        let Some(ws) = rounds_project(&out.join(format!("demo-{name}")), false) else { continue };
+        let mut f = craft_anything_engine::feed::load_for_write(&ws);
+        f.push(FeedItem::User(UserItem::Text("Recreate this website".into())));
+        f.push(FeedItem::Agent { text: "Round 4 is checked: 88% alike. The header's blue and the link's place are closer now.".into(), streaming: false });
+        if ws.save().is_err() || craft_anything_engine::feed::save(&ws.root, &mut f).is_err() {
+            continue;
+        }
+        let make = move || {
+            let mut a = demo::app(demo::engine(mode, true));
+            let mut u = craft_anything_engine::workspace::ProjectUsage { work_ms: 4_920_000, ..Default::default() };
+            u.add_turn(840_000, 36_000, Some(2.30), true);
+            u.add_turn(120_000, 9_000, Some(0.85), false);
+            a.session_usage = u;
+            a.state.side_tab = SideTab::Overview;
+            a.open_workspace(ws);
+            a
+        };
+        render_then(out, name, width, height, scale, make, move |harness| {
+            settle(harness);
+            // Shown, not saved: `Workspace::save` keeps the choices on disk.
+            if let Some(ws) = harness.state_mut().workspace.as_mut() {
+                let choices = [(ActionKind::Web, Approval::Allow), (ActionKind::Publish, Approval::Ask), (ActionKind::DeleteOutside, Approval::Refuse)];
+                ws.manifest.approvals.extend(choices.into_iter().take(changed));
+            }
+            let root = harness.state().workspace.as_ref().map(|w| w.root.clone());
+            let used = craft_anything_ui_egui::usage::ProjectClock { saved: harness.state().session_usage.clone(), since: None, unreadable: false };
+            if let Some(root) = root {
+                harness.state_mut().usage.insert(root, used);
+            }
+            harness.ctx.set_zoom_factor(zoom);
+            settle(harness);
+            let named = |n: &egui_kittest::kittest::AccessKitNode<'_>| {
+                n.role() != Role::ScrollBar && [n.label(), n.value()].into_iter().flatten().any(|l| l.starts_with(control))
+            };
+            if zoom != 1.0 && control == "Options" {
+                harness.get_by_label("Send (Enter)").scroll_to_me();
+                settle(harness);
+            }
+            // In Advanced mode the title bar's; else the last: of the messages' actions, those of the
+            // one at the bottom.
+            let bar = |at: &egui::Rect| at.bottom() < 40.0;
+            let all: Vec<_> = harness.query_all_by(named).map(|n| n.rect()).collect();
+            let Some(at) = all.iter().find(|at| mode == advanced && bar(at)).or(all.last()).copied() else {
+                eprintln!("{name}: nothing here is called {control}");
+                return;
+            };
+            harness.hover_at(at.center());
+            settle(harness);
+        });
+    }
 }
 
 /// The prompt box in the smallest window at 200% with nothing waiting for the person: with the

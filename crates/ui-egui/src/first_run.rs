@@ -4,6 +4,7 @@
 use crate::i18n::tr;
 use crate::state::FirstRunStep;
 use crate::theme::{self, Tokens};
+use crate::tooltip::Hover as _;
 use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, icons, widgets};
 use craft_anything_ai::{BackendKind, Detected};
@@ -139,7 +140,7 @@ fn welcome(app: &mut CraftApp, ui: &mut Ui) {
         choices(ui, card.min(width));
     }
     ui.add_space(theme::space::XL);
-    if widgets::link(ui, "Skip setup").on_hover_text(tr("Start with Simple mode; you can set up AI later in Settings.")).clicked() {
+    if widgets::link(ui, "Skip setup").tip(tr("Start with Simple mode; you can set up AI later in Settings.")).clicked() {
         app.finish_first_run();
     }
 }
@@ -378,7 +379,7 @@ fn brain_card(app: &mut CraftApp, ui: &mut Ui, d: &Detected) {
         lead.vertical(|ui| {
             let reason = crate::detect_tabs::reason_words(d);
             ui.add(egui::Label::new(theme::heading(&name, theme::CARD)).truncate());
-            ui.add(egui::Label::new(RichText::new(&reason).color(t.text_dim).size(theme::SMALL)).truncate()).on_hover_text(reason);
+            ui.add(egui::Label::new(RichText::new(&reason).color(t.text_dim).size(theme::SMALL)).truncate()).tip(reason);
         });
         // Hosted API providers accept a pasted key even when the environment already has one, so a
         // different key can be stored without editing environment variables (#1358).

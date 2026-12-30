@@ -15,6 +15,7 @@ use crate::i18n::{tr, trf};
 use crate::icons::{self, Meaning};
 use crate::state::{Feed, FeedItem};
 use crate::theme::{self, ControlSize};
+use crate::tooltip::{Hover as _, Tip};
 use crate::{CraftApp, stars, widgets};
 use craft_anything_ai::rebuild::feed::FeedId;
 use egui::{Id, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2};
@@ -94,10 +95,14 @@ pub fn row(ui: &mut Ui, id: Id, over: Rect, at: Pos2, starred: Option<bool>, sel
             slot.set_opacity(0.0);
         }
         let id = id.with(action);
+        let mut button = |icon: Meaning, label: String, tip: Tip| icons::button_sensing(&mut slot, rect, id, sense, icon.icon(), &label, tip);
         let resp = match action {
-            Action::Copy => icons::button_sensing(&mut slot, rect, id, sense, Meaning::Copy.icon(), "Copy the message"),
-            Action::Window => icons::button_sensing(&mut slot, rect, id, sense, Meaning::OwnWindow.icon(), "Open in its own window"),
-            Action::Select => icons::button_sensing(&mut slot, rect, id, sense, Meaning::Select.icon(), "Select this message"),
+            Action::Copy => button(Meaning::Copy, tr("Copy the message"), Tip::titled(tr("Copy the message"))),
+            Action::Window => button(Meaning::OwnWindow, tr("Open in its own window"), Tip::titled(tr("Open in its own window"))),
+            Action::Select => {
+                let label = tr("Select this message");
+                button(Meaning::Select, label.clone(), Tip::titled(label).command(crate::palette::AppCommand::SelectMessages))
+            }
             Action::Star => stars::toggle_sensing(&mut slot, rect, id, sense, starred == Some(true)),
         };
         if resp.clicked() {
@@ -130,7 +135,7 @@ pub(crate) fn checkbox(ui: &mut Ui, rect: Rect, id: Id, ticked: bool, words: &st
         let name = trf("Select: {what}", &[("what", &stars::plain(words, NAME_CHARS))]);
         egui::WidgetInfo::selected(egui::Role::CheckBox, true, ticked, name)
     });
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Shift+click selects every message up to this one"))
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).tip(tr("Shift+click selects every message up to this one"))
 }
 
 /// Whether `item` is something the person or the builder said, and is all there.

@@ -2,6 +2,7 @@
 
 use crate::i18n::tr;
 use crate::theme::{self, Tokens};
+use crate::tooltip::{Hover as _, Tip};
 use crate::{icons, widgets};
 use craft_anything_engine::evidence::{CoverageStatus, Evidence};
 use egui::{Margin, RichText, Ui};
@@ -26,7 +27,7 @@ pub fn proof_card(ui: &mut Ui, e: &Evidence, dense: bool, open: bool) {
             ui.label(RichText::new(nice_operation(&e.operation)).font(theme::medium(theme::CAPTION)).color(t.text_dim));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if e.environment.clean_room {
-                    widgets::pill(ui, "Clean room", t.success, t.raised).on_hover_text(tr("Made without looking inside the original."));
+                    widgets::pill(ui, "Clean room", t.success, t.raised).tip(tr("Made without looking inside the original."));
                 } else {
                     widgets::pill(ui, &e.environment.engine, t.accent_ink, t.accent_soft);
                 }
@@ -57,7 +58,7 @@ fn details(ui: &mut Ui, e: &Evidence, t: &Tokens) {
                     None => l.value.clone(),
                 };
                 egui::Frame::new().fill(t.raised).corner_radius(t.r_sm()).inner_margin(theme::pad::CHIP).show(ui, |ui| {
-                    ui.label(RichText::new(text).font(theme::mono(theme::CAPTION)).color(t.text)).on_hover_text(&l.kind);
+                    ui.label(RichText::new(text).font(theme::mono(theme::CAPTION)).color(t.text)).tip(&l.kind);
                 });
             }
             if e.locations.len() > 40 {
@@ -90,7 +91,7 @@ fn details(ui: &mut Ui, e: &Evidence, t: &Tokens) {
         let short = e.id.get(..18).unwrap_or(&e.id).to_string();
         if ui
             .add(egui::Button::new(RichText::new(format!("{short}…")).font(theme::mono(theme::CAPTION)).color(t.text_faint)).frame(false))
-            .on_hover_text(tr("Copy the evidence id"))
+            .tip(Tip::titled(tr("Copy the evidence id")))
             .clicked()
         {
             ui.ctx().copy_text(e.id.clone());

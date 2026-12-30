@@ -5,6 +5,7 @@ use crate::i18n::{LANGUAGES, tr, trf};
 use crate::model_pick::{self, Ask, Slot};
 use crate::state::SettingsTab;
 use crate::theme::{self, ThemeKind, Tokens};
+use crate::tooltip::{Hover as _, Tip};
 use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, Pick, ServerForm, icons, widgets};
 use craft_anything_ai::{BackendConfig, BackendKind, BackendOptions, Billing, Detected};
@@ -670,7 +671,7 @@ fn engines(app: &mut CraftApp, ui: &mut Ui) {
         // Names and purposes come from the engine table; the override list matches it (tested).
         for (id, v) in app.settings.engines.tools.entries_mut() {
             let (name, needed_for) = craft_anything_engines::engine(id).map(|e| (e.name, e.needed_for)).unwrap_or((id, ""));
-            ui.label(RichText::new(tr(name)).size(theme::CAPTION)).on_hover_text(format!("{}\n{id}", tr(needed_for)));
+            ui.label(RichText::new(tr(name)).size(theme::CAPTION)).tip(Tip::titled(tr(name)).body(&tr(needed_for)).note(id));
             changed |= path_field(ui, v, name, "managed");
             ui.end_row();
         }
@@ -695,7 +696,7 @@ fn billing_line(ui: &mut Ui, t: &Tokens, b: &BackendConfig, checked: Option<&(Bi
         }
         None => label,
     };
-    ui.add(egui::Label::new(RichText::new(text).color(t.text_dim).size(theme::CAPTION)).truncate()).on_hover_text(explanation);
+    ui.add(egui::Label::new(RichText::new(text).color(t.text_dim).size(theme::CAPTION)).truncate()).tip(explanation);
 }
 
 /// The words for a billing kind, through `tr`: its name and what it means for cost. The
@@ -937,12 +938,12 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                                         .truncate()
                                         .show_ui(ui, |ui| {
                                             for m in models {
-                                                if widgets::menu_item_truncated(ui, *m == picked, shown(m)).on_hover_text(m).clicked() && *m != picked {
+                                                if widgets::menu_item_truncated(ui, *m == picked, shown(m)).tip(m).clicked() && *m != picked {
                                                     chosen_model = Some((b.name.clone(), m.clone()));
                                                 }
                                             }
                                         });
-                                    r.response.on_hover_text(&picked);
+                                    r.response.tip(&picked);
                                     if widgets::caption_link(ui, "Cancel").clicked() {
                                         close_picker = true;
                                     }
@@ -1059,7 +1060,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                         let label = ui.label(tr("Requests per minute"));
                         ui.add(egui::TextEdit::singleline(&mut text).id(id.with("input")).hint_text("0").desired_width(90.0))
                             .labelled_by(label.id)
-                            .on_hover_text(tr("Set to 0 for no limit."));
+                            .tip(tr("Set to 0 for no limit."));
                         let rate = if text.trim().is_empty() { Some(0) } else { text.trim().parse::<u32>().ok() };
                         let changed_rate = rate.filter(|rate| *rate != saved);
                         let apply = widgets::primary_icon(ui, None, "Apply", changed_rate.is_some());
@@ -1117,8 +1118,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                 }
                 // Who builds: the chosen one says so (click to go back to automatic).
                 if app.builder.as_ref() == Some(&b.name) {
-                    if widgets::secondary(ui, Some("hammer"), "Builds").on_hover_text(tr("Builds use this one. Click to choose automatically again.")).clicked()
-                    {
+                    if widgets::secondary(ui, Some("hammer"), "Builds").tip(tr("Builds use this one. Click to choose automatically again.")).clicked() {
                         builds = Some(None);
                     }
                 } else if b.enabled && widgets::secondary(ui, None, "Build with this").clicked() {
@@ -1128,7 +1128,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                 if b.kind != BackendKind::AgentCli {
                     if app.extractor.as_ref() == Some(&b.name) {
                         if widgets::secondary(ui, Some("package"), "Extracts")
-                            .on_hover_text(tr("In Deep mode this one takes a game's own files out after the study. Click to stop."))
+                            .tip(tr("In Deep mode this one takes a game's own files out after the study. Click to stop."))
                             .clicked()
                         {
                             extracts = Some(None);
@@ -1153,7 +1153,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                 } else {
                     ("Turn on", "Builds and answers may use it again.")
                 };
-                if widgets::secondary(ui, None, label).on_hover_text(tr(tip)).clicked() {
+                if widgets::secondary(ui, None, label).tip(tr(tip)).clicked() {
                     toggle = Some((b.name.clone(), !b.enabled));
                 }
                 if !local_agent {
@@ -1181,7 +1181,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                     ui.add(egui::Label::new(RichText::new(model_pick::row_test_words(r)).color(t.success).size(theme::CAPTION)).truncate());
                 }
                 Some(model_pick::RowTest::Failed(e)) => {
-                    ui.add(egui::Label::new(RichText::new(e).color(t.danger).size(theme::CAPTION)).truncate()).on_hover_text(e);
+                    ui.add(egui::Label::new(RichText::new(e).color(t.danger).size(theme::CAPTION)).truncate()).tip(e);
                 }
                 _ => {}
             }
@@ -1345,7 +1345,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
                 widgets::pill(&mut right_ui, "Added", t.success, t.raised);
                 // Claude Code once more, to give it another account's folder.
                 if craft_anything_ai::folder_var(&d.suggestion).is_some()
-                    && widgets::link(&mut right_ui, "Add another").on_hover_text(tr("Add it again, to choose another account's folder for it.")).clicked()
+                    && widgets::link(&mut right_ui, "Add another").tip(tr("Add it again, to choose another account's folder for it.")).clicked()
                 {
                     let taken = |n: &String| app.backends.iter().any(|b| &b.name == n);
                     if let Some(name) = (2..100).map(|i| format!("{} {i}", d.suggestion.name)).find(|n| !taken(n)) {
@@ -1405,7 +1405,7 @@ fn ai(app: &mut CraftApp, ui: &mut Ui) {
 }
 
 /// What a row of Settings → AI says an AI is: its kind, and for a custom endpoint where it is.
-fn kind_label(b: &BackendConfig) -> String {
+pub(crate) fn kind_label(b: &BackendConfig) -> String {
     let kind = tr(b.kind.label());
     let host = b.base_url.as_deref().and_then(|u| u.split_once("://")).and_then(|(_, rest)| rest.split('/').next()).filter(|h| !h.is_empty());
     match (b.kind, host) {
@@ -1822,7 +1822,7 @@ fn builds(app: &mut CraftApp, ui: &mut Ui) {
                     format!("{} · {}", m.name, tr("on your server"))
                 };
                 let on = a.image_model.as_deref() == Some(m.id.as_str());
-                if widgets::menu_item(ui, on, label).on_hover_text(&m.licence).clicked() && !on {
+                if widgets::menu_item(ui, on, label).tip(&m.licence).clicked() && !on {
                     a.image_model = Some(m.id.clone());
                     changed = true;
                 }
@@ -2014,7 +2014,7 @@ fn plugins(app: &mut CraftApp, ui: &mut Ui) {
             app.act("plugins_add", params, tr("Add a plugin"));
         }
         let tested = ui.add(widgets::Button::new(widgets::ButtonKind::Secondary, "Test").icon(Some(icons::Meaning::Test.icon())).enabled(test.is_some()));
-        if tested.on_hover_text(tr("Starts it and reads its tools, without adding it.")).clicked()
+        if tested.tip(tr("Starts it and reads its tools, without adding it.")).clicked()
             && let Some(test) = test
         {
             app.act("plugins_test", test, tr("Test a plugin"));

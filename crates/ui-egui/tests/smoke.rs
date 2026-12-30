@@ -691,7 +691,7 @@ fn the_workbench_shows_its_panes_one_at_a_time_in_the_smallest_window_at_200_per
     }
     // The rail's icons are taller than the window: each scrolls into it.
     let mut icons: Vec<String> = RailKind::ALL.iter().map(|k| k.title().to_string()).collect();
-    icons.extend(["Projects and builds".to_string(), "Command palette (Ctrl/⌘ K)".to_string()]);
+    icons.extend(["Projects and builds".to_string(), "Command palette".to_string()]);
     for label in &icons {
         h.get_by_role_and_label(Role::Button, label).scroll_to_me();
         h.run_steps(3);
@@ -700,7 +700,7 @@ fn the_workbench_shows_its_panes_one_at_a_time_in_the_smallest_window_at_200_per
     }
     // The palette's icon opens the palette, which stays open, by pointer and by keyboard: the click
     // that opened it is not one outside it, nor the Enter a pick of its first row (#3288).
-    let palette = "Command palette (Ctrl/⌘ K)";
+    let palette = "Command palette";
     for by_keys in [false, true] {
         let how = if by_keys { "Enter" } else { "a click" };
         h.get_by_role_and_label(Role::Button, palette).scroll_to_me();
@@ -2091,6 +2091,51 @@ fn open_approvals(h: &mut Harness<'static, CraftApp>) {
     }
     h.get_by_label("Approvals").click();
     h.run_steps(2);
+}
+
+/// The Approvals tooltip has a title, how it stands and a row for each kind off Default (none with
+/// all of them on it), and the button itself says the same to a screen reader.
+#[test]
+fn the_approvals_tooltip_has_a_row_for_each_changed_kind() {
+    use craft_anything_engine::workspace::{ActionKind, Approval, TargetRef, Workspace};
+    use egui::accesskit::Role;
+    let changed = [
+        (ActionKind::Web, Approval::Allow, "Reading the web", "Allow"),
+        (ActionKind::Publish, Approval::Ask, "Pushing and publishing", "Ask"),
+        (ActionKind::DeleteOutside, Approval::Refuse, "Deleting outside the project", "Refuse"),
+    ];
+    for n in [0, changed.len()] {
+        let d = tempfile::tempdir().unwrap();
+        let mut ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
+        ws.manifest.approvals.extend(changed[..n].iter().map(|(kind, choice, ..)| (*kind, *choice)));
+        let mut h = harness(move || {
+            let mut a = demo::app(demo::engine(Mode::Beginner, true));
+            a.workspace = Some(ws);
+            a.state.screen = Screen::Project;
+            a
+        });
+        h.run_steps(3);
+        let (state, name) =
+            if n == 0 { ("Defaults".to_string(), "Approvals".to_string()) } else { (format!("{n} changed"), format!("Approvals: {n} changed")) };
+        let button = h.get_by_role_and_label(Role::Button, &name);
+        let said = format!("{name}\n{}", button.accesskit_node().data().description().unwrap_or_default());
+        let at = button.rect();
+        h.hover_at(at.center());
+        h.run_steps(20);
+        // A label's words are its value.
+        let label = |words: &str| h.query_all_by(|x| x.role() == Role::Label && x.value().as_deref() == Some(words)).map(|x| x.rect()).next();
+        let title = label("Approvals").expect("a title");
+        let chip = label(&state).unwrap_or_else(|| panic!("its state, {state}"));
+        assert!(chip.left() > title.right() && chip.y_range().intersects(title.y_range()), "{state} is beside the title");
+        assert!(said.contains(&state), "{state}: {said}");
+        for (i, (.., kind, choice)) in changed.iter().enumerate() {
+            assert_eq!(label(kind).is_some(), i < n, "{n} changed: a row for {kind}");
+            let Some(row) = label(kind) else { continue };
+            assert!(row.top() >= title.bottom(), "{kind} is under the title");
+            assert!(label(choice).is_some_and(|c| c.left() > row.right() && c.y_range().intersects(row.y_range())), "{choice} is on {kind}'s row");
+            assert!(said.contains(&format!("{kind}: {choice}")), "a screen reader hears {kind}: {said}");
+        }
+    }
 }
 
 /// #2435: the Approvals link sat right under Send, so a click a little low opened Approvals.
@@ -9478,16 +9523,19 @@ mod keyboard {
     #[test]
     fn tooltips_give_the_keys() {
         let mut h = pane_harness(egui::vec2(1280.0, 820.0));
-        let tip = format!("Fold the side panel ({})", keys_of(&h, AppCommand::FoldSidePanel));
-        let tab = h.get_by_label("Fold the side panel").rect();
-        h.hover_at(tab.center());
-        h.run_steps(SETTLE * 3);
-        assert!(h.query_all_by_label(&tip).next().is_some(), "{tip}");
-        let tip = format!("Checks ({})", keys_of(&h, AppCommand::SideChecks));
-        let tab = h.get_by_role_and_label(Role::Tab, "Checks").rect();
-        h.hover_at(tab.center());
-        h.run_steps(SETTLE * 3);
-        assert!(h.query_all_by_label(&tip).next().is_some(), "{tip}");
+        for (role, name, command) in [(Role::Button, "Fold the side panel", AppCommand::FoldSidePanel), (Role::Tab, "Checks", AppCommand::SideChecks)] {
+            let keys = keys_of(&h, command);
+            let control = h.get_by_role_and_label(role, name);
+            assert_eq!(control.accesskit_node().data().keyboard_shortcut(), Some(keys.as_str()), "{name}");
+            let control = control.rect();
+            h.hover_at(control.center());
+            h.run_steps(SETTLE * 3);
+            // Its name and, beside it, its keys.
+            let label = |words: &str| h.query_all_by(|n| n.role() == Role::Label && n.value().as_deref() == Some(words)).map(|n| n.rect()).next();
+            let (title, caps) = (label(name), label(&keys));
+            let (Some(title), Some(caps)) = (title, caps) else { panic!("{name}'s tooltip shows its name and {keys}: {title:?}, {caps:?}") };
+            assert!(caps.left() > title.right() && caps.y_range().intersects(title.y_range()), "{keys} at {caps:?} is beside {name} at {title:?}");
+        }
     }
 }
 

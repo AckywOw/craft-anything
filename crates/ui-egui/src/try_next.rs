@@ -14,6 +14,7 @@ use crate::CraftApp;
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Meaning};
 use crate::theme::{self, ControlSize, Tokens};
+use crate::tooltip::Hover as _;
 use crate::widgets;
 use craft_anything_engine::workspace::Workspace;
 use craft_anything_engine::workspace::rounds::{self, Suggestion, SuggestionSource};
@@ -135,7 +136,7 @@ fn chip(ui: &mut Ui, words: &str, hint: &str, line_width: f32, t: &Tokens) -> Re
     let hint = hint.to_string();
     ui.ctx().accesskit_node_builder(resp.id, |n| n.set_description(hint));
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if cut { resp.on_hover_text(words) } else { resp }
+    if cut { resp.tip(words) } else { resp }
 }
 
 #[cfg(test)]

@@ -3300,6 +3300,10 @@ branch and merged into that one after review and green checks.
       with each message's first line, which slides in and out while the message the person is at
       keeps its place; the prompt box's keyboard hint is level with the buttons beside it —
       branch `feature/r2.14-select-column`
+- [x] Every tooltip is one component: a title with the control's keys and its state beside it, a
+      few words, rows of facts in two columns and a last line on what pressing does; the control
+      itself says the same to a screen reader, and it fits the smallest window at 200% —
+      branch `feature/r2.14-tooltips`
 - [ ] The conversation's scroll bar as a ruler, with a tick at each message the person sent: click
       a tick to go to that message
 - [ ] Send a saved selection's messages to the builder with the next request, as what it is about

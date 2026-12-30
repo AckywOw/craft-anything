@@ -5,6 +5,7 @@
 use crate::i18n::{tr, trf};
 use crate::state::Modal;
 use crate::theme::{self, Tokens};
+use crate::tooltip::Hover as _;
 use crate::{CraftApp, Pick, widgets};
 use craft_anything_ai::rebuild::stacks;
 use craft_anything_engine::workspace::{self, ExistingFiles, FolderState, Workspace};
@@ -32,7 +33,7 @@ pub fn make_line(app: &mut CraftApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
         crate::icons::show(ui, "folder", theme::icon::SM, t.text_faint);
         ui.label(RichText::new(tr("Saved in")).size(theme::SMALL).color(t.text_dim));
-        ui.add(egui::Label::new(RichText::new(&place).size(theme::SMALL).color(t.text)).truncate()).on_hover_text(&place);
+        ui.add(egui::Label::new(RichText::new(&place).size(theme::SMALL).color(t.text)).truncate()).tip(&place);
     });
     ui.horizontal_wrapped(|ui| {
         ui.add_space(theme::space::XL);

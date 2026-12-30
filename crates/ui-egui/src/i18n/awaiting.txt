@@ -396,7 +396,28 @@ last round
 paused
 stopped with a problem
 this build
-{added} added, {changed} changed, {removed} removed; {plus} lines added, {minus} removed.
+Charged to an API key
+Click to change them, or type /approvals publish ask.
+Click to switch.
+Defaults
+Every tool, the evidence and the logs.
+Files added
+Files edited
+Files removed
+Lines added
+Lines removed
+Nothing inside the original is read. We work from what you can see: pictures, the page as a visitor sees it, and watching it run.
+Project
+Say what you want and it's handled for you.
+Select this message
+Sending
+Tokens in
+Tokens out
+Type
+We read its code, files and page source with every tool we have, and with Ghidra when it's installed.
+What you send asks the builder for a change.
+What you send is a question; the build stays as it is.
+{n} changed
 {files} files, {plus} lines added, {minus} removed
 {n} alike
 {n} d ago

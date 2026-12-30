@@ -9,6 +9,7 @@
 use crate::i18n::{tr, trf};
 use crate::icons::Meaning;
 use crate::theme::{self, Tokens};
+use crate::tooltip::{Hover as _, Tip};
 use crate::widgets::NamedScroll as _;
 use crate::{icons, widgets};
 use egui::{Margin, RichText, Ui};
@@ -204,8 +205,9 @@ pub fn show_with(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: Pro
                                 egui::Image::new((tex.id(), rect.size())).uv(middle(tex.size_vec2())).corner_radius(t.r_lg()).paint_at(ui, rect);
                                 ui.painter().rect_stroke(rect, t.r_lg(), egui::Stroke::new(1.0, t.card_border), egui::StrokeKind::Inside);
                                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &name));
-                                resp.on_hover_ui(|ui| {
-                                    ui.add(egui::Image::new((tex.id(), fit(tex.size_vec2(), PREVIEW_HOVER))));
+                                ui.ctx().accesskit_node_builder(resp.id, |n| n.set_description(p.display().to_string()));
+                                resp.tip_ui(|ui| {
+                                    ui.add(egui::Image::new((tex.id(), fit(tex.size_vec2(), PREVIEW_HOVER))).corner_radius(t.r_sm()));
                                     ui.label(RichText::new(p.display().to_string()).size(theme::CAPTION));
                                 });
                                 let x = egui::Rect::from_min_size(rect.right_top() + egui::vec2(-26.0, 4.0), egui::Vec2::splat(22.0));
@@ -242,7 +244,7 @@ pub fn show_with(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: Pro
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             icons::show(ui, icon, theme::icon::SM, t.icon);
-                                            ui.add(egui::Label::new(RichText::new(&name).size(theme::SMALL)).truncate()).on_hover_text(p.display().to_string());
+                                            ui.add(egui::Label::new(RichText::new(&name).size(theme::SMALL)).truncate()).tip(p.display().to_string());
                                             if icons::button(ui, crate::icons::Meaning::Close.icon(), theme::ControlSize::Small, false, &remove).clicked() {
                                                 out.remove = Some(i);
                                             }
@@ -355,10 +357,11 @@ pub fn show_with(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: Pro
                 ui.add_space(theme::space::XS);
             }
             ui.horizontal(|ui| {
-                if let Some(tip) = b.attach
-                    && icons::button(ui, "paperclip", theme::ControlSize::Medium, false, tip).clicked()
-                {
-                    out.attach = true;
+                if let Some(name) = b.attach {
+                    let name = tr(name);
+                    if icons::button_tip(ui, "paperclip", theme::ControlSize::Medium.height(), false, &name, attach_tip(&name)).clicked() {
+                        out.attach = true;
+                    }
                 }
                 // The buttons at the end are measured first and drawn left to right after the
                 // hint, so the keyboard meets them in the order they are seen. The hint takes the
@@ -436,13 +439,13 @@ pub fn show_with(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: Pro
                 });
                 let hint_hidden = row.as_ref().is_some_and(|r| !r.hint);
                 if let Some((pause, label, icon)) = stop {
+                    let tip = if pause { Tip::text(&tr("Pauses the build. Its work so far is kept, and Continue carries it on.")) } else { Tip::default() };
                     let button = if stop_icon_only {
-                        icons::button(ui, icon.icon(), theme::ControlSize::Medium, false, label)
+                        let label = tr(label);
+                        icons::button_tip(ui, icon.icon(), theme::ControlSize::Medium.height(), false, &label, tip.title(label.as_str()))
                     } else {
-                        widgets::secondary(ui, Some(icon.icon()), label)
+                        widgets::secondary(ui, Some(icon.icon()), label).tip(tip)
                     };
-                    let button =
-                        if pause { button.on_hover_text(tr("Pauses the build. Its work so far is kept, and Continue carries it on.")) } else { button };
                     if button.clicked() && !b.stopping {
                         out.stop = true;
                     }
@@ -559,24 +562,34 @@ pub const QUEUE: &str = "Queue for after";
 /// tooltip and description, when `why_not` is given.
 fn queue_button(ui: &mut Ui, icon_only: bool, why_not: Option<&str>) -> egui::Response {
     let enabled = why_not.is_none();
-    let tip = match why_not {
+    let words = match why_not {
         Some(why) => why.to_string(),
         None => tr("Runs as your next request when this build finishes."),
     };
+    let tip = Tip::titled(tr(QUEUE)).command(crate::palette::AppCommand::QueueFollowUp).body(&words);
     let resp = if icon_only {
-        let named = format!("{}: {}", tr(QUEUE), tip);
-        ui.add_enabled_ui(enabled, |ui| icons::button(ui, Meaning::Queue.icon(), theme::ControlSize::Medium, false, &named)).inner
+        let named = format!("{}: {words}", tr(QUEUE));
+        ui.add_enabled_ui(enabled, |ui| icons::button_tip(ui, Meaning::Queue.icon(), theme::ControlSize::Medium.height(), false, &named, tip.clone())).inner
     } else {
-        ui.add(widgets::Button::new(widgets::ButtonKind::Secondary, QUEUE).icon(Some(Meaning::Queue.icon())).enabled(enabled)).on_hover_text(&tip)
+        ui.add(widgets::Button::new(widgets::ButtonKind::Secondary, QUEUE).icon(Some(Meaning::Queue.icon())).enabled(enabled)).tip(tip.clone())
     };
-    let described = tip.clone();
     ui.ctx().accesskit_node_builder(resp.id, |n| {
-        n.set_description(described);
+        n.set_description(words);
         if !enabled {
             n.set_disabled();
         }
     });
-    if enabled { resp } else { resp.on_disabled_hover_text(tip) }
+    resp.off_tip(tip)
+}
+
+/// The paperclip's tooltip: what its name says, with the part in brackets (the other ways to give
+/// it pictures) under it.
+fn attach_tip(name: &str) -> Tip {
+    let how = name.split_once(" (").and_then(|(does, rest)| Some((does, rest.strip_suffix(')')?)));
+    match how {
+        Some((does, how)) => Tip::titled(does).body(how),
+        None => Tip::titled(name),
+    }
 }
 
 /// Send; `hint` is the row's keyboard hint when the row had no room for it, said in the tooltip instead.
@@ -588,11 +601,13 @@ fn send_button(ui: &mut Ui, ready: bool, hint: Option<&str>) -> egui::Response {
     icons::paint(ui, rect, crate::icons::Meaning::Send.icon(), theme::icon::MD, if ready { t.on_accent } else { t.text_faint });
     widgets::focus_ring(ui, &resp, rect);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Send (Enter)")));
+    let enter = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Enter);
+    let tip = Tip::titled(tr("Send")).keys(Some(crate::commands::Shortcut::One(enter)));
     let tip = match hint {
-        Some(hint) => format!("{}\n{hint}", tr("Send (Enter)")),
-        None => tr("Send (Enter)"),
+        Some(hint) => tip.body(hint),
+        None => tip,
     };
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip)
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).tip(tip)
 }
 
 /// How the bottom row gives way, with a caller's controls in it.

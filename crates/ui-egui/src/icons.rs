@@ -6,8 +6,10 @@ use std::sync::{Arc, OnceLock};
 
 use egui::{Color32, Rect, Response, Sense, Vec2};
 
+use crate::i18n::tr;
 use crate::icon_data::ICONS;
 use crate::theme::Tokens;
+use crate::tooltip::{Hover as _, Tip};
 
 fn white_icons() -> &'static HashMap<&'static str, Arc<[u8]>> {
     static MAP: OnceLock<HashMap<&'static str, Arc<[u8]>>> = OnceLock::new();
@@ -292,21 +294,30 @@ pub fn button(ui: &mut egui::Ui, name: &str, size: crate::theme::ControlSize, se
 
 /// [`button`] in a box of any size, for the title bar, whose sizes follow the window's chrome.
 pub fn button_box(ui: &mut egui::Ui, name: &str, box_size: f32, selected: bool, tooltip: &str) -> Response {
+    // Without words it is named after its icon, and has no tooltip.
+    let tip = if tooltip.is_empty() { Tip::default() } else { Tip::titled(tr(tooltip)) };
+    button_tip(ui, name, box_size, selected, &tr(if tooltip.is_empty() { name } else { tooltip }), tip)
+}
+
+/// [`button_box`] whose tooltip says more than its name: `label`, translated, is what screen
+/// readers call it.
+pub fn button_tip(ui: &mut egui::Ui, name: &str, box_size: f32, selected: bool, label: &str, tip: Tip) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(box_size), Sense::click());
-    drawn(ui, rect, resp, name, selected, tooltip)
+    drawn(ui, rect, resp, name, selected, label, tip)
 }
 
 /// [`button`] at `rect` with an id of its own, for a button laid over what is already drawn: its
 /// caller can ask whether it has the keyboard before drawing it.
 pub fn button_at(ui: &mut egui::Ui, rect: Rect, id: egui::Id, name: &str, tooltip: &str) -> Response {
-    button_sensing(ui, rect, id, Sense::click(), name, tooltip)
+    let label = tr(tooltip);
+    button_sensing(ui, rect, id, Sense::click(), name, &label, Tip::titled(label.as_str()))
 }
 
 /// [`button_at`] that senses what it is told to: `Sense::CLICK` alone for one Tab goes past, where
-/// a command does the same from the keyboard.
-pub fn button_sensing(ui: &mut egui::Ui, rect: Rect, id: egui::Id, sense: Sense, name: &str, tooltip: &str) -> Response {
+/// a command does the same from the keyboard. `label` is translated, as for [`button_tip`].
+pub fn button_sensing(ui: &mut egui::Ui, rect: Rect, id: egui::Id, sense: Sense, name: &str, label: &str, tip: Tip) -> Response {
     let resp = ui.interact(rect, id, sense);
-    drawn(ui, rect, resp, name, false, tooltip)
+    drawn(ui, rect, resp, name, false, label, tip)
 }
 
 /// [`button_at`] that can't be pressed now. Its name is `label`, what it does when it can, then
@@ -317,10 +328,10 @@ pub fn off_button_at(ui: &mut egui::Ui, rect: Rect, id: egui::Id, name: &str, la
     let resp = ui.new_child(egui::UiBuilder::new().max_rect(rect).disabled()).interact(rect, id, Sense::click());
     let said = crate::i18n::trf("{who}: {what}", &[("who", label), ("what", why)]);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, false, &said));
-    resp.on_disabled_hover_text(why);
+    resp.off_tip(Tip::titled(label).body(why));
 }
 
-fn drawn(ui: &egui::Ui, rect: Rect, resp: Response, name: &str, selected: bool, tooltip: &str) -> Response {
+fn drawn(ui: &egui::Ui, rect: Rect, resp: Response, name: &str, selected: bool, label: &str, tip: Tip) -> Response {
     let t = Tokens::get(ui.ctx());
     let box_size = rect.height();
     if selected {
@@ -339,8 +350,8 @@ fn drawn(ui: &egui::Ui, rect: Rect, resp: Response, name: &str, selected: bool, 
     paint(ui, rect, name, (box_size * 0.55).round(), tint);
     crate::widgets::focus_ring(ui, &resp, rect);
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::i18n::tr(if tooltip.is_empty() { name } else { tooltip })));
-    if tooltip.is_empty() { resp } else { resp.on_hover_text(crate::i18n::tr(tooltip)) }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    resp.tip(tip)
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@
 use crate::i18n::{tr, trf};
 use crate::state::{Modal, Screen};
 use crate::theme::{self, Tokens};
+use crate::tooltip::Hover as _;
 use crate::{CraftApp, icons, widgets};
 use craft_anything_engine::evidence::ToolError;
 use craft_anything_engine::tools::project_rounds::REPORT_TOOL;
@@ -100,11 +101,7 @@ pub fn menu(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
         ui.close();
     }
     ui.separator();
-    if ui
-        .add_enabled_ui(!app.runs.is_busy(&ws.root), |ui| widgets::menu_item(ui, false, tr("Delete…")))
-        .inner
-        .on_disabled_hover_text(tr("Pause the build first."))
-        .clicked()
+    if ui.add_enabled_ui(!app.runs.is_busy(&ws.root), |ui| widgets::menu_item(ui, false, tr("Delete…"))).inner.off_tip(tr("Pause the build first.")).clicked()
     {
         app.state.modal = Some(Modal::Delete(ws.root.clone()));
         ui.close();

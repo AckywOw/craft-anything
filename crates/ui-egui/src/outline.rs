@@ -17,6 +17,7 @@
 use crate::i18n::{tr, trf};
 use crate::state::{Feed, FeedItem};
 use crate::theme::{self, ControlSize, Tokens};
+use crate::tooltip::{Hover as _, Tip};
 use crate::{CraftApp, feed_view, icons, widgets};
 use craft_anything_ai::rebuild::feed::FeedId;
 use craft_anything_engine::inbox::RequestKind;
@@ -415,7 +416,7 @@ fn chips(ui: &mut Ui, filters: &mut BTreeSet<Filter>) {
         widgets::focus_ring(ui, &resp, rect);
         let name = f.name();
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &name));
-        let resp = resp.on_hover_text(f.tip()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let resp = resp.tip(Tip::titled(f.tip())).on_hover_cursor(egui::CursorIcon::PointingHand);
         if resp.clicked() {
             if on {
                 filters.remove(&f);
@@ -546,7 +547,7 @@ fn row_ui(ui: &mut Ui, rect: Rect, row: &Row, state: RowState, builder: &str, t:
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListItem, true, &name));
     ui.ctx().accesskit_node_builder(resp.id, |n| n.set_selected(current));
-    resp.on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand)
+    resp.tip(name).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// What the feed's item says for a screen reader when it has the keyboard: who or what, and its

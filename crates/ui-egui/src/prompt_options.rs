@@ -11,6 +11,7 @@ use crate::i18n::tr;
 use crate::icons::{self, Meaning};
 use crate::prompt_box::RowExtras;
 use crate::theme::{self, ControlSize, Tokens};
+use crate::tooltip::{Hover as _, Tip};
 use crate::{approvals, widgets};
 use craft_anything_engine::workspace::{ActionKind, Approval, Questions};
 use egui::{RichText, Ui};
@@ -65,8 +66,8 @@ impl ProjectOptions {
     /// Approvals, then the two switches with a hairline between them.
     fn whole(&mut self, ui: &mut Ui) {
         let name = approvals::menu_name(&self.approvals);
-        let tip = approvals::menu_tip();
-        let button = self.marked_button(ui, Meaning::Approval, &name, &tip, egui::Popup::is_id_open(ui.ctx(), approvals::menu_id()));
+        let tip = approvals::tip(&self.approvals);
+        let button = self.marked_button(ui, Meaning::Approval, &name, tip, egui::Popup::is_id_open(ui.ctx(), approvals::menu_id()));
         self.approvals_menu(&button, button.clicked());
         self.sending_icons(ui);
         divider(ui);
@@ -75,14 +76,13 @@ impl ProjectOptions {
 
     /// One Options button; its menu has the same three controls with their words.
     fn folded(&mut self, ui: &mut Ui) {
-        let summary = [
-            approvals::menu_name(&self.approvals),
-            tr(if self.just_ask { "Just ask" } else { "Change it" }),
-            format!("{} {}", tr(QUESTIONS_TITLE), tr(questions_label(self.questions))),
-        ]
-        .join("\n");
         let name = tr("Options");
-        let button = self.marked_button(ui, Meaning::Options, &name, &summary, egui::Popup::is_id_open(ui.ctx(), options_id()));
+        let questions = tr(QUESTIONS_TITLE);
+        let tip = Tip::titled(name.as_str())
+            .row_marked(tr("Approvals"), approvals::state(&self.approvals))
+            .row(tr("Sending"), tr(if self.just_ask { "Just ask" } else { "Change it" }))
+            .row(questions.trim_end_matches([':', '：', ' ', '\u{a0}']), tr(questions_label(self.questions)));
+        let button = self.marked_button(ui, Meaning::Options, &name, tip, egui::Popup::is_id_open(ui.ctx(), options_id()));
         let mut to_approvals = false;
         let popup = egui::Popup::from_toggle_button_response(&button).id(options_id());
         popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
@@ -94,7 +94,7 @@ impl ProjectOptions {
             ui.set_max_width(widest);
             // Approvals has a menu of its own: it opens in this one's place, from the same button.
             let label = approvals::menu_name(&self.approvals);
-            let approvals = widgets::ghost(ui, Some(Meaning::Approval.icon()), &label).on_hover_text(approvals::menu_tip());
+            let approvals = widgets::ghost(ui, Some(Meaning::Approval.icon()), &label).tip(approvals::tip(&self.approvals));
             to_approvals = approvals.clicked();
             ui.add_space(theme::space::SM);
             if let Some(i) = widgets::segmented_fit(ui, &["Change it", "Just ask"], usize::from(self.just_ask), ControlSize::Small) {
@@ -102,7 +102,7 @@ impl ProjectOptions {
             }
             ui.label(RichText::new(tr("or start with /btw to just ask")).size(theme::SMALL).color(Tokens::get(ui.ctx()).text_faint));
             ui.add_space(theme::space::SM);
-            ui.label(RichText::new(tr(QUESTIONS_TITLE)).size(theme::SMALL).color(Tokens::get(ui.ctx()).text_dim)).on_hover_text(questions_tip(self.questions));
+            ui.label(RichText::new(tr(QUESTIONS_TITLE)).size(theme::SMALL).color(Tokens::get(ui.ctx()).text_dim)).tip(questions_tip(self.questions));
             let sel = usize::from(self.questions == Questions::Decide);
             if let Some(i) = widgets::segmented_fit(ui, &["Ask me", "Decide yourself"], sel, ControlSize::Small) {
                 self.picked.questions = Some(if i == 0 { Questions::Ask } else { Questions::Decide });
@@ -116,21 +116,16 @@ impl ProjectOptions {
         self.approvals_menu(&button, false);
     }
 
-    /// An icon button named `name`, with `name` and `tip` as its tooltip; a dot on it while a kind
-    /// of approval is off Default, which its name says too.
-    fn marked_button(&self, ui: &mut Ui, icon: Meaning, name: &str, tip: &str, open: bool) -> egui::Response {
-        let resp = icons::button(ui, icon.icon(), SIZE, open, &format!("{name}\n{tip}"));
+    /// An icon button named `name`; a dot on it while a kind of approval is off Default, which its
+    /// tooltip says too.
+    fn marked_button(&self, ui: &mut Ui, icon: Meaning, name: &str, tip: Tip, open: bool) -> egui::Response {
+        let resp = icons::button_tip(ui, icon.icon(), SIZE.height(), open, name, tip);
         if !self.approvals.is_empty() {
             let t = Tokens::get(ui.ctx());
             let at = resp.rect.right_top() + egui::vec2(-theme::space::SM, theme::space::SM);
             ui.painter().circle_filled(at, theme::space::XS * 0.75, t.accent_ink);
         }
-        let (name, tip) = (name.to_string(), tip.to_string());
-        ui.ctx().accesskit_node_builder(resp.id, |n| {
-            n.set_label(name);
-            n.set_description(tip);
-            n.set_expanded(open);
-        });
+        ui.ctx().accesskit_node_builder(resp.id, |n| n.set_expanded(open));
         resp
     }
 
@@ -146,7 +141,10 @@ impl ProjectOptions {
             widgets::Segment { icon: Some(Meaning::Change.icon()), label: "Change it" },
             widgets::Segment { icon: Some(Meaning::JustAsk.icon()), label: "Just ask" },
         ];
-        let tips = [String::new(), tr("or start with /btw to just ask")];
+        let tips = [
+            Tip::titled(tr("Change it")).body(&tr("What you send asks the builder for a change.")),
+            Tip::titled(tr("Just ask")).body(&tr("What you send is a question; the build stays as it is.")).note(tr("or start with /btw to just ask")),
+        ];
         if let Some(i) = widgets::segmented_icons_only(ui, &segments, usize::from(self.just_ask), SIZE, &tips) {
             self.picked.just_ask = Some(i == 1);
         }
@@ -157,12 +155,12 @@ impl ProjectOptions {
         let title = tr(QUESTIONS_TITLE);
         let ask = tr("Ask me");
         let decide = tr("Decide yourself");
+        let tips = [Tip::titled(ask.as_str()).body(&questions_tip(Questions::Ask)), Tip::titled(decide.as_str()).body(&questions_tip(Questions::Decide))];
         let (ask, decide) = (format!("{title} {ask}"), format!("{title} {decide}"));
         let segments = [
             widgets::Segment { icon: Some(Meaning::You.icon()), label: &ask },
             widgets::Segment { icon: Some(Meaning::BuilderDecides.icon()), label: &decide },
         ];
-        let tips = [questions_tip(Questions::Ask), questions_tip(Questions::Decide)];
         let sel = usize::from(self.questions == Questions::Decide);
         if let Some(i) = widgets::segmented_icons_only(ui, &segments, sel, SIZE, &tips) {
             self.picked.questions = Some(if i == 0 { Questions::Ask } else { Questions::Decide });

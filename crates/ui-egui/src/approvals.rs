@@ -3,8 +3,10 @@
 //! typed in it. A kind left on Default follows Auto mode.
 
 use crate::i18n::{tr, trf};
+use crate::icons::Meaning;
 use crate::slash::{self, Command, Typed};
 use crate::theme::{self, Tokens};
+use crate::tooltip::{Mark, Tip, Tone};
 use crate::{CraftApp, widgets};
 use craft_anything_engine::evidence::ToolError;
 use craft_anything_engine::workspace::{ACTION_KINDS, ActionKind, Approval};
@@ -138,9 +140,39 @@ pub(crate) fn menu_name(chosen: &BTreeMap<ActionKind, Approval>) -> String {
     }
 }
 
-/// What the menu is for, for its tooltip.
-pub(crate) fn menu_tip() -> String {
+/// What the menu is for.
+fn menu_tip() -> String {
     tr("What the builder may do without asking you, in this project.")
+}
+
+/// How many kinds are off Default, as a state: "3 changed", or "Defaults".
+pub(crate) fn state(chosen: &BTreeMap<ActionKind, Approval>) -> Mark {
+    match chosen.len() {
+        0 => Mark::new(Tone::Plain, None, tr("Defaults")),
+        n => Mark::new(Tone::Set, Some(Meaning::Change.icon()), trf("{n} changed", &[("n", &n.to_string())])),
+    }
+}
+
+/// A choice off Default as its colour, its icon and its word.
+fn choice_mark(choice: Approval) -> Mark {
+    let (tone, icon) = match choice {
+        Approval::Allow => (Tone::Good, Meaning::Passed),
+        Approval::Ask => (Tone::Careful, Meaning::Question),
+        Approval::Refuse => (Tone::Bad, Meaning::Failed),
+    };
+    Mark::new(tone, Some(icon.icon()), tr(choice_label(Some(choice))))
+}
+
+/// The menu's tooltip: how many kinds are off Default, what it is for, each of those kinds with
+/// its choice, and how to change one.
+pub(crate) fn tip(chosen: &BTreeMap<ActionKind, Approval>) -> Tip {
+    let now = state(chosen);
+    let tip = Tip::titled(tr("Approvals")).state(now.tone, now.icon, now.words).body(&menu_tip());
+    // In the menu's order.
+    let changed = ACTION_KINDS.iter().filter_map(|row| chosen.get(&row.kind).map(|c| (row.kind, *c)));
+    changed
+        .fold(tip, |tip, (kind, choice)| tip.row_marked(tr(label(kind)), choice_mark(choice)))
+        .note(tr("Click to change them, or type /approvals publish ask."))
 }
 
 /// In the prompt box's bottom row: a menu with one row per kind of action and what it gets in this

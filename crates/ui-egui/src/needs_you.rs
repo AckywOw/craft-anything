@@ -24,6 +24,7 @@ use crate::icons::Meaning;
 use crate::motion::{self, Motion};
 use crate::state::{Feed, FeedItem, PlanStatus, PlanStep};
 use crate::theme::{self, Tokens};
+use crate::tooltip::{Hover as _, Tip};
 use crate::widgets::NamedScroll as _;
 use crate::{icons, widgets};
 use craft_anything_engine::Effects;
@@ -306,7 +307,7 @@ fn choices_sized(ui: &mut Ui, r: &Request, size: theme::ControlSize, short: bool
                 let whole = tr("Always for this project");
                 let button = ui.add(widgets::Button::new(Secondary, "Always").size(size));
                 ui.ctx().accesskit_node_builder(button.id, |n| n.set_label(whole.clone()));
-                button.on_hover_text(whole)
+                button.tip(Tip::titled(whole))
             } else {
                 ui.add(widgets::Button::new(Secondary, "Always for this project").size(size))
             };
@@ -1284,7 +1285,7 @@ fn numbered_questions(
                     n.set_label(trf("You decide: {q}", &[("q", q)]));
                     n.set_description(hint.clone());
                 });
-                if decide.on_hover_text(&hint).clicked() {
+                if decide.tip(&hint).clicked() {
                     out = Some(trf("About the open question “{q}”: decide it yourself, and tell me what you chose.", &[("q", q)]));
                 }
             });
@@ -1425,7 +1426,7 @@ fn send_now(ui: &mut Ui, item: &craft_anything_engine::workspace::follow_ups::Fo
         }
         n.set_description(hint.clone());
     });
-    send.on_hover_text(&hint).clicked()
+    send.tip(&hint).clicked()
 }
 
 /// One queued request: its first line, cut to the room left of its buttons, then Edit and Remove.
@@ -1457,7 +1458,7 @@ fn queued_row(ui: &mut Ui, item: &craft_anything_engine::workspace::follow_ups::
             n.set_label(whole.clone());
             n.set_value(whole);
         });
-        words.on_hover_text(&item.text);
+        words.tip(&item.text);
         let edit = ui.add(edit);
         let name = trf("Edit: {request}", &[("request", first)]);
         let hint = if q.box_full {
@@ -1470,14 +1471,14 @@ fn queued_row(ui: &mut Ui, item: &craft_anything_engine::workspace::follow_ups::
             n.set_label(name);
             n.set_description(described);
         });
-        let edit = edit.on_hover_text(hint);
+        let edit = edit.tip(hint);
         if edit.clicked() && edit_ready {
             out.edit = Some(item.id);
         }
         let remove = ui.add(remove);
         let name = trf("Remove: {request}", &[("request", first)]);
         ui.ctx().accesskit_node_builder(remove.id, |n| n.set_label(name));
-        if remove.on_hover_text(tr("Takes it off the queue; it won't run.")).clicked() && !q.changing {
+        if remove.tip(tr("Takes it off the queue; it won't run.")).clicked() && !q.changing {
             out.remove = Some(item.id);
         }
     });
@@ -1560,7 +1561,7 @@ fn disclosure(ui: &mut Ui, text: &str, open: bool, line: Line, t: &Tokens) -> (e
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, ui.is_enabled(), text));
     ui.ctx().accesskit_node_builder(resp.id, |n| n.set_expanded(open));
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    (if cut { resp.on_hover_text(text) } else { resp }, cut)
+    (if cut { resp.tip(text) } else { resp }, cut)
 }
 
 /// The step the plan is on: the one it's doing, else the first not done.
@@ -1669,7 +1670,7 @@ fn plan_row(ui: &mut Ui, width: f32, open: bool, p: &Plan, t: &Tokens) -> egui::
     widgets::focus_ring(ui, &resp, rect);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, true, &name));
     ui.ctx().accesskit_node_builder(resp.id, |n| n.set_expanded(open));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if open { tr("Hide the plan") } else { tr("Show the whole plan") })
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).tip(Tip::titled(if open { tr("Hide the plan") } else { tr("Show the whole plan") }))
 }
 
 #[cfg(test)]

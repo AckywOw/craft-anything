@@ -6,6 +6,7 @@
 use crate::i18n::{tr, trf};
 use crate::state::Modal;
 use crate::theme::{self, Tokens};
+use crate::tooltip::{Hover as _, Tip, Tone};
 use crate::{CraftApp, icons, widgets};
 use craft_anything_engine::evidence::ToolError;
 use craft_anything_engine::pins::{Pin, PinMode};
@@ -199,7 +200,7 @@ pub fn section(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
         })
         .inner
     };
-    let r = r.on_hover_text(tr(if collapsed { "Show pinned builds" } else { "Hide pinned builds" }));
+    let r = r.tip(Tip::titled(tr(if collapsed { "Show pinned builds" } else { "Hide pinned builds" })));
     widgets::named(r.clone(), "Pinned builds");
     if r.clicked() {
         app.state.pins_collapsed = !collapsed;
@@ -221,7 +222,8 @@ pub fn section(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
             PinMode::Light => tr("Light copy: shares big files with the project"),
             PinMode::Live => tr("Live: the project's latest build"),
         };
-        let r = r.on_hover_text(format!("{} · {mode}", row.project_name));
+        let tip = Tip::titled(row.pin.name.as_str()).row(tr("Project"), row.project_name.as_str()).note(mode);
+        let r = r.tip(if row.running { tip.state(Tone::Good, None, tr("Running")) } else { tip });
         r.context_menu(|ui| menu(app, ui, &row));
         if r.clicked() {
             open = Some(row);
@@ -242,7 +244,7 @@ fn menu(app: &mut CraftApp, ui: &mut Ui, row: &PinRow) {
                 app.open_pin(row, false);
                 ui.close();
             }
-        } else if widgets::menu_item(ui, false, tr("Open another copy")).on_hover_text(tr("Copies share the files it saves beside itself.")).clicked() {
+        } else if widgets::menu_item(ui, false, tr("Open another copy")).tip(tr("Copies share the files it saves beside itself.")).clicked() {
             app.open_pin(row, true);
             ui.close();
         }
@@ -271,7 +273,7 @@ fn menu(app: &mut CraftApp, ui: &mut Ui, row: &PinRow) {
         ui.close();
     }
     ui.separator();
-    if ui.add_enabled_ui(!row.running, |ui| widgets::menu_item(ui, false, tr("Remove…"))).inner.on_disabled_hover_text(tr("Close it first.")).clicked() {
+    if ui.add_enabled_ui(!row.running, |ui| widgets::menu_item(ui, false, tr("Remove…"))).inner.off_tip(tr("Close it first.")).clicked() {
         app.state.modal = Some(Modal::PinDelete(row.project.clone(), row.pin.id));
         ui.close();
     }

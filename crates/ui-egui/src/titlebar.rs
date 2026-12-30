@@ -6,6 +6,7 @@
 use crate::i18n::tr;
 use crate::state::Screen;
 use crate::theme::{self, Tokens};
+use crate::tooltip::{Hover as _, Tip, Tone};
 use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, icons, widgets};
 use craft_anything_engine::Mode;
@@ -122,7 +123,7 @@ fn window_button(ui: &mut Ui, icon: &str, tip: &str, close: bool) -> egui::Respo
     icons::paint(ui, egui::Rect::from_center_size(rect.center(), Vec2::splat(14.0)), icon, theme::icon::SM, col);
     widgets::focus_ring(ui, &resp, rect.shrink(3.0));
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr(tip)));
-    resp.on_hover_text(tr(tip))
+    resp.tip(Tip::titled(tr(tip)))
 }
 
 /// The title bar's More menu's id, so tests can tell whether it is open.
@@ -275,7 +276,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         let home = ui.add(crate::app_icon(22.0 * s).sense(egui::Sense::click()));
         // A button to Home, named as its tooltip says; egui gave the picture no name (#2813).
         home.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Home")));
-        if home.on_hover_text(tr("Home")).clicked() {
+        if home.tip(Tip::titled(tr("Home"))).clicked() {
             app.state.screen = Screen::Home;
         }
         if f.wordmark {
@@ -327,7 +328,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             if !f.extras_in_more
                 && let Some((title, fraction, message)) = &parts.download
             {
-                if download_pill(ui, title, *fraction).on_hover_text(message).clicked() {
+                if download_pill(ui, title, *fraction).tip(download_tip(title, *fraction, message)).clicked() {
                     open_download(app);
                 }
                 rule(ui);
@@ -349,7 +350,9 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                 return;
             }
             if !f.settings_in_more {
-                if icons::button_box(ui, crate::icons::Meaning::Settings.icon(), CONTROL * s, app.state.settings_open, "Settings").clicked() {
+                let name = tr("Settings");
+                let tip = Tip::titled(name.as_str()).command(crate::palette::AppCommand::Settings);
+                if icons::button_tip(ui, crate::icons::Meaning::Settings.icon(), CONTROL * s, app.state.settings_open, &name, tip).clicked() {
                     app.state.settings_open = !app.state.settings_open;
                 }
                 rule(ui);
@@ -379,7 +382,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             usage_pill(app, ui);
             crate::requests_ui::label(app, ui, CONTROL, s);
             if let Some(n) = parts.jobs {
-                ui.add(crate::widgets::Spinner::new().size(14.0 * s).color(t.accent)).on_hover_text(jobs_words(n));
+                ui.add(crate::widgets::Spinner::new().size(14.0 * s).color(t.accent)).tip(Tip::titled(jobs_words(n)));
             }
         });
     });
@@ -520,12 +523,12 @@ fn what_is_open(ui: &mut Ui, open: &Open, whole: f32, room: f32) {
             if ui.available_width() < 24.0 * s {
                 // No room for even a few letters: the kind's icon stands for it, named as it is.
                 mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, name));
-                mark.on_hover_text(format!("{name}\n{}", tr(kind.plain())));
+                mark.tip(Tip::titled(name.as_str()).body(&tr(kind.plain())));
                 return;
             }
             let r = ui.add(egui::Label::new(RichText::new(name).font(theme::mono(theme::CAPTION * s)).color(t.text)).truncate());
             named_whole(&r, name);
-            r.on_hover_text(tr(kind.plain()));
+            r.tip(Tip::titled(name.as_str()).body(&tr(kind.plain())));
         }
     });
 }
@@ -652,7 +655,7 @@ fn more_entries(app: &CraftApp, ui: &mut Ui, f: Fit, w: &Widths, parts: &Parts, 
         if f.extras_in_more {
             if let Some((title, fraction, message)) = &parts.download {
                 let words = fraction.map_or_else(|| title.clone(), |x| format!("{title} · {:.0}%", x * 100.0));
-                let r = widgets::menu_action(ui, "download", &words, false).on_hover_text(message);
+                let r = widgets::menu_action(ui, "download", &words, false).tip(download_tip(title, *fraction, message));
                 take(&mut first, &r, MorePick::Download, picked);
             }
             if let Some(words) = &parts.requests {
@@ -662,14 +665,21 @@ fn more_entries(app: &CraftApp, ui: &mut Ui, f: Fit, w: &Widths, parts: &Parts, 
             if let Some(words) = &parts.usage {
                 let line = crate::i18n::trf("AI use this session: {n}", &[("n", words)]);
                 let u = &app.session_usage;
-                heading(ui, &line).on_hover_ui(|ui| {
-                    ui.label(crate::usage::explain(u, "Since Craft Anything opened."));
-                });
+                heading(ui, &line).tip(usage_tip(u));
             }
             if let Some(n) = parts.jobs {
                 heading(ui, &jobs_words(n));
             }
         }
+    }
+}
+
+/// What is downloading, how far it is and what it's doing now.
+fn download_tip(title: &str, fraction: Option<f32>, message: &str) -> Tip {
+    let tip = Tip::titled(title).body(message);
+    match fraction {
+        Some(x) => tip.state(Tone::Set, None, format!("{:.0}%", x * 100.0)),
+        None => tip,
     }
 }
 
@@ -691,10 +701,12 @@ fn usage_pill(app: &CraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let r = widgets::pill_sized(ui, &text, t.text_dim, t.raised, theme::CAPTION * scale(ui.ctx()));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
-    r.on_hover_ui(|ui| {
-        ui.label(RichText::new(tr("AI use this session")).font(theme::semibold(theme::SMALL)));
-        ui.label(crate::usage::explain(u, "Since Craft Anything opened."));
-    });
+    r.tip(usage_tip(u));
+}
+
+/// The session's use, part by part.
+fn usage_tip(u: &craft_anything_engine::workspace::ProjectUsage) -> Tip {
+    crate::usage::tip(u, "Since Craft Anything opened.").title(tr("AI use this session"))
 }
 
 /// The pill's words ("about $3.20"), once the AI has used anything this session.
@@ -769,20 +781,17 @@ fn deep_toggle(app: &mut CraftApp, ui: &mut Ui, words: bool) {
     ui.painter().circle_filled(egui::pos2(knob_x, sw.center().y), 4.5 * s, t.on_accent);
     widgets::focus_ring(ui, &resp, rect);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, !deep, tr("Clean room")));
-    let resp = resp.on_hover_ui(|ui| {
-        if !words {
-            // The word it doesn't show.
-            ui.label(RichText::new(&label).font(theme::semibold(theme::SMALL)));
-        }
-        ui.label(RichText::new(tr("Clean room or Deep")).font(theme::semibold(theme::SMALL)));
-        ui.label(tr(
-            "Clean room: nothing inside the original is read. We work from what you can see: pictures, the page as a visitor sees it, and watching it run.",
-        ));
-        ui.label(tr("Deep: we read its code, files and page source with every tool we have, and with Ghidra when it's installed. Click to switch."));
-        if missing {
-            crate::notice::Notice::warning(&tr("Ghidra isn't installed, so the built-in decompiler stands in. Get it in Settings → Engines.")).show(ui);
-        }
-    });
+    let tip = Tip::titled(tr("Clean room"));
+    let tip = if deep {
+        tip.state(Tone::Plain, Some(crate::icons::Meaning::Without.icon()), tr("Off"))
+    } else {
+        tip.state(Tone::Good, Some(crate::icons::Meaning::Chosen.icon()), tr("On"))
+    };
+    let tip = tip
+        .body(&tr("Nothing inside the original is read. We work from what you can see: pictures, the page as a visitor sees it, and watching it run."))
+        .part(tr("Deep"), tr("We read its code, files and page source with every tool we have, and with Ghidra when it's installed."));
+    let tip = if missing { tip.warn(tr("Ghidra isn't installed, so the built-in decompiler stands in. Get it in Settings → Engines.")) } else { tip };
+    let resp = resp.tip(tip.note(tr("Click to switch.")));
     if resp.clicked() {
         app.set_deep(!deep);
     }
@@ -807,6 +816,15 @@ fn picker_text(app: &CraftApp) -> String {
     format!("{} · {}", tr("AI"), app.state.backend.clone().unwrap_or_else(|| tr("None")))
 }
 
+/// The AI picker's tooltip: the AI chosen, and what it is for.
+fn picker_tip(app: &CraftApp) -> Tip {
+    let tip = match &app.state.backend {
+        Some(name) => Tip::titled(tr("AI")).state(Tone::Set, None, name.as_str()),
+        None => Tip::titled(tr("AI")).state(Tone::Plain, None, tr("None")),
+    };
+    tip.body(&tr("Which AI answers your questions"))
+}
+
 /// The AI picker's width with its words: at least its set width, wider for a long name.
 fn picker_width(app: &CraftApp, ui: &Ui) -> f32 {
     let s = scale(ui.ctx());
@@ -821,7 +839,9 @@ fn backend_menu(app: &CraftApp, ui: &mut Ui) -> Vec<(egui::Response, AiPick)> {
     let mut entries = Vec::new();
     for b in &app.backends {
         let on = app.state.backend.as_ref() == Some(&b.name);
-        let r = widgets::menu_item(ui, on, &b.name).on_hover_text(format!("{:?} · {}", b.kind, b.model));
+        let tip = Tip::titled(b.name.as_str()).row(tr("Type"), crate::settings_ui::kind_label(b));
+        let tip = if b.model.is_empty() { tip } else { tip.row(tr("Model"), b.model.as_str()) };
+        let r = widgets::menu_item(ui, on, &b.name).tip(tip);
         entries.push((r, AiPick::Use(Some(b.name.clone()))));
     }
     let r = widgets::menu_item(ui, app.state.backend.is_none(), tr("No AI (built-in engines only)"));
@@ -864,7 +884,7 @@ fn backend_picker(app: &mut CraftApp, ui: &mut Ui) {
             })
             .response;
         // Named for the "AI" its text starts with; the choice is its value (#2813).
-        widgets::named(picker, "AI").on_hover_text(tr("Which AI answers your questions"));
+        widgets::named(picker, "AI").tip(picker_tip(app));
     });
     if let Some(p) = pick {
         apply_ai(app, p);
@@ -878,7 +898,7 @@ fn backend_icon(app: &mut CraftApp, ui: &mut Ui) {
     let id = egui::Id::unique(AI_MENU);
     let was_open = egui::Popup::is_id_open(ui.ctx(), id);
     let current = picker_text(app);
-    let button = icons::button_box(ui, crate::icons::Meaning::Ai.icon(), CONTROL * s, was_open, "AI").on_hover_text(&current);
+    let button = icons::button_tip(ui, crate::icons::Meaning::Ai.icon(), CONTROL * s, was_open, &tr("AI"), picker_tip(app));
     let by_keys = button.clicked() && !button.clicked_by(egui::PointerButton::Primary);
     let mut picked = None;
     egui::Popup::menu(&button).id(id).align(egui::RectAlign::BOTTOM_END).show(|ui| {
