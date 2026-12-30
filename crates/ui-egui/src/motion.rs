@@ -124,13 +124,25 @@ pub fn ease(ctx: &Context, id: Id, on: bool, motion: Motion) -> f32 {
 
 /// Puts `id`, which [`ease`] moves, there at once.
 pub fn put(ctx: &Context, id: Id, on: bool) {
-    let to = f32::from(u8::from(on));
-    ctx.data_mut(|d| d.insert_temp(id, Move { from: to, to, how: 1.0, at: 0.0, frame: 0 }));
+    place(ctx, id, f32::from(u8::from(on)));
 }
 
 /// Where `id` is on its way to `to`, over `motion`.
 pub fn slide(ctx: &Context, id: Id, to: f32, motion: Motion) -> f32 {
     toward(ctx, id, to, motion.secs(), motion)
+}
+
+/// [`slide`] for a size: shrinking takes [`Motion::leaving_secs`], so what shrinks with something
+/// that [`ease`]s away in it keeps up with it.
+pub fn size(ctx: &Context, id: Id, to: f32, motion: Motion) -> f32 {
+    let before = ctx.data(|d| d.get_temp::<Move>(id));
+    let shrinks = before.is_some_and(|m| if m.to == to { to < m.from } else { to < m.to });
+    toward(ctx, id, to, if shrinks { motion.leaving_secs() } else { motion.secs() }, motion)
+}
+
+/// Puts `id`, which [`slide`] or [`size`] moves, at `to` at once.
+pub fn place(ctx: &Context, id: Id, to: f32) {
+    ctx.data_mut(|d| d.insert_temp(id, Move { from: to, to, how: 1.0, at: 0.0, frame: 0 }));
 }
 
 /// Something on its way.

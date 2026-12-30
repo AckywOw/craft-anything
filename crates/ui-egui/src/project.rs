@@ -1907,7 +1907,19 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // what a waiting request needs to be answered.
         let kept = if pending.is_empty() && !tight { 0.0 } else { region_need.usual.min(region_cap) };
         let text_limit = room_for_feed_and_composer - min_feed - kept - (comp_h - text_h);
-        let region_h = if !has_region { 0.0 } else { ui.data(|d| d.get_temp::<f32>(region_id)).unwrap_or(region_cap).min(region_cap) + region_gap };
+        // While something in it opens or folds it goes to its new height a step a frame, and the
+        // feed gives way as it goes: one layout for each step, known before the feed is drawn.
+        let region_slide = region_id.with("slide");
+        let mut region_moves = false;
+        let region_h = match ui.data(|d| d.get_temp::<f32>(region_id)) {
+            _ if !has_region => 0.0,
+            None => region_cap,
+            Some(to) => {
+                let h = crate::motion::size(ui.ctx(), region_slide, to, crate::motion::Motion::Fold);
+                region_moves = h != to;
+                (if h == to { h } else { egui::emath::GuiRounding::round_ui(h) }).min(region_cap)
+            }
+        } + region_gap;
         // The plan is one line there while a request waits, or while there's no height for it over
         // the prompt box; else it stays pinned.
         let plan_in_region = (!pending.is_empty() || tight) && region_cap > 0.0;
@@ -1973,7 +1985,8 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                 .max_height(rest.y)
                 .auto_shrink([false, false])
                 .stick_to_bottom(!hold);
-            match app.feed_anchor.scroll_to.take() {
+            let end = if app.feed_anchor.scroll_to.is_none() && app.outline.goto.is_none() { app.feed_anchor.end_in(rest.y) } else { None };
+            match app.feed_anchor.scroll_to.take().or(end) {
                 Some(y) => area.vertical_scroll_offset(y),
                 None => area,
             }
@@ -2000,6 +2013,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // is around it gives way: drawn again from there before this frame is shown.
         let moved = app.feed_anchor.take_moved();
         let most = (feed_area.inner.content_size.y - view.height()).max(0.0);
+        app.feed_anchor.tall = feed_area.inner.content_size.y;
         let back = app.feed_anchor.scrolled(feed_area.inner.state.clamped_offset().y, most);
         if hold && moved.abs() > 0.1 {
             app.feed_anchor.send((feed_area.inner.inner + moved).clamp(0.0, most));
@@ -2072,6 +2086,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                             queued: queued_shown.then(|| crate::needs_you::Queued { items: &queued, held, box_full, changing, error: queued_error.as_deref() }),
                             plan: steps.as_deref().filter(|_| plan_in_region).map(|steps| crate::needs_you::Plan { steps, running }),
                             max_height: region_cap,
+                            height: region_h - region_gap,
                             sending: &sending,
                             effects: &effects,
                             drafts,
@@ -2084,9 +2099,18 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             let out = region_drawn.inner;
             let before = ui.data(|d| d.get_temp::<f32>(region_id));
             if before.is_none_or(|h| (h - out.height).abs() > 0.5) {
-                ui.ctx().request_discard("what needs the person changed height");
+                ui.data_mut(|d| d.insert_temp(region_id, out.height));
+                if before.is_none() || out.arriving {
+                    crate::motion::place(ui.ctx(), region_slide, out.height);
+                }
+                // Drawn again once, to set out with what opens in it; sent elsewhere on its way it
+                // turns there on the next frame.
+                if region_moves {
+                    crate::motion::next_frame(ui.ctx());
+                } else {
+                    ui.ctx().request_discard("what needs the person changed height");
+                }
             }
-            ui.data_mut(|d| d.insert_temp(region_id, out.height));
             ui.add_space(composer_gap);
             if let Some((id, answer, shown)) = out.answer {
                 app.answer_request(&id, answer, shown);
@@ -2587,6 +2611,9 @@ pub(crate) struct FeedAnchor {
     /// It was at its end when its width began to change, and nobody has scrolled it since: it goes
     /// back there, or a build's next words would come in out of view.
     follow: bool,
+    /// How tall all of it was when it was last drawn, and the height it had to show in.
+    tall: f32,
+    view: f32,
 }
 
 impl FeedAnchor {
@@ -2602,6 +2629,21 @@ impl FeedAnchor {
         }
         self.room = room;
         self.holding && self.at.is_some()
+    }
+
+    /// Before the conversation is drawn `view` high: where its end is then, if it was at its end and
+    /// the height changed. A scroll area that keeps to its end goes there a frame late, and the end
+    /// would trail what moves under it ("Needs you" as something in it opens or folds).
+    fn end_in(&mut self, view: f32) -> Option<f32> {
+        let changed = self.view != view;
+        self.view = view;
+        let keep = changed && self.ended && !self.holding && self.tall > 0.0;
+        keep.then(|| {
+            // What is said meanwhile is followed too.
+            self.follow = true;
+            self.offset = (self.tall - view).max(0.0);
+            self.offset
+        })
     }
 
     /// Scrolls the conversation to `y` the next time it is drawn.

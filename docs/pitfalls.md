@@ -1628,6 +1628,12 @@ every test ran at 100% in windows of round sizes, where nothing was off. Round a
 from the window or a pane with `round_ui()` before giving it to a `Ui`, and test it at a fractional
 scale in a window an odd number of pixels wide and high.
 
+**A discard on every frame of an animation.** "Needs you" was measured as it opened, so its height
+changed on each frame and each asked for `request_discard`: the whole page was laid out twice a
+frame, the prompt box still jumped, and egui wrote a warning over the page. A discard is for a
+layout that changed once. Work out the size at rest on the first frame, go there with
+`motion::size`, and clip what is drawn. `discard_tests` counts the frames in a row drawn twice.
+
 ## Agent tooling
 
 **A tool that loosens what the person allows took any caller's word.** `project_approvals_set`
