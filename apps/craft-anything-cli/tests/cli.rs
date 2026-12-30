@@ -5,7 +5,16 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 fn cli(args: &[&str], config: &std::path::Path) -> Output {
-    Process::new(env!("CARGO_BIN_EXE_craft-anything-cli")).args(args).env("CRAFT_ANYTHING_CONFIG_DIR", config).timeout(Duration::from_secs(60)).run().unwrap()
+    // No system keychain: the config folder is isolated, and a key change (changing an agent's
+    // program forgets its saved key) must not read or delete the keychain of the machine running
+    // the tests, which on a headless machine can't confirm a delete either.
+    Process::new(env!("CARGO_BIN_EXE_craft-anything-cli"))
+        .args(args)
+        .env("CRAFT_ANYTHING_CONFIG_DIR", config)
+        .env("CRAFT_ANYTHING_NO_KEYCHAIN", "1")
+        .timeout(Duration::from_secs(60))
+        .run()
+        .unwrap()
 }
 
 /// The CLI lists installation-specific depths and refuses unsupported selections using an isolated agent fixture.
@@ -62,6 +71,29 @@ fn commands_and_exit_codes() {
     assert_eq!(fail.code, Some(1));
     let e: Value = serde_json::from_slice(&fail.stdout).unwrap();
     assert_eq!(e["error"]["code"], "bad_input");
+}
+
+/// The tool ids docs/tool-ids.md gives as examples, and its CLI spelling example, are commands a
+/// reader can run.
+#[test]
+fn the_tool_id_examples_in_the_docs_are_real_commands() {
+    let cfg = tempfile::tempdir().unwrap();
+    let out = cli(&["commands", "--format", "json"], cfg.path());
+    assert!(out.success);
+    let listed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let has = |field: &str, name: &str| listed.as_array().unwrap().iter().any(|c| c[field] == name);
+    let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/tool-ids.md")).unwrap().replace("\r\n", "\n");
+    let examples: String = doc.split("Examples:").nth(1).unwrap().split("\n\n").next().unwrap().to_string();
+    let spelling: String = doc.split("The CLI spelling").nth(1).unwrap().split('(').nth(1).unwrap().split(')').next().unwrap().to_string();
+    let ids: Vec<&str> = examples.split('`').skip(1).step_by(2).collect();
+    let spellings: Vec<&str> = spelling.split('`').skip(1).step_by(2).collect();
+    assert!(!ids.is_empty() && !spellings.is_empty(), "no examples found in docs/tool-ids.md");
+    let missing: Vec<&str> = ids.into_iter().filter(|id| !has("tool", id)).collect();
+    assert!(missing.is_empty(), "docs/tool-ids.md gives ids that aren't tool ids: {missing:?}");
+    for s in spellings {
+        let command = s.strip_prefix("craft-anything-cli ").unwrap_or_else(|| panic!("`{s}` is not a craft-anything-cli command"));
+        assert!(has("command", command), "docs/tool-ids.md spells a command that doesn't exist: {s}");
+    }
 }
 
 #[test]
@@ -257,7 +289,8 @@ fn the_cli_inside_an_agent_stays_in_its_runs_clean_room() {
         .iter()
         .map(|message| format!("{message}\n"))
         .collect::<String>();
-        let out = run(agent, &["mcp", "--deep"], input.as_bytes());
+        let roots = std::path::Path::new(file).parent().unwrap().display().to_string();
+        let out = run(agent, &["mcp", "--deep", "--automation-read-root", &roots, "--automation-write-root", &roots], input.as_bytes());
         let messages: Vec<Value> = out.stdout_text().lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
         let answer = messages.iter().find(|m| m["id"] == 2).unwrap_or_else(|| panic!("{agent:?}: no answer: {}", out.stderr_text()));
         answer["result"]["content"][0]["text"].as_str().unwrap_or_default().contains("clean_room")
@@ -342,6 +375,7 @@ fn clean_room_refuses_to_look_inside_and_says_how_to_turn_on_deep_mode() {
 #[test]
 fn mcp_over_stdio() {
     let cfg = tempfile::tempdir().unwrap();
+    let cfg_root = cfg.path().display().to_string();
     let input = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}),
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
@@ -352,7 +386,7 @@ fn mcp_over_stdio() {
     .map(|v| format!("{v}\n"))
     .collect::<String>();
     let out = Process::new(env!("CARGO_BIN_EXE_craft-anything-cli"))
-        .arg("mcp")
+        .args(["mcp", "--automation-read-root", &cfg_root, "--automation-write-root", &cfg_root])
         .env("CRAFT_ANYTHING_CONFIG_DIR", cfg.path())
         .stdin_bytes(input)
         .timeout(Duration::from_secs(30))
@@ -381,7 +415,9 @@ fn mcp_restores_the_desktop_target_before_listing_tools() {
         json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"core_targets_list","arguments":{}}}),
     ].iter().map(|message| format!("{message}\n")).collect::<String>();
     for mode in ["--deep", "--clean-room"] {
-        let output = cli_with_stdin(&["mcp", mode, "--target", &context], config.path(), input.as_bytes());
+        let roots = directory.path().display().to_string();
+        let args = ["mcp", mode, "--target", &context, "--automation-read-root", &roots, "--automation-write-root", &roots];
+        let output = cli_with_stdin(&args, config.path(), input.as_bytes());
         assert!(output.success, "{}", output.stderr_text());
         let messages: Vec<Value> = output.stdout_text().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
         let response = messages.iter().find(|message| message["id"] == 2).unwrap();
@@ -506,8 +542,9 @@ fn mcp_restricted_mode_cli() {
     .map(|v| format!("{v}\n"))
     .collect::<String>();
 
+    let cfg_root = cfg.path().display().to_string();
     let out = Process::new(env!("CARGO_BIN_EXE_craft-anything-cli"))
-        .arg("mcp")
+        .args(["mcp", "--automation-read-root", &cfg_root, "--automation-write-root", &cfg_root])
         .arg("--restricted")
         .arg("--all-tools")
         .env("CRAFT_ANYTHING_CONFIG_DIR", cfg.path())
