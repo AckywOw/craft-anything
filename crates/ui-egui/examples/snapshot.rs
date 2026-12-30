@@ -852,6 +852,38 @@ fn scenes(args: &[String]) {
             render(&out, name, w, h, scale, panes(sidebar, side, width));
         }
     }
+    // More projects than the folded sidebar has room for, and pinned builds over them.
+    if want("zz-sidebar-folded-full") {
+        render(&out, "zz-sidebar-folded-full", w, h, scale, move || {
+            let mut a = finished_site();
+            demo::fill_sidebar(&mut a, true);
+            a.state.sidebar_folded = true;
+            a
+        });
+    }
+    // The same with the pointer on its scroll bar, which then shows its rail; with the pointer on a
+    // row; and at full width.
+    for (name, fold, pointer) in
+        [("zz-sidebar-folded-full-bar", true, "Projects"), ("zz-sidebar-folded-full-row", true, "Project 03"), ("zz-sidebar-full", false, "Projects")]
+    {
+        if want(name) {
+            let app = move || {
+                let mut a = finished_site();
+                demo::fill_sidebar(&mut a, true);
+                a.state.sidebar_folded = fold;
+                a
+            };
+            render_then(&out, name, w, h, scale, app, move |harness| {
+                use egui_kittest::kittest::Queryable as _;
+                let role = if pointer == "Projects" { egui::accesskit::Role::ScrollBar } else { egui::accesskit::Role::Button };
+                let on = harness.get_by(|n| n.role() == role && n.label().is_some_and(|l| l.starts_with(pointer))).rect().center();
+                harness.event(egui::Event::PointerMoved(on));
+                for _ in 0..12 {
+                    harness.step();
+                }
+            });
+        }
+    }
     // A pane on its way out or in, over the page as it will be.
     for (name, pane, open) in [
         ("zz-sidebar-folding", Pane::Sidebar, false),

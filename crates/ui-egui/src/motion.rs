@@ -115,6 +115,30 @@ pub fn next_frame(ctx: &Context) {
     ctx.request_repaint();
 }
 
+/// A frame, and its time in the context's seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moment {
+    pub frame: u64,
+    pub time: f64,
+}
+
+/// This frame, the same in each of its passes.
+pub fn moment(ctx: &Context) -> Moment {
+    Moment { frame: ctx.cumulative_frame_nr(), time: ctx.input(|i| i.time) }
+}
+
+/// For how long, in seconds, and for how many frames what a person drags has to stay where it is to
+/// count as left there. A pointer can report less often than frames are drawn, and where frames are
+/// slow the time alone is over in one.
+const STILL: f64 = 0.1;
+const STILL_FRAMES: u64 = 3;
+
+/// Whether what last changed at `last` has kept still since then.
+pub fn keeps_still(ctx: &Context, last: Moment) -> bool {
+    let now = moment(ctx);
+    now.frame >= last.frame + STILL_FRAMES && now.time - last.time >= STILL
+}
+
 /// How far on `id` is, from 0 (off) to 1 (on), easing to `on` over `motion`; going off takes
 /// [`Motion::leaving_secs`].
 pub fn ease(ctx: &Context, id: Id, on: bool, motion: Motion) -> f32 {
@@ -142,7 +166,7 @@ pub fn size(ctx: &Context, id: Id, to: f32, motion: Motion) -> f32 {
 
 /// Puts `id`, which [`slide`] or [`size`] moves, at `to` at once.
 pub fn place(ctx: &Context, id: Id, to: f32) {
-    ctx.data_mut(|d| d.insert_temp(id, Move { from: to, to, how: 1.0, at: 0.0, frame: 0 }));
+    ctx.data_mut(|d| d.insert_temp(id, Move { from: to, to, how: 1.0, at: 0.0, frame: 0, took: 0.0 }));
 }
 
 /// Something on its way.
@@ -155,23 +179,36 @@ struct Move {
     /// When, and on which frame, it was last asked for.
     at: f64,
     frame: u64,
+    /// How long that frame took, in seconds.
+    took: f64,
 }
+
+/// The most of its time a movement goes on in one slow frame, in seconds. Such a frame (a big
+/// conversation laid out for the first time at a new width) comes just before or as something sets
+/// out, and counted whole it is the whole movement: nothing is seen to move, only to be gone.
+const LONGEST_STEP: f64 = 1.0 / 30.0;
 
 /// Moves `id` to `to` in `secs` along `motion`'s curve; what is asked for the first time is there.
 /// Sent elsewhere on the way it goes on from where it is. A frame counts for no longer than frames
-/// take, so a pause before it skips nothing, and one drawn in several passes counts once.
+/// take, so a pause before it skips nothing, nor for more than [`LONGEST_STEP`] unless the one
+/// before was as slow (where every frame is, it still ends in time); one drawn in several passes
+/// counts once.
 fn toward(ctx: &Context, id: Id, to: f32, secs: f32, motion: Motion) -> f32 {
     let (now, dt) = ctx.input(|i| (i.time, f64::from(i.stable_dt)));
     let frame = ctx.cumulative_frame_nr();
     let place = |m: &Move| if m.how >= 1.0 { m.to } else { egui::lerp(m.from..=m.to, motion.eased(m.how)) };
-    let mut m = ctx.data(|d| d.get_temp::<Move>(id)).unwrap_or(Move { from: to, to, how: 1.0, at: now, frame });
+    let mut m = ctx.data(|d| d.get_temp::<Move>(id)).unwrap_or(Move { from: to, to, how: 1.0, at: now, frame, took: dt });
     if m.to != to {
         m = Move { from: place(&m), to, how: 0.0, ..m };
     }
     if reduced(ctx) {
         m.how = 1.0;
     } else if m.frame != frame {
-        m.how = (m.how + ((now - m.at).clamp(0.0, dt) as f32 / secs)).min(1.0);
+        let step = (now - m.at).clamp(0.0, dt.min(m.took.max(LONGEST_STEP)));
+        m.how = (m.how + (step as f32 / secs)).min(1.0);
+    }
+    if m.frame != frame {
+        m.took = dt;
     }
     (m.at, m.frame) = (now, frame);
     ctx.data_mut(|d| d.insert_temp(id, m));

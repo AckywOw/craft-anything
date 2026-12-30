@@ -218,7 +218,7 @@ pub fn section(app: &mut CraftApp, ui: &mut Ui, fold: bool, scrolls: bool) {
         let r = crate::sidebar::row(ui, "pin", &row.pin.name, status, false);
         crate::sidebar::seen(scrolls, &r);
         if fold && row.running {
-            ui.painter().circle_filled(egui::pos2(r.rect.right() - 10.0, r.rect.top() + 9.0), 4.0, t.success);
+            crate::sidebar::folded_dot(ui, r.rect, t.success);
         }
         let mode = match row.pin.mode {
             PinMode::Frozen => tr("Frozen copy"),

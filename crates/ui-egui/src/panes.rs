@@ -69,7 +69,7 @@ pub const STEP: f32 = 16.0;
 /// The tab on a pane's edge: its size, and how much of it is inside the pane (the rest stands
 /// out over the page, in the page's margin).
 pub const TAB: Vec2 = vec2(16.0, 40.0);
-const TAB_IN: f32 = 6.0;
+pub(crate) const TAB_IN: f32 = 6.0;
 /// How wide the strip that resizes a pane is, centred on its edge.
 const STRIP: f32 = 8.0;
 /// How much of the page a pane open over it leaves in view, at the least.
@@ -518,9 +518,11 @@ pub fn clear_of_tabs(margin: egui::Margin) -> egui::Margin {
 
 /// How far a project's side panel's tab takes clicks into the page, from the page's right edge, so
 /// the page's scroll bars can stay out of it: half its target beside the panel; folded (or in a
-/// window too narrow for it beside the page), all of it, which sits at the window's edge.
+/// window too narrow for it beside the page), all of it, which sits at the window's edge. It goes
+/// by how the panel was drawn on this frame: its tab is pressed after that, and the page would be
+/// laid out anew on that frame, before the panel sets out, and again on the next.
 pub fn side_tab_reach(app: &CraftApp) -> f32 {
-    if app.state.panes.narrow(Pane::Side) || app.state.side_folded { TARGET_W } else { TARGET_W / 2.0 }
+    if app.state.panes.rest[Pane::Side.index()] == 0.0 { TARGET_W } else { TARGET_W / 2.0 }
 }
 
 /// Where the tab takes a click: the drawn tab, widened to a target of [`TARGET_W`]. The sidebar's

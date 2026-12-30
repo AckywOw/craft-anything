@@ -2068,8 +2068,8 @@ fn a_finished_build_can_be_pinned_and_opened_from_the_sidebar() {
         assert!((x - row).abs() <= 1.0, "{name} is at {x}, the rows at {row}");
     }
     let tab = h.get_by_label("Show the sidebar").rect();
-    let edge = h.get_by_label("New project").rect().right();
-    assert!(tab.left() < edge + 12.0 && tab.right() > edge, "the tab {tab:?} is on the folded sidebar's edge, past its rows at {edge}");
+    let (rows, edge) = (h.get_by_label("New project").rect().right(), craft_anything_ui_egui::sidebar::FOLDED);
+    assert!(rows < tab.left() && tab.left() < edge && edge < tab.right(), "the tab {tab:?} is on the folded sidebar's edge at {edge}, past its rows at {rows}");
     // The section folds here too, as it does open.
     h.get_by_label("Pinned builds").click();
     h.run_steps(2);
