@@ -8,6 +8,7 @@ use crate::CraftApp;
 use crate::panes::Pane;
 use crate::project::items_laid_out;
 use crate::state::{FeedItem, UserItem};
+use crate::theme::ThemeKind;
 use craft_anything_engine::Mode;
 use craft_anything_engine::settings::ReduceMotion;
 use egui::accesskit::Role;
@@ -474,55 +475,147 @@ fn clicks_go_where_they_belong_on_the_last_frame_after_a_drag() {
 
 type App = Harness<'static, CraftApp>;
 
-/// The sidebar folded to icons, with more projects than fit, and pins or none.
-fn folded(size: (f32, f32), scale: f32, pins: bool) -> App {
-    let mut h = Harness::builder().with_size(vec2(size.0, size.1)).with_pixels_per_point(scale).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
-        CraftApp::setup_context(&cc.egui_ctx);
-        let mut a = crate::demo::app(crate::demo::engine(Mode::Beginner, true));
-        crate::demo::fill_sidebar(&mut a, pins);
-        a.state.sidebar_folded = true;
-        a
-    });
-    h.run_steps(60);
-    h
+/// The sidebar with more projects than fit.
+#[derive(Clone, Copy, Debug)]
+struct Full {
+    size: (f32, f32),
+    scale: f32,
+    fold: bool,
+    pins: bool,
+    theme: ThemeKind,
+}
+
+impl Full {
+    fn open(self) -> App {
+        let mut h =
+            Harness::builder().with_size(vec2(self.size.0, self.size.1)).with_pixels_per_point(self.scale).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+                CraftApp::setup_context(&cc.egui_ctx);
+                let mut a = crate::demo::app(crate::demo::engine(Mode::Beginner, true));
+                crate::demo::fill_sidebar(&mut a, self.pins);
+                a.state.sidebar_folded = self.fold;
+                a.settings.theme = self.theme.id().into();
+                a
+            });
+        h.run_steps(60);
+        assert_eq!(h.state().theme_kind(), self.theme);
+        h
+    }
+}
+
+/// What the app paints now, with the part of each that is in view.
+fn painted(h: &App) -> Vec<(Rect, Shape)> {
+    let mut shapes = Vec::new();
+    h.output().shapes.iter().for_each(|c| flat(c.clip_rect, c.shape.clone(), &mut shapes));
+    shapes.into_iter().map(|(clip, s)| (clip.intersect(s.visual_bounding_rect()), s)).filter(|(seen, _)| seen.is_positive()).collect()
+}
+
+/// The room the sidebar's scroll bar takes and senses the pointer in, if there is one.
+fn sidebar_bar(h: &App) -> Option<Rect> {
+    let named = |name| h.query_by_role_and_label(Role::ScrollBar, name).map(|n| n.rect());
+    named("Projects").or_else(|| named("Sidebar"))
+}
+
+/// The middles of the folded strip's icons in view, across: each is the picture in its button.
+fn icon_line(h: &App) -> Vec<f32> {
+    // From the first row down: the title bar is over it.
+    let top = row(h, "New project").top();
+    let buttons: Vec<_> = h.query_all_by_role(Role::Button).map(|n| n.rect()).filter(|r| r.right() < crate::sidebar::FOLDED && r.top() >= top).collect();
+    pictures_in(h, &buttons)
+}
+
+/// The middles, across, of the pictures in `buttons`.
+fn pictures_in(h: &App, buttons: &[Rect]) -> Vec<f32> {
+    let pictures = painted(h).into_iter().filter(|(_, s)| matches!(s, Shape::Rect(r) if r.brush.is_some()) || matches!(s, Shape::Mesh(_)));
+    pictures.filter(|(seen, _)| buttons.iter().any(|b| b.contains_rect(*seen))).map(|(seen, _)| seen.center().x).collect()
 }
 
 fn row(h: &App, name: &str) -> Rect {
     h.get_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with(name))).rect()
 }
 
-/// Nothing is painted over what a folded row shows, its icon and its dot, with the pointer on the
-/// icons or away; and every project can still be reached, with the wheel and with the keyboard.
+/// Every kind of sidebar with more projects than fit, and the folded one in a window so low that all
+/// of it scrolls.
+fn full_sidebars() -> Vec<Full> {
+    let mut all = Vec::new();
+    for theme in [ThemeKind::Studio, ThemeKind::StudioLight] {
+        for pins in [false, true] {
+            for scale in [1.0, 1.5] {
+                all.extend([false, true].map(|fold| Full { size: (1280.0, 820.0), scale, fold, pins, theme }));
+            }
+        }
+        all.push(Full { size: (760.0, 420.0), scale: 1.5, fold: true, pins: true, theme });
+    }
+    all
+}
+
+/// Folded or not, the sidebar's scroll bar is seen, has room of its own beside the rows and all they
+/// show, and is clear of the pane's tab: with the pointer away, on a row, and on the bar, which then
+/// is at its widest and shows its rail.
 #[test]
-fn no_scroll_bar_covers_the_folded_sidebars_icons_and_its_last_project_is_reached() {
-    for (size, scale, pins) in [((1280.0, 820.0), 1.0, false), ((1280.0, 820.0), 1.5, true), ((760.0, 420.0), 1.5, true)] {
-        let case = format!("{size:?}, scale {scale}, pins {pins}");
-        let mut h = folded(size, scale, pins);
-        for pointer in [pos2(600.0, 300.0), pos2(28.0, 300.0), pos2(43.0, 300.0)] {
+fn the_sidebars_scroll_bar_is_clear_of_its_rows_and_of_its_tab() {
+    for case in full_sidebars() {
+        // Less the pixel that edges are put on at a fractional scale.
+        let least = crate::theme::SCROLL_GAP - if case.scale.fract() == 0.0 { 0.01 } else { 1.0 / case.scale };
+        let mut h = case.open();
+        let bar = sidebar_bar(&h).unwrap_or_else(|| panic!("{case:?}: there is no scroll bar"));
+        let tab = h.get_by_label(&Pane::Sidebar.handle_label(!case.fold)).rect();
+        assert!(!bar.intersects(tab), "{case:?}: the bar {bar:?} and the tab {tab:?} share a place to click");
+        for pointer in [pos2(600.0, 300.0), pos2(30.0, bar.center().y), bar.center()] {
             h.event(Event::PointerMoved(pointer));
             h.run_steps(30);
-            let mut shapes = Vec::new();
-            h.output().shapes.iter().for_each(|c| flat(c.clip_rect, c.shape.clone(), &mut shapes));
-            let strip = Rangef::new(0.0, crate::sidebar::FOLDED);
-            let in_strip = |r: &Rect| r.is_positive() && strip.contains(r.left()) && strip.contains(r.right());
-            // A bar is much taller than wide; what a row shows is about as tall as wide.
-            let (mut bars, mut marks) = (Vec::new(), Vec::new());
-            for (clip, s) in &shapes {
-                let r = s.visual_bounding_rect();
-                let seen = clip.intersect(r);
-                if !in_strip(&seen) || matches!(s, Shape::LineSegment { .. }) {
-                    continue;
-                }
-                if r.width() <= 10.0 && r.height() > r.width() * 2.5 {
-                    bars.push(seen);
-                } else if r.width() <= 24.0 && r.height() <= 24.0 {
-                    marks.push(seen);
-                }
+            let case = format!("{case:?}, pointer {pointer:?}");
+            let shapes = painted(&h);
+            let of_bar: Vec<_> = shapes.iter().map(|(seen, _)| *seen).filter(|r| bar.expand(0.5).contains_rect(*r)).collect();
+            assert!(!of_bar.is_empty(), "{case}: no scroll bar is seen");
+            if pointer == bar.center() {
+                assert!(of_bar.iter().any(|r| r.height() > bar.height() - 1.0 && r.width() > bar.width() - 1.0), "{case}: its rail isn't seen: {of_bar:?}");
             }
-            assert!(marks.len() > 5, "{case}: the icons are found: {marks:?}");
-            let over: Vec<_> = bars.iter().filter(|b| marks.iter().any(|m| m.expand(1.0).intersects(**b))).collect();
-            assert!(over.is_empty(), "{case}, pointer {pointer:?}: a scroll bar at {over:?} over what the rows show");
+            let rows: Vec<_> =
+                h.query_all_by_role(Role::Button).map(|n| n.rect()).filter(|r| r.left() < bar.left() && r.y_range().intersects(bar.y_range())).collect();
+            assert!(rows.len() > 1, "{case}: rows are found beside the bar: {rows:?}");
+            let widest = rows.iter().map(|r| r.width()).fold(0.0, f32::max);
+            // What the rows show: all that is painted beside the bar but the pane itself.
+            let shown =
+                shapes.iter().map(|(seen, _)| *seen).filter(|r| r.left() < bar.left() && r.width() <= widest + 0.5 && r.y_range().intersects(bar.y_range()));
+            let near: Vec<_> = rows.iter().copied().chain(shown).filter(|r| r.right() + least > bar.left()).collect();
+            assert!(near.is_empty(), "{case}: too close to the bar {bar:?}: {near:?}");
         }
+    }
+}
+
+/// Folded, every icon of the strip is on one line, the same one whether the projects fit or not, and
+/// the same one as at full width.
+#[test]
+fn the_folded_sidebars_icons_stay_on_one_line() {
+    for case in full_sidebars().into_iter().filter(|c| c.fold) {
+        let mut h = case.open();
+        let full = icon_line(&h);
+        assert!(sidebar_bar(&h).is_some(), "{case:?}");
+        h.state_mut().projects.truncate(1);
+        h.run_steps(60);
+        let few = icon_line(&h);
+        if case.size.1 > 800.0 {
+            assert!(sidebar_bar(&h).is_none(), "{case:?}: they fit now");
+        }
+        assert!(full.len().min(few.len()) > 3, "{case:?}: the icons are found: {full:?}, {few:?}");
+        crate::panes::set_open(h.state_mut(), Pane::Sidebar, true);
+        h.run_steps(60);
+        let new_project = row(&h, "New project");
+        assert!(new_project.width() > crate::sidebar::FOLDED, "{case:?}: it is at full width");
+        let wide = pictures_in(&h, &[new_project]);
+        assert_eq!(wide.len(), 1, "{case:?}");
+        // Within the pixel an icon is put on.
+        let off: Vec<_> = full.iter().chain(&few).chain(&wide).filter(|x| (*x - full[0]).abs() > 1.0 / case.scale).collect();
+        assert!(off.is_empty(), "{case:?}: off the line at {}: {off:?}", full[0]);
+    }
+}
+
+/// Every project can be reached, with the wheel and with the keyboard.
+#[test]
+fn the_sidebars_last_project_is_reached() {
+    for full in full_sidebars().into_iter().filter(|c| c.theme == ThemeKind::Studio) {
+        let case = format!("{full:?}");
+        let mut h = full.open();
         let window = Rect::from_min_size(Pos2::ZERO, h.ctx.content_rect().size());
         // Above the theme switch and Settings.
         let reached = |h: &App| window.contains_rect(row(h, "Project 39")) && row(h, "Project 39").bottom() <= row(h, "Settings").top();
@@ -542,7 +635,7 @@ fn no_scroll_bar_covers_the_folded_sidebars_icons_and_its_last_project_is_reache
         h.run_steps(60);
         assert!(reached(&h), "{case}: the wheel reaches the last project, at {:?}", row(&h, "Project 39"));
 
-        let mut h = folded(size, scale, pins);
+        let mut h = full.open();
         h.get_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("New project"))).focus();
         h.run_steps(2);
         for _ in 0..80 {

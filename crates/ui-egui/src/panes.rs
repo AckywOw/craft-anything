@@ -69,7 +69,7 @@ pub const STEP: f32 = 16.0;
 /// The tab on a pane's edge: its size, and how much of it is inside the pane (the rest stands
 /// out over the page, in the page's margin).
 pub const TAB: Vec2 = vec2(16.0, 40.0);
-const TAB_IN: f32 = 6.0;
+pub(crate) const TAB_IN: f32 = 6.0;
 /// How wide the strip that resizes a pane is, centred on its edge.
 const STRIP: f32 = 8.0;
 /// How much of the page a pane open over it leaves in view, at the least.

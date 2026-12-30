@@ -12,8 +12,14 @@ use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, icons, widgets};
 use egui::{RichText, Sense, Ui, Vec2};
 
-/// Folded to icons.
-pub const FOLDED: f32 = 56.0;
+/// How far a row's icon is from the left of the rows at full width, to its middle. The folded
+/// strip's icons are on the same line, so folding moves none of them sideways.
+const ICON_X: f32 = 22.0;
+/// How wide a row is in the folded strip, around its icon.
+const FOLDED_ROW: f32 = 28.0;
+/// Folded to icons: a row, and beside it, whether the projects scroll or not, the room a scroll bar
+/// takes anywhere in the app, clear of the pane's tab, which reaches into the strip.
+pub const FOLDED: f32 = theme::pad::GUTTER.left as f32 + ICON_X + FOLDED_ROW / 2.0 + theme::SCROLL_ROOM + crate::panes::TAB_IN;
 const ROW_H: f32 = 34.0;
 /// Room above the first row and below Settings.
 const EDGE: f32 = 14.0;
@@ -22,8 +28,20 @@ const THEME_H: f32 = ControlSize::Medium.height();
 
 /// The sidebar's contents, folded to icons (`fold`) or with their names.
 pub fn show(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
-    let t = Tokens::get(ui.ctx());
     ui.data_mut(|d| d.insert_temp(egui::Id::unique("sidebar-folded"), fold));
+    if !fold {
+        let rule = ui.max_rect().x_range();
+        return contents(app, ui, fold, rule);
+    }
+    let all = ui.max_rect();
+    let left = all.left() + ICON_X - FOLDED_ROW / 2.0;
+    let column = egui::Rect::from_x_y_ranges(left..=left + FOLDED_ROW, all.y_range());
+    ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| contents(app, ui, fold, all.x_range()));
+}
+
+/// [`show`] in the room its rows have, with `rule` the width of the line over the bottom ones.
+fn contents(app: &mut CraftApp, ui: &mut Ui, fold: bool, rule: egui::Rangef) {
+    let t = Tokens::get(ui.ctx());
     let w = ui.available_width();
     // The theme switch and Settings sit at the bottom under a rule, Settings as far from the
     // window's edge as New project is from the title bar; everything else scrolls above them.
@@ -33,21 +51,21 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
     let top_h = (ui.available_height() - (gap + 10.0 + THEME_H + gap + ROW_H + EDGE)).max(0.0);
     let top = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(w, top_h));
     let mut list = ui.new_child(egui::UiBuilder::new().max_rect(top).layout(egui::Layout::top_down(egui::Align::Min)));
-    list.set_clip_rect(top.intersect(ui.clip_rect()));
+    list.set_clip_rect(with_ring(with_bar(top, fold), fold).intersect(ui.clip_rect()));
     // Too short for the rows over the projects and one project under them (the smallest window at
     // 200%, sooner in Advanced mode with its workbench row), all of it scrolls together; else only
     // the projects do.
     let head_id = egui::Id::unique("sidebar-head");
     let short = |ui: &Ui| ui.data(|d| d.get_temp::<f32>(head_id)).is_some_and(|head| head + ROW_H > top_h);
     let whole = short(ui);
-    let head = if whole { scroll(tr("Sidebar"), fold).show(&mut list, |ui| rows(app, ui, fold, true)).inner } else { rows(app, &mut list, fold, false) };
+    let head = if whole { scroll(&mut list, tr("Sidebar"), fold, |ui| rows(app, ui, fold, true)) } else { rows(app, &mut list, fold, false) };
     ui.data_mut(|d| d.insert_temp(head_id, head));
     if short(ui) != whole {
         ui.ctx().request_discard("the sidebar's rows no longer fit, or fit again");
     }
     ui.advance_cursor_after_rect(top);
     // As the title bar's rules: `separator` can't be seen on the chrome in Studio Light.
-    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top() + 1.0, egui::Stroke::new(1.0, t.card_border));
+    ui.painter().hline(rule, ui.cursor().top() + 1.0, egui::Stroke::new(1.0, t.card_border));
     ui.add_space(theme::space::MD);
     theme_switch(app, ui, fold);
     // Settings is a dialog, not a place: its row never takes the chosen look, which belongs to the
@@ -59,13 +77,39 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui, fold: bool) {
     }
 }
 
-/// Where rows scroll. Folded, there is no bar: the strip is as wide as an icon's row, so a bar would
-/// be over the rows' dots, its own room would push the icons off the line the switch and Settings
-/// under them keep, and at the strip's edge it would run under the pane's tab. The wheel and the
-/// keyboard scroll it all the same.
-fn scroll(name: String, fold: bool) -> egui::ScrollArea {
-    use egui::scroll_area::ScrollBarVisibility::{AlwaysHidden, VisibleWhenNeeded};
-    egui::ScrollArea::vertical().named(name).auto_shrink([false, false]).scroll_bar_visibility(if fold { AlwaysHidden } else { VisibleWhenNeeded })
+/// `rows` with the room of their scroll bar. Folded, that is beside the rows, which keep their width
+/// and the line of their icons whether there is a bar or not; at full width the rows give way to it.
+fn with_bar(mut rows: egui::Rect, fold: bool) -> egui::Rect {
+    if fold {
+        rows.max.x += theme::SCROLL_ROOM;
+    }
+    rows
+}
+
+/// Where rows can paint: folded, a little left of them too, so the ring round the one with the
+/// keyboard is as whole there as on the scroll bar's side.
+fn with_ring(mut clip: egui::Rect, fold: bool) -> egui::Rect {
+    if fold {
+        clip.min.x -= theme::space::XS;
+    }
+    clip
+}
+
+/// Rows that scroll, drawn by `add`, in the room left in `ui`.
+fn scroll<R>(ui: &mut Ui, name: String, fold: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let rows = ui.available_rect_before_wrap();
+    ui.scope_builder(egui::UiBuilder::new().max_rect(with_bar(rows, fold)), |ui| {
+        let area = egui::ScrollArea::vertical().named(name).auto_shrink([false, false]);
+        area.show(ui, |ui| {
+            if fold {
+                ui.set_max_width(rows.width());
+                ui.set_clip_rect(with_ring(ui.clip_rect(), fold));
+            }
+            add(ui)
+        })
+        .inner
+    })
+    .inner
 }
 
 /// A control the keyboard comes to is brought into view, where the sidebar's rows scroll
@@ -109,7 +153,7 @@ fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool, whole: bool) -> f32 {
     // nothing moves when the sidebar folds.
     let refresh = |ui: &mut Ui| icons::button(ui, crate::icons::Meaning::Reload.icon(), theme::ControlSize::Small, false, "Look for projects again");
     let again = if fold {
-        centred_row(ui, 22.0, refresh)
+        centred_row(ui, ControlSize::Small.height(), refresh)
     } else {
         ui.horizontal(|ui| {
             ui.add_space(theme::space::MD);
@@ -159,7 +203,7 @@ fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool, whole: bool) -> f32 {
     if whole {
         projects(ui);
     } else {
-        scroll(tr("Projects"), fold).show(ui, projects);
+        scroll(ui, tr("Projects"), fold, projects);
     }
     head
 }
@@ -189,13 +233,15 @@ pub(crate) fn set_light(app: &mut CraftApp, light: bool) {
     app.settings_changed();
 }
 
-/// A folded section's heading: a row as tall as the open one, with something `width` wide centred.
+/// A folded section's heading: a row as tall as the open one, with something `width` wide centred on
+/// the line of the icons. It can be wider than the rows, and makes none of them wider.
 pub(crate) fn centred_row<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.horizontal(|ui| {
-        ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
-        add(ui)
-    })
-    .inner
+    let room = ui.available_rect_before_wrap();
+    let at = egui::Rect::from_min_size(egui::pos2(room.center().x - width / 2.0, room.top()), Vec2::new(width, ui.spacing().interact_size.y));
+    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(at).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    let inner = add(&mut row);
+    ui.advance_cursor_after_rect(egui::Rect::from_x_y_ranges(room.x_range(), room.top()..=row.min_rect().bottom()));
+    inner
 }
 
 /// The space before a section. Folded, a rule across it takes the place of the section's name.
@@ -204,8 +250,13 @@ pub(crate) fn section_gap(ui: &mut Ui, fold: bool, height: f32) {
     ui.add_space(height);
     if fold {
         let t = Tokens::get(ui.ctx());
-        ui.painter().hline(ui.max_rect().shrink2(Vec2::new(12.0, 0.0)).x_range(), y, egui::Stroke::new(1.0, t.card_border));
+        ui.painter().hline(ui.max_rect().shrink2(Vec2::new(theme::space::XS, 0.0)).x_range(), y, egui::Stroke::new(1.0, t.card_border));
     }
+}
+
+/// The dot at the top right of the icon of a folded row, inside the row.
+pub(crate) fn folded_dot(ui: &Ui, row: egui::Rect, color: egui::Color32) {
+    ui.painter().circle_filled(egui::pos2(row.right() - 5.0, row.top() + 9.0), 4.0, color);
 }
 
 /// One sidebar row: icon, label, and for projects a status dot, or the status in words when it
@@ -225,7 +276,7 @@ fn row_with(ui: &mut Ui, icon: &str, label: &str, status: Option<(egui::Color32,
     let ink = look.text;
     // Project names are shown as written; the app's own rows are translated.
     let text = if status.is_some() { label.to_string() } else { tr(label) };
-    let icon_x = if fold { rect.center().x } else { rect.left() + 22.0 };
+    let icon_x = if fold { rect.center().x } else { rect.left() + ICON_X };
     icons::paint(ui, egui::Rect::from_center_size(egui::pos2(icon_x, rect.center().y), Vec2::splat(16.0)), icon, theme::icon::MD, look.icon);
     let name = match status {
         Some((_, s, _)) => format!("{text}, {}", tr(s)),
@@ -236,7 +287,7 @@ fn row_with(ui: &mut Ui, icon: &str, label: &str, status: Option<(egui::Color32,
         if let Some((color, _, urgent)) = status
             && urgent
         {
-            ui.painter().circle_filled(egui::pos2(rect.right() - 10.0, rect.top() + 9.0), 4.0, color);
+            folded_dot(ui, rect, color);
         }
         describe(&resp, place, &name);
         return resp.on_hover_cursor(egui::CursorIcon::PointingHand);
