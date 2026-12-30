@@ -3304,6 +3304,8 @@ branch and merged into that one after review and green checks.
       few words, rows of facts in two columns and a last line on what pressing does; the control
       itself says the same to a screen reader, and it fits the smallest window at 200% —
       branch `feature/r2.14-tooltips`
+- [x] A message ticked while selecting has a highlight across its row, right of the checkboxes,
+      which comes and goes with their column — branch `feature/r2.14-tick-highlight`
 - [ ] The conversation's scroll bar as a ruler, with a tick at each message the person sent: click
       a tick to go to that message
 - [ ] Send a saved selection's messages to the builder with the next request, as what it is about

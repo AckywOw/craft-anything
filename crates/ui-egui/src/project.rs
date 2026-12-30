@@ -3073,6 +3073,11 @@ impl Pass<'_> {
         let (checks, left) = (self.checks, self.left);
         let mut toggled = false;
         let body = ui.text_style_height(&egui::TextStyle::Body);
+        // Behind the whole row of a ticked message: the highlight, as far in as its checkbox. A cut
+        // message fades into it, not into the page.
+        let tint = if ticked { self.t.accent_soft.gamma_multiply(self.checks.open) } else { egui::Color32::TRANSPARENT };
+        let highlight = ticked.then(|| ui.painter().add(egui::Shape::Noop));
+        let page = self.t.canvas.blend(tint);
         // Behind the item: a mark on one holding a find match, stronger on the match shown.
         let backdrop = self.found.binary_search(&i).is_ok().then(|| ui.painter().add(egui::Shape::Noop));
         #[cfg(test)]
@@ -3128,7 +3133,8 @@ impl Pass<'_> {
                     } else {
                         craft_anything_engine::workspace::rounds::shown_reply(text)
                     };
-                    let p = feed_view::prose(ui, prose, words.trim(), *streaming, !advanced, if beside { room } else { 0.0 }, |ui, over| {
+                    let place = feed_view::Place { beside: if beside { room } else { 0.0 }, page };
+                    let p = feed_view::prose(ui, prose, words.trim(), *streaming, !advanced, place, |ui, over| {
                         let top = line.map_or(over.top(), |y| y - theme::ControlSize::Small.height() / 2.0);
                         let at = egui::pos2(over.right() - message_actions::width(), top);
                         // A paragraph's first line stands at the foot of a row as tall as a control.
@@ -3202,10 +3208,11 @@ impl Pass<'_> {
         }
         let rect = drawn.response.rect;
         self.drawn.push((i, rect));
-        if ticked {
-            // How far the message ticked goes, in the gap beside it; its checkbox says it is.
-            let mark = egui::Rect::from_min_size(egui::pos2(left - crate::selecting::Column::GAP, rect.top()), Vec2::new(theme::space::XXS, rect.height()));
-            ui.painter().rect_filled(mark, theme::space::XXS / 2.0, t.accent_ink.gamma_multiply(checks.open));
+        if let Some(idx) = highlight {
+            // The conversation's whole width, however narrow the message is; its checkbox, left of
+            // it, says that it is ticked. The gap to the next row stays clear.
+            let row = egui::Rect::from_x_y_ranges(left..=left + self.width, rect.y_range()).expand(theme::space::XS);
+            ui.painter().set(idx, egui::epaint::RectShape::filled(row, t.r_lg(), tint));
         }
         if toggled {
             self.pressed = Some((id.clone(), Pressed::Select { range: ui.input(|i| i.modifiers.shift) }));
@@ -3240,7 +3247,9 @@ impl Pass<'_> {
         if let Some(idx) = backdrop {
             let rect = drawn.response.rect.expand2(Vec2::new(theme::space::XS, theme::space::XXS));
             let shape = if target {
-                egui::epaint::RectShape::new(rect, t.radius_sm, t.accent_soft, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Outside)
+                // A ticked message has the wash already: twice, its quieter words wouldn't read.
+                let fill = if ticked { egui::Color32::TRANSPARENT } else { t.accent_soft };
+                egui::epaint::RectShape::new(rect, t.radius_sm, fill, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Outside)
             } else {
                 egui::epaint::RectShape::filled(rect, t.radius_sm, t.accent_soft.gamma_multiply(0.45))
             };

@@ -11149,6 +11149,52 @@ mod outline_and_stars {
         }
     }
 
+    /// A ticked message has a highlight over its whole row, right of the checkboxes: around who
+    /// said it and its words, clear of its neighbours', as wide for a short message as for a long
+    /// one. An unticked one has none, and ticking moves nothing.
+    #[test]
+    fn a_ticked_message_has_a_highlight_across_its_row() {
+        let (_d, ws) = project();
+        let (request, reply) = (format!("Request {}", PAIRS - 1), format!("Reply {}.", PAIRS - 1));
+        // The accent wash that reaches from the conversation's left edge around `words`.
+        let highlight = |h: &Harness<'static, CraftApp>, words: &str| {
+            let (said, left) = (message(h, words), message(h, &reply).left());
+            let wash = craft_anything_ui_egui::theme::Tokens::get(&h.ctx).accent_soft;
+            h.output().shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == wash && r.rect.contains_rect(said) && r.rect.left() <= left => Some(r.rect),
+                _ => None,
+            })
+        };
+        for (mode, size) in [(Mode::Beginner, ROOMY), (Mode::Experienced, ROOMY), (Mode::Beginner, egui::vec2(760.0, 520.0))] {
+            let case = format!("{mode:?}, {size:?}");
+            let mut h = open(&ws, mode, size);
+            assert_eq!(highlight(&h, &request), None, "{case}: not selecting");
+            let mut selecting = craft_anything_ui_egui::selecting::Selecting::default();
+            selecting.root = h.state().workspace.as_ref().unwrap().root.clone();
+            selecting.ticked.insert(number(&ws, &request));
+            h.state_mut().selecting = Some(selecting);
+            h.run_steps(SETTLE);
+            assert_eq!(highlight(&h, &reply), None, "{case}: the reply isn't ticked");
+            let unticked = message(&h, &reply);
+            tick(&h, &reply).focus();
+            h.run_steps(2);
+            press(&mut h, Key::Space);
+            assert_eq!(message(&h, &reply), unticked, "{case}: ticking moves nothing");
+            let column = tick(&h, &reply).rect().right();
+            let [mine, builders] = [&request, &reply].map(|w| highlight(&h, w).unwrap_or_else(|| panic!("{case}: {w} is ticked and has no highlight")));
+            for r in [mine, builders] {
+                assert!(r.left() >= column, "{case}: {r:?} is right of the checkboxes, that end at {column}");
+            }
+            assert_eq!(mine.x_range(), builders.x_range(), "{case}: as wide for both");
+            assert!(mine.bottom() < builders.top(), "{case}: {mine:?} is clear of {builders:?}");
+            let who = h.query_all_by_role_and_label(Role::Image, "Person").map(|n| n.rect()).max_by(|a, b| a.top().total_cmp(&b.top()));
+            assert!(who.is_some_and(|r| mine.contains_rect(r)), "{case}: {mine:?} is around the speaker at {who:?}");
+            assert!(bubble(&mut h, &request).width() < mine.width() / 2.0, "{case}: the bubble is still its own");
+            press(&mut h, Key::Space);
+            assert_eq!(highlight(&h, &reply), None, "{case}: unticked again");
+        }
+    }
+
     /// The column slides in when selecting starts and out when it ends, over more than one frame,
     /// and is there at once with Reduce motion; the message pressed stays at its height throughout,
     /// though the longer ones over it wrap differently.

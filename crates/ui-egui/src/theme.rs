@@ -1401,6 +1401,17 @@ mod tests {
                     }
                 }
             }
+            // A message ticked while selecting: what is said on its highlight reads, the person's
+            // bubble (the same wash again) stands out from it as it does from the page, and it
+            // stands out from the page.
+            let ticked = over(t.accent_soft, t.canvas);
+            let bubble = over(t.accent_soft, ticked);
+            for (ink, fg) in [("text", t.text), ("text_dim", t.text_dim), ("text_faint", t.text_faint), ("accent_ink", t.accent_ink)] {
+                assert!(contrast(fg, ticked) >= 4.5, "{k:?} {ink} on a ticked message: {:.2}", contrast(fg, ticked));
+            }
+            assert!(contrast(t.text, bubble) >= 4.5, "{k:?} text in a ticked bubble: {:.2}", contrast(t.text, bubble));
+            let (on_page, on_tint) = (contrast(ticked, t.canvas), contrast(bubble, ticked));
+            assert!(on_page >= 1.1 && on_tint >= 1.1, "{k:?}: the highlight on the page {on_page:.3}, a bubble on it {on_tint:.3}");
             // Main buttons are ink-filled with the canvas colour as their label; a button that
             // deletes is filled in the danger colour, with the same label.
             assert!(contrast(t.canvas, t.text) >= 4.5, "{k:?} main buttons");

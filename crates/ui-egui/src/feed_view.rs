@@ -275,6 +275,14 @@ pub fn speaker(ui: &mut Ui, who: Speaker<'_>, keep: f32) -> Rect {
     .inner
 }
 
+/// What a builder's message is laid on.
+pub struct Place {
+    /// Room kept free on its right for the message's actions.
+    pub beside: f32,
+    /// The colour behind it, which a cut message fades into.
+    pub page: Color32,
+}
+
 /// How a builder's message came out this frame.
 pub struct Prose {
     /// Shown whole after "Show more".
@@ -285,10 +293,10 @@ pub struct Prose {
 
 /// A builder's message on the page, in line with its name and as wide as the column. A finished
 /// message taller than [`PROSE_LINES`] lines is cut there with a fade and a "Show more" button; a
-/// message still arriving is never cut. `beside`: room kept free on its right for the message's
-/// actions; `actions` draws them, given where the words are shown.
-pub fn prose(ui: &mut Ui, id: egui::Id, text: &str, streaming: bool, glossary: bool, beside: f32, actions: impl FnOnce(&mut Ui, Rect)) -> Prose {
-    let t = Tokens::get(ui.ctx());
+/// message still arriving is never cut. `actions` draws the message's actions, given where the
+/// words are shown.
+pub fn prose(ui: &mut Ui, id: egui::Id, text: &str, streaming: bool, glossary: bool, place: Place, actions: impl FnOnce(&mut Ui, Rect)) -> Prose {
+    let Place { beside, page } = place;
     let ctx = ui.ctx().clone();
     let width = ui.available_width();
     let content = (width - GUTTER - beside).max(1.0);
@@ -334,7 +342,7 @@ pub fn prose(ui: &mut Ui, id: egui::Id, text: &str, streaming: bool, glossary: b
             Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - (2.0 * ui.text_style_height(&egui::TextStyle::Body)).min(shown)), rect.right_bottom());
         let mut mesh = egui::Mesh::default();
         for (at, colour) in
-            [(fade.left_top(), Color32::TRANSPARENT), (fade.right_top(), Color32::TRANSPARENT), (fade.left_bottom(), t.canvas), (fade.right_bottom(), t.canvas)]
+            [(fade.left_top(), Color32::TRANSPARENT), (fade.right_top(), Color32::TRANSPARENT), (fade.left_bottom(), page), (fade.right_bottom(), page)]
         {
             mesh.colored_vertex(at, colour);
         }
