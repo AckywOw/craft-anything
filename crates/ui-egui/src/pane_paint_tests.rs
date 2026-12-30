@@ -103,13 +103,18 @@ impl Frame {
 impl Window {
     /// A project with its side panel filled and a conversation of many lengths, at rest at its end.
     fn new(scale: f32) -> Window {
+        Window::of(scale, 60)
+    }
+
+    /// The same with this many questions, each answered.
+    fn of(scale: f32, questions: usize) -> Window {
         let mut app = crate::demo::app(crate::demo::engine(Mode::Beginner, true));
         crate::demo::fill_project(&mut app);
         app.settings.reduce_motion = ReduceMotion::Off;
         let mut feed = Vec::new();
-        for i in 0..60 {
-            feed.push(FeedItem::User(UserItem::Text(format!("Request {i} {}", "word ".repeat(40 + i)))));
-            feed.push(FeedItem::Agent { text: format!("Answer {i} {}", "word ".repeat(50 + i)), streaming: false });
+        for i in 0..questions {
+            feed.push(FeedItem::User(UserItem::Text(format!("Request {i} {}", "word ".repeat(40 + i % 60)))));
+            feed.push(FeedItem::Agent { text: format!("Answer {i} {}", "word ".repeat(50 + i % 60)), streaming: false });
         }
         app.state.feed = feed.into();
         app.facts.open_questions.clear();
@@ -232,8 +237,29 @@ fn both_panes_are_seen_to_slide_both_ways() {
 #[derive(Clone, Copy, Debug)]
 enum Change {
     Tab(Pane),
-    /// The window's edge is dragged this far a frame.
-    Drag(f32),
+    /// The window's edge is dragged this far at a time, with these numbers of frames from one time
+    /// to the next, over and over: the pointer doesn't move on every frame.
+    Drag(f32, &'static [usize]),
+    /// Selecting messages begins or ends: the column of checkboxes slides in or out.
+    Checks,
+}
+
+/// On how many frames from the start the window's edge can be dragged.
+const DRAGGED: usize = 30;
+
+impl Change {
+    /// Whether it drags the window's edge on frame `i`.
+    fn drags(self, i: usize) -> Option<f32> {
+        let Change::Drag(by, gaps) = self else { return None };
+        let mut at = 0;
+        for gap in gaps.iter().cycle().take_while(|_| i < DRAGGED) {
+            if at >= i {
+                return (at == i).then_some(by);
+            }
+            at += gap;
+        }
+        None
+    }
 }
 
 /// The largest height without a message between the first and the last one in view.
@@ -243,78 +269,125 @@ fn widest_gap(messages: &BTreeMap<String, Words>) -> f32 {
     seen.windows(2).map(|p| p[1].min - p[0].max).fold(0.0, f32::max)
 }
 
-/// While a pane slides or the window's edge is dragged, the conversation is there on every frame:
-/// solid, without a hole, cut where it was cut before, and in its place, which is its end or the
-/// message at the top of the view.
+/// Makes `change` to the window at rest, and looks at the conversation on every frame of it: it is
+/// there, solid, without a hole, cut where it was cut before, and in its place, which is its end or
+/// the message at the top of the view. Egui warns of a page drawn twice on three frames in a row.
+/// Returns on how many frames the whole conversation was laid out, and how many were drawn twice.
+fn stays_in_place(w: &mut Window, change: Change, at_end: bool, case: &str) -> (usize, usize) {
+    let all = w.app.state.feed.len();
+    let rest = w.rest().messages();
+    let view = |m: &BTreeMap<String, Words>| m.values().map(|w| w.clip.y_range()).reduce(|a, b| Rangef::new(a.min.min(b.min), a.max.max(b.max))).unwrap();
+    let in_view = view(&rest);
+    // Its end by the foot of its view: what is under that takes more lines in a narrower window.
+    let ctx = w.ctx.clone();
+    let under = move || in_view.min + ctx.data(|d| d.get_temp::<f32>(egui::Id::unique("project-feed-height"))).unwrap();
+    let place = |m: &BTreeMap<String, Words>| {
+        if at_end {
+            m.values().map(|w| w.seen.bottom()).fold(f32::MIN, f32::max) - under()
+        } else {
+            let first = rest.iter().min_by(|a, b| a.1.top.total_cmp(&b.1.top)).unwrap().0;
+            m.get(first).map_or(f32::NAN, |w| w.top)
+        }
+    };
+    let (gap, was) = (widest_gap(&rest), place(&rest));
+    let (mut twice, mut whole, mut again) = (0, 0, 0);
+    for i in 0..DRAGGED + 40 {
+        if let Some(by) = change.drags(i) {
+            w.size.x += by;
+        }
+        let f = match change {
+            Change::Tab(pane) if i == 0 => w.click_tab(pane),
+            Change::Checks if i == 0 => {
+                crate::selecting::toggle(&mut w.app, &w.ctx);
+                // As with the pointer: a control with the keyboard needs every item.
+                if let Some(id) = w.ctx.memory(|m| m.focused()) {
+                    w.ctx.memory_mut(|m| m.surrender_focus(id));
+                }
+                w.frame()
+            }
+            _ => w.frame(),
+        };
+        let shown = f.messages();
+        for (name, m) in &shown {
+            assert!(m.solid >= 1.0, "{case}, frame {i}: {name} is see-through: {}", m.solid);
+        }
+        let now = place(&shown);
+        assert!((now - was).abs() <= 1.0, "{case}, frame {i}: the conversation went from {was} to {now}");
+        assert!(widest_gap(&shown) <= gap + 1.0, "{case}, frame {i}: a hole of {} where the widest was {gap}", widest_gap(&shown));
+        let cut = view(&shown);
+        assert!(
+            cut.min >= in_view.min - 1.0 && cut.max <= under() + 1.0,
+            "{case}, frame {i}: painted in {cut:?}, the view is from {} to {}",
+            in_view.min,
+            under()
+        );
+        let top = shown.values().map(|m| m.seen.top()).fold(f32::MAX, f32::min);
+        assert!(top <= in_view.min + gap + 1.0, "{case}, frame {i}: nothing over {top}, the view starts at {}", in_view.min);
+        twice = if f.passes > 1 { twice + 1 } else { 0 };
+        assert!(twice < 3, "{case}, frame {i}: the page is drawn twice on {twice} frames in a row");
+        whole += usize::from(f.laid_out >= all);
+        again += usize::from(f.passes > 1);
+    }
+    (whole, again)
+}
+
+/// The conversation stays in place while a pane slides, and while the window's edge is dragged with
+/// a new width on every frame or only on some, and all of it is laid out once, when that is over.
 #[test]
 fn the_conversation_stays_in_view_and_in_place_as_its_width_changes() {
-    let changes = [
-        Change::Tab(Pane::Side),
-        Change::Tab(Pane::Side),
-        Change::Tab(Pane::Sidebar),
-        Change::Tab(Pane::Sidebar),
-        Change::Drag(-7.0),
-        Change::Drag(7.0),
-        Change::Drag(-3.0),
-        Change::Drag(3.0),
-    ];
+    let mut changes = vec![Change::Tab(Pane::Side), Change::Tab(Pane::Side), Change::Tab(Pane::Sidebar), Change::Tab(Pane::Sidebar)];
+    changes.extend([-3.0, 3.0].map(|by| Change::Drag(by, &[1])));
+    for gaps in [&[1][..], &[2], &[3], &[1, 3, 2, 1, 1, 4]] {
+        changes.extend([-7.0, 7.0].map(|by| Change::Drag(by, gaps)));
+    }
     for scale in [1.0, 1.5] {
         for at_end in [true, false] {
             let mut w = Window::new(scale);
             if !at_end {
                 w.scroll_up();
             }
-            for change in changes {
+            for &change in &changes {
                 let case = format!("{change:?}, at its end {at_end}, scale {scale}");
-                let all = w.app.state.feed.len();
-                let rest = w.rest().messages();
-                let view =
-                    |m: &BTreeMap<String, Words>| m.values().map(|w| w.clip.y_range()).reduce(|a, b| Rangef::new(a.min.min(b.min), a.max.max(b.max))).unwrap();
-                let in_view = view(&rest);
-                // Its end by the foot of its view: what is under that takes more lines in a narrower
-                // window.
-                let ctx = w.ctx.clone();
-                let under = move || in_view.min + ctx.data(|d| d.get_temp::<f32>(egui::Id::unique("project-feed-height"))).unwrap();
-                let place = |m: &BTreeMap<String, Words>| {
-                    if at_end {
-                        m.values().map(|w| w.seen.bottom()).fold(f32::MIN, f32::max) - under()
-                    } else {
-                        let first = rest.iter().min_by(|a, b| a.1.top.total_cmp(&b.1.top)).unwrap().0;
-                        m.get(first).map_or(f32::NAN, |w| w.top)
-                    }
-                };
-                let (gap, was) = (widest_gap(&rest), place(&rest));
-                let (mut twice, mut whole) = (0, 0);
-                for i in 0..60 {
-                    let f = match change {
-                        Change::Tab(pane) if i == 0 => w.click_tab(pane),
-                        Change::Drag(by) if i < 20 => {
-                            w.size.x += by;
-                            w.frame()
-                        }
-                        _ => w.frame(),
-                    };
-                    let shown = f.messages();
-                    for (name, m) in &shown {
-                        assert!(m.solid >= 1.0, "{case}, frame {i}: {name} is see-through: {}", m.solid);
-                    }
-                    let now = place(&shown);
-                    assert!((now - was).abs() <= 1.0, "{case}, frame {i}: the conversation went from {was} to {now}");
-                    assert!(widest_gap(&shown) <= gap + 1.0, "{case}, frame {i}: a hole of {} where the widest was {gap}", widest_gap(&shown));
-                    let cut = view(&shown);
-                    assert!(
-                        cut.min >= in_view.min - 1.0 && cut.max <= under() + 1.0,
-                        "{case}, frame {i}: painted in {cut:?}, the view is from {} to {}",
-                        in_view.min,
-                        under()
-                    );
-                    let top = shown.values().map(|m| m.seen.top()).fold(f32::MAX, f32::min);
-                    assert!(top <= in_view.min + gap + 1.0, "{case}, frame {i}: nothing over {top}, the view starts at {}", in_view.min);
-                    twice = if f.passes > 1 { twice + 1 } else { 0 };
-                    assert!(twice < 3, "{case}, frame {i}: the page is drawn twice on {twice} frames in a row");
-                    whole += usize::from(f.laid_out >= all);
-                }
+                let (whole, _) = stays_in_place(&mut w, change, at_end, &case);
                 assert!(whole <= 1, "{case}: the whole conversation was laid out on {whole} frames");
+            }
+        }
+    }
+}
+
+/// With the keyboard on something in the page every message is laid out on every frame, so in a long
+/// conversation each step of a drag moves its end by more than the height of the view.
+#[test]
+fn a_long_conversation_laid_out_whole_stays_in_place_as_its_width_changes() {
+    for at_end in [true, false] {
+        let mut w = Window::of(1.0, 200);
+        if !at_end {
+            w.scroll_up();
+        }
+        // Not in the conversation, which would then hold the message the keyboard is at.
+        w.ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("pane-strip", Pane::Side))));
+        for gaps in [&[1][..], &[2]] {
+            for by in [-5.0, 5.0] {
+                let change = Change::Drag(by, gaps);
+                let case = format!("{change:?}, at its end {at_end}");
+                let (whole, again) = stays_in_place(&mut w, change, at_end, &case);
+                assert!(whole > DRAGGED, "{case}: it is laid out whole: {whole}");
+                assert!(again <= 2, "{case}: drawn twice as the drag begins and ends at most, not on {again} frames");
+            }
+        }
+    }
+}
+
+/// The column of checkboxes makes the messages a little narrower on each frame of its slide. In
+/// these windows some message in view wraps anew on several frames in a row: a high one shows many.
+#[test]
+fn the_conversation_stays_in_place_as_the_checkboxes_slide_in_and_out() {
+    for scale in [1.0, 1.5] {
+        for size in [vec2(1238.0, 1600.0), vec2(1160.0, 1600.0), vec2(1175.0, 820.0)] {
+            let mut w = Window::new(scale);
+            w.size = size;
+            for way in ["in", "out"] {
+                stays_in_place(&mut w, Change::Checks, true, &format!("{way}, {size}, scale {scale}"));
             }
         }
     }

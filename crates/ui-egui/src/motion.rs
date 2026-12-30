@@ -115,6 +115,30 @@ pub fn next_frame(ctx: &Context) {
     ctx.request_repaint();
 }
 
+/// A frame, and its time in the context's seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moment {
+    pub frame: u64,
+    pub time: f64,
+}
+
+/// This frame, the same in each of its passes.
+pub fn moment(ctx: &Context) -> Moment {
+    Moment { frame: ctx.cumulative_frame_nr(), time: ctx.input(|i| i.time) }
+}
+
+/// For how long, in seconds, and for how many frames what a person drags has to stay where it is to
+/// count as left there. A pointer can report less often than frames are drawn, and where frames are
+/// slow the time alone is over in one.
+const STILL: f64 = 0.1;
+const STILL_FRAMES: u64 = 3;
+
+/// Whether what last changed at `last` has kept still since then.
+pub fn keeps_still(ctx: &Context, last: Moment) -> bool {
+    let now = moment(ctx);
+    now.frame >= last.frame + STILL_FRAMES && now.time - last.time >= STILL
+}
+
 /// How far on `id` is, from 0 (off) to 1 (on), easing to `on` over `motion`; going off takes
 /// [`Motion::leaving_secs`].
 pub fn ease(ctx: &Context, id: Id, on: bool, motion: Motion) -> f32 {

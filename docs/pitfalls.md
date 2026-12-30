@@ -2141,3 +2141,9 @@ changes height, egui stores the new end but has painted the old one, so a check 
 drawing found nothing wrong, and the conversation jumped for one frame. The only test had it scrolled
 up. Compare the offset it was painted at (`show_viewport`'s viewport), and test a conversation at its
 end as well as away from it.
+
+**A drag tested with a new width on every frame.** A real pointer reports less often than frames are
+drawn, so a drag has frames without a change. One of those counted as the end of the drag: the whole
+conversation was laid out on it and the page was drawn twice on three frames in a row. What ends
+when something keeps still waits for some frames and some time (`motion::keeps_still`), and a test
+of a drag also changes it on every second frame, every third and irregularly.
