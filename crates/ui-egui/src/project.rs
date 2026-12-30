@@ -1979,13 +1979,19 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         let hold = app.feed_anchor.begin(&ws.root, [left, max_w]) && app.outline.goto.is_none();
         let feed_area = ui.allocate_ui_with_layout(rest, egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_min_height(rest.y);
+            let now = ui.input(|i| i.time);
+            let scrolls = scroll_by > 0.0
+                || ui.input(|i| {
+                    i.pointer.latest_pos().is_some_and(|p| feed_rect.contains(p))
+                        && (i.smooth_scroll_delta().y > 0.0 || (i.any_touches() && i.pointer.delta().y > 0.0))
+                });
+            let end = if app.feed_anchor.scroll_to.is_none() && app.outline.goto.is_none() { app.feed_anchor.end_in(rest.y, scrolls, now) } else { None };
             let area = egui::ScrollArea::vertical()
                 .named(tr("Project feed"))
                 .min_scrolled_height(0.0)
                 .max_height(rest.y)
                 .auto_shrink([false, false])
-                .stick_to_bottom(!hold);
-            let end = if app.feed_anchor.scroll_to.is_none() && app.outline.goto.is_none() { app.feed_anchor.end_in(rest.y) } else { None };
+                .stick_to_bottom(!hold && !app.feed_anchor.leaves(now));
             match app.feed_anchor.scroll_to.take().or(end) {
                 Some(y) => area.vertical_scroll_offset(y),
                 None => area,
@@ -2614,7 +2620,12 @@ pub(crate) struct FeedAnchor {
     /// How tall all of it was when it was last drawn, and the height it had to show in.
     tall: f32,
     view: f32,
+    /// Until when the person's last scroll up is easing, in the context's time.
+    leaving: f64,
 }
+
+/// How long a scroll by key or wheel can ease on, in seconds: egui's longest.
+const SCROLL_EASES: f64 = 0.3;
 
 impl FeedAnchor {
     /// Before the conversation of `root` is drawn in `room` (see [`FeedAnchor::room`]): whether an
@@ -2634,16 +2645,32 @@ impl FeedAnchor {
     /// Before the conversation is drawn `view` high: where its end is then, if it was at its end and
     /// the height changed. A scroll area that keeps to its end goes there a frame late, and the end
     /// would trail what moves under it ("Needs you" as something in it opens or folds).
-    fn end_in(&mut self, view: f32) -> Option<f32> {
+    /// `scrolls`: the person scrolls it up on this frame, which wins.
+    fn end_in(&mut self, view: f32, scrolls: bool, now: f64) -> Option<f32> {
         let changed = self.view != view;
         self.view = view;
-        let keep = changed && self.ended && !self.holding && self.tall > 0.0;
+        // The scroll eases, so it is still at its end on the first frames.
+        if scrolls {
+            (self.leaving, self.follow) = (now + SCROLL_EASES, false);
+        }
+        let keep = changed && self.ended && !self.leaves(now) && !self.holding && self.tall > 0.0;
         keep.then(|| {
             // What is said meanwhile is followed too.
             self.follow = true;
             self.offset = (self.tall - view).max(0.0);
             self.offset
         })
+    }
+
+    /// The person's scroll up from its end is on its way: nothing holds the conversation there, also
+    /// when the end comes up to meet it.
+    fn leaves(&self, now: f64) -> bool {
+        now < self.leaving
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ended(&self) -> bool {
+        self.ended
     }
 
     /// Scrolls the conversation to `y` the next time it is drawn.

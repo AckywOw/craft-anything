@@ -1634,6 +1634,11 @@ frame, the prompt box still jumped, and egui wrote a warning over the page. A di
 layout that changed once. Work out the size at rest on the first frame, go there with
 `motion::size`, and clip what is drawn. `discard_tests` counts the frames in a row drawn twice.
 
+**A frame painted apart from its content.** egui fades a scroll area into the fill of the nearest
+frame around it, so with that frame made transparent "Needs you" faded into the page's colour, a
+dark band across the choices. Put the fill on the `Ui` with `ui_stack_info`, and look at a render
+where the content overflows.
+
 ## Agent tooling
 
 **A tool that loosens what the person allows took any caller's word.** `project_approvals_set`

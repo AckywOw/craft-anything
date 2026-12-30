@@ -664,6 +664,8 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
         egui::UiBuilder::new()
             .max_rect(Rect::from_min_size(top + Vec2::new(0.0, lift), Vec2::new(width, max_height)))
             .layout(egui::Layout::top_down(egui::Align::Min))
+            // What scrolls in it fades into this, the fill that [`cut_at`] paints under it.
+            .ui_stack_info(egui::UiStackInfo::new(egui::UiKind::Frame).with_frame(egui::Frame::new().fill(t.raised)))
             .accessibility_role(egui::accesskit::Role::Group)
             .accessibility_label(tr("Needs you"))
     };
@@ -905,11 +907,12 @@ fn clear(frame: egui::Frame) -> egui::Frame {
 }
 
 /// Paints `frame` as tall as `area`, what the region takes on this frame, `lift` under its place,
-/// and cuts what `ui` draws on it at its lower edge.
+/// and cuts what `ui` draws on it at its lower edge. Its shadow falls under the region.
 fn cut_at(ui: &mut Ui, frame: &egui::Frame, area: Rect, lift: f32) {
-    ui.set_clip_rect(ui.clip_rect().intersect(area));
     let content = area.translate(Vec2::new(0.0, lift)) - frame.total_margin();
-    ui.painter().add(frame.paint(content));
+    let shadowed = area.with_max_y(area.bottom() + frame.shadow.margin().bottom.max(0.0));
+    ui.painter().with_clip_rect(ui.clip_rect().intersect(shadowed)).add(frame.paint(content));
+    ui.set_clip_rect(ui.clip_rect().intersect(area));
     let bottom = area.bottom() + lift - frame.stroke.width;
     ui.set_clip_rect(ui.clip_rect().intersect(Rect::everything_above(bottom)));
 }
@@ -926,18 +929,24 @@ fn bring_focus_into_view(ui: &mut Ui) -> bool {
 }
 
 /// Keeps `head` at the top of the area it scrolls in while what it opened unfolds under it, so the
-/// person sees what they opened. `opened`: this frame's press opened it; `openness`: how far it is.
-fn follow_unfolding(ui: &Ui, head: Rect, id: egui::Id, opened: bool, openness: f32) {
+/// person sees what they opened. `open`: whether it is, and how far; `pressed`: on this frame, which
+/// opened it if it is open. `gap`: the item gap of what scrolls.
+fn follow_unfolding(ui: &Ui, head: Rect, id: egui::Id, open: (bool, f32), pressed: bool, gap: f32) {
     let id = id.with("unfolding");
-    if opened {
+    let (open, openness) = open;
+    if !open {
+        // Also when it is folded again on its way.
+        ui.data_mut(|d| d.remove::<bool>(id));
+        return;
+    }
+    if pressed {
         ui.data_mut(|d| d.insert_temp(id, true));
     }
     if ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
-        // At the very top: egui keeps an item gap over it, which an entry as tall as the region's
-        // room has none of.
-        let gap = Vec2::new(0.0, ui.spacing().item_spacing.y);
-        ui.scroll_to_rect(head.translate(gap), Some(egui::Align::TOP));
-        if !opened && openness >= 1.0 {
+        // At the very top: egui keeps that gap over it, which an entry as tall as the region's room
+        // has none of.
+        ui.scroll_to_rect(head.translate(Vec2::new(0.0, gap)), Some(egui::Align::TOP));
+        if !pressed && openness >= 1.0 {
             ui.data_mut(|d| d.remove::<bool>(id));
         }
     }
@@ -993,6 +1002,8 @@ fn entry(ui: &mut Ui, root: &std::path::Path, p: &Pending, asked: Asked, e: Entr
     let EntryState { place, focus, sending, draft, cuts, room, tight, width, reached } = e;
     let first = place == 0;
     let grown = cuts.grow;
+    // The region's, which scrolls it: its own is slimmer when it is tight.
+    let gap = ui.spacing().item_spacing.y;
     if tight {
         ui.spacing_mut().item_spacing.y = theme::space::XXS;
     }
@@ -1020,7 +1031,7 @@ fn entry(ui: &mut Ui, root: &std::path::Path, p: &Pending, asked: Asked, e: Entr
         ui.data_mut(|d| d.insert_temp(open_id, !open));
     }
     let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(first);
-    follow_unfolding(ui, head.rect, open_id, open && (head.clicked() || focus), openness(ui.ctx(), open_id, open));
+    follow_unfolding(ui, head.rect, open_id, (open, openness(ui.ctx(), open_id, open)), head.clicked() || focus, gap);
     let mut out = None;
     // The height the part that scrolls has once nothing moves.
     let mut scrolling: Option<f32> = None;
@@ -1218,7 +1229,7 @@ fn what_is_asked(ui: &mut Ui, p: &Pending, asked: Asked, w: Words, t: &Tokens) -
             widgets::focus_ring(ui, head, head.rect);
             let name = trf("Details: {request}", &[("request", w.title)]);
             ui.ctx().accesskit_node_builder(head.id, |n| n.set_label(name));
-            follow_unfolding(ui, head.rect, head.id, head.clicked() && header.openness < 0.5, header.openness);
+            follow_unfolding(ui, head.rect, head.id, (open, header.openness), head.clicked(), ui.spacing().item_spacing.y);
             details = Some((head.id, grow));
         }
     }
@@ -1714,7 +1725,8 @@ fn plan_line(ui: &mut Ui, root: &std::path::Path, p: &Plan, most: f32, cuts: &mu
     let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
     cuts.push(line.response.rect.bottom());
     if most.is_infinite() {
-        follow_unfolding(ui, line.response.rect, open_id, open && line.inner.clicked(), openness(ui.ctx(), open_id, open));
+        let how = (open, openness(ui.ctx(), open_id, open));
+        follow_unfolding(ui, line.response.rect, open_id, how, line.inner.clicked(), ui.spacing().item_spacing.y);
     }
     cuts.fold(ui, open_id, open, |ui, cuts| {
         ui.add_space(theme::space::XS);
@@ -2642,6 +2654,106 @@ pub(crate) mod page_tests {
                         check(&h, "with the keyboard on a choice");
                     }
                     assert_eq!(sent(h.state()), 0, "{case}: nothing is answered on the way");
+                }
+            }
+        }
+    }
+
+    /// Opened by keyboard, a later approval's title and choices are whole inside the region too,
+    /// clear of its margins, at rest: in the smallest window, at 100% and 200%.
+    #[test]
+    fn a_later_approvals_choices_show_whole_once_it_is_open() {
+        for zoom in [1.0, 2.0] {
+            for (title, detail, action) in long_requests() {
+                let case = format!("{title} at {zoom}x");
+                let choices: &[&str] =
+                    if action.is_some() { &["Allow once", "Always for this project", "Don't allow"] } else { &["Allow once", "Don't allow"] };
+                let mut h = page((760.0, 520.0), zoom, Mode::Beginner, move |a| {
+                    a.facts.open_questions.clear();
+                    let mut later = request("later", title, "", u64::MAX);
+                    (later.detail, later.action) = (detail, action.map(Into::into));
+                    a.state.feed.push(ask(later));
+                });
+                // From the first one's title past its choices to the next title.
+                h.get_by(|n| n.role() == Role::DisclosureTriangle && n.label().is_some_and(|l| l.starts_with("Run a command? curl"))).focus();
+                h.run_steps(4);
+                for _ in 0..12 {
+                    h.key_press(egui::Key::Tab);
+                    h.run_steps(4);
+                    if h.query_all_by(|n| n.is_focused() && n.role() == Role::DisclosureTriangle).count() == 1 {
+                        break;
+                    }
+                }
+                let opened = focused_label(&h);
+                h.key_press(egui::Key::Enter);
+                h.run_steps(40);
+                let region = h.get_by_role_and_label(Role::Group, NAME).rect().shrink2(egui::vec2(0.0, margins(true) / 2.0 - 0.5));
+                let head = h.query_all_by(|n| n.is_focused()).next().map(|n| n.rect());
+                assert!(head.is_some_and(|r| region.contains_rect(r)), "{case}: the title of {opened:?}, {head:?}, in {region:?}");
+                for choice in choices {
+                    // The first approval's are over it, scrolled away.
+                    let last = h.query_all_by_label(choice).map(|n| n.rect()).max_by(|a, b| a.top().total_cmp(&b.top()));
+                    assert!(last.is_some_and(|r| region.contains_rect(r)), "{case}: {choice} of {opened:?} at {last:?} in {region:?}");
+                }
+            }
+        }
+    }
+
+    /// Where more is under the region's edge its words fade into the region's own colour, not into
+    /// the page behind it: with requests waiting, in what a long one asks, and with only open
+    /// questions.
+    #[test]
+    fn what_scrolls_in_the_region_fades_into_its_own_colour() {
+        type Setup = fn(&mut CraftApp);
+        let cases: [(&str, (f32, f32), Setup); 3] = [
+            ("more than fits", (760.0, 520.0), |_| {}),
+            ("a long request", (1280.0, 820.0), |a| {
+                let [_, _, (title, detail, action)] = long_requests();
+                asking(a, title, &detail, action);
+            }),
+            ("only questions", (1280.0, 820.0), |a| {
+                answer_all(a);
+                a.facts.open_questions = (1..=11).map(|i| format!("Topic {i}?")).collect();
+            }),
+        ];
+        for (name, size, setup) in cases {
+            for light in [false, true] {
+                let mut h = page(size, 1.0, Mode::Beginner, move |a| {
+                    setup(a);
+                    if light {
+                        a.settings.theme = "studio-light".into();
+                    }
+                });
+                if name == "only questions" {
+                    open_the_open_questions(&mut h);
+                }
+                h.run_steps(20);
+                let region = h.get_by_role_and_label(Role::Group, NAME).rect();
+                let t = Tokens::get(&h.ctx);
+                let fades: Vec<Color32> = h
+                    .output()
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Mesh(m) if m.vertices.len() == 4 && region.contains_rect(m.calc_bounds()) => {
+                            let strongest = m.vertices.iter().map(|v| v.color).max_by_key(Color32::a)?;
+                            (m.vertices.iter().any(|v| v.color == Color32::TRANSPARENT) && strongest.a() > 60).then_some(strongest)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert!(!fades.is_empty(), "{name}, light {light}: something fades in {region:?}");
+                for fade in fades {
+                    let off = |from: Color32| {
+                        let at = from.gamma_multiply_u8(fade.a());
+                        [(at.r(), fade.r()), (at.g(), fade.g()), (at.b(), fade.b())].map(|(a, b)| u32::from(a.abs_diff(b))).iter().sum::<u32>()
+                    };
+                    assert!(
+                        off(t.raised) < off(t.canvas),
+                        "{name}, light {light}: {fade:?} is nearer to the page {:?} than to the region {:?}",
+                        t.canvas,
+                        t.raised
+                    );
                 }
             }
         }

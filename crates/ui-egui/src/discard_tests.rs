@@ -174,6 +174,72 @@ fn what_opens_in_needs_you_moves_the_page_without_drawing_it_twice() {
     }
 }
 
+/// Turns the wheel up a little with the pointer `at`.
+fn wheel_up(h: &mut App, at: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(at));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 60.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+}
+
+/// What opens in "Needs you" is kept in view only while it opens: folded again before it was open,
+/// the region stays where the person scrolls it.
+#[test]
+fn what_was_opened_and_folded_at_once_does_not_hold_the_region() {
+    let later: Setup = |a| file_change(a, u64::MAX);
+    let mut held = Vec::new();
+    for (line, setup) in [("Change a file outside the project? ", later), ("Plan: ", with_plan)] {
+        let (mut h, _) = page((760.0, 520.0), false, setup);
+        go_to(&mut h, line);
+        for _ in 0..2 {
+            enter(&mut h);
+            h.run_steps(3);
+        }
+        h.run_steps(60);
+        let head = |h: &App| h.get_by(|n| n.role() == Role::DisclosureTriangle && n.label().is_some_and(|l| l.starts_with(line))).rect().top();
+        let before = head(&h);
+        let region = h.get_by_role_and_label(Role::Group, "Needs you").rect();
+        wheel_up(&mut h, region.center());
+        h.run_steps(60);
+        if head(&h) < before + 10.0 {
+            held.push((line, before, head(&h)));
+        }
+    }
+    assert!(held.is_empty(), "the wheel scrolls the region and it stays there: {held:?}");
+}
+
+/// Scrolled up from its end while "Needs you" opens or folds under it, the conversation goes where
+/// the person sends it, not back to its end.
+#[test]
+fn a_scroll_away_from_the_end_wins_over_needs_you_opening() {
+    for fold in [false, true] {
+        for wheel in [false, true] {
+            let case = format!("fold {fold}, wheel {wheel}");
+            let (mut h, _) = page((1280.0, 820.0), false, |a| questions(a, 3));
+            go_to(&mut h, "3 open questions");
+            if fold {
+                enter(&mut h);
+                h.run_steps(60);
+            }
+            assert!(h.state().feed_anchor.ended(), "{case}: it starts at its end");
+            enter(&mut h);
+            h.run_steps(2);
+            if wheel {
+                wheel_up(&mut h, egui::pos2(600.0, 250.0));
+            } else {
+                h.ctx.memory_mut(|m| m.request_focus(crate::keys::feed_id()));
+                h.event(egui::Event::Key { key: egui::Key::PageUp, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+            }
+            h.run_steps(60);
+            assert!(!h.state().feed_anchor.ended(), "{case}: it is scrolled away from its end");
+        }
+    }
+}
+
 /// The other things that move on the project page: panes, the column of checkboxes, a run of work,
 /// a prompt box growing, and "Needs you" arriving.
 #[test]
