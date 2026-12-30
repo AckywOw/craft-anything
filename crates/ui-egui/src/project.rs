@@ -1987,6 +1987,8 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         let anchor = &app.feed_anchor;
         let overdraw = (anchor.reflows(frame) && anchor.keeps_changing && !checks.moving()) || anchor.redrawn.is_some_and(|last| frame <= last + 1);
         let tall = anchor.tall;
+        // One message can be many times as tall as a low view, and change by more than that.
+        let shown: f32 = anchor.spans.iter().filter(|s| s.max > anchor.offset && s.min < anchor.offset + anchor.view).map(|s| s.span()).sum();
         let layer = ui.layer_id();
         // It keeps to its end, unless the person or something they chose goes elsewhere.
         let mut keeps_end = !hold && app.feed_anchor.ended && app.outline.goto.is_none() && !jump && scroll_by <= 0.0;
@@ -2023,7 +2025,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                     // All of it is laid out anyway, and all of its heights change at once: in a long
                     // conversation its end can go anywhere.
                     true if needs_whole_feed(ui) => rest.y + tall,
-                    true => rest.y,
+                    true => rest.y.max(shown),
                     false => 0.0,
                 };
                 ui.set_clip_rect(clip.expand2(Vec2::new(0.0, spare)));
@@ -2075,6 +2077,8 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             }
         } else if painted.spare > 0.0 {
             painted.shift(ui.ctx(), layer, 0.0);
+            // What was painted out of view takes clicks there until a frame without it.
+            crate::motion::next_frame(ui.ctx());
         }
         crate::widgets::focus_ring(ui, &feed_pane, view.shrink(1.0));
         crate::keys::region(app, crate::keys::Region::Feed, view);
@@ -2714,6 +2718,8 @@ pub(crate) struct FeedAnchor {
     /// How tall all of it was when it was last drawn, and the height it had to show in.
     tall: f32,
     view: f32,
+    /// From where to where in the conversation each item drawn then was.
+    spans: Vec<egui::Rangef>,
     /// Until when the person's last scroll up is easing, in the context's time.
     leaving: f64,
 }
@@ -3004,6 +3010,7 @@ fn draw_items(
         app.outline.goto = None;
     }
     app.outline.top = pass.top.map(|i| (ws.root.clone(), i));
+    app.feed_anchor.spans = pass.drawn.iter().map(|(_, r)| egui::Rangef::new(r.top() - top, r.bottom() - top)).collect();
     note_focused_item(app, ctx, ws, items, &pass.drawn, ui.layer_id(), view);
     let place = |id: &FeedId| items.position(id).and_then(|i| pass.drawn.iter().find(|(drawn, _)| *drawn == i)).map(|(_, r)| r.top() - top);
     let kept = app.feed_anchor.at.as_ref().and_then(|(id, _)| place(id));

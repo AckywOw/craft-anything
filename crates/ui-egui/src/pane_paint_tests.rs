@@ -35,6 +35,8 @@ struct Frame {
     /// How many of the conversation's items were laid out for it, and in how many passes.
     laid_out: usize,
     passes: usize,
+    /// It asked for the next frame at once.
+    more: bool,
 }
 
 /// A message's words as painted: the part of them in view, their top, and how solid they are.
@@ -140,7 +142,18 @@ impl Window {
         out.textures_delta.clear();
         let mut shapes = Vec::new();
         out.shapes.into_iter().for_each(|c| flat(c.clip_rect, c.shape, &mut shapes));
-        Frame { shapes, laid_out: items_laid_out() - before, passes: out.platform_output.num_completed_passes }
+        let more = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay.is_zero();
+        Frame { shapes, laid_out: items_laid_out() - before, passes: out.platform_output.num_completed_passes, more }
+    }
+
+    /// Where each widget takes clicks after the last frame drawn.
+    fn takes_clicks(&self) -> Vec<(egui::Id, Rect)> {
+        self.ctx.viewport(|v| {
+            let all = v.prev_pass.widgets.layers().flat_map(|(_, widgets)| widgets);
+            let mut all: Vec<_> = all.filter(|w| w.sense.senses_click() && w.interact_rect.is_positive()).map(|w| (w.id, w.interact_rect)).collect();
+            all.sort_by_key(|(id, _)| id.value());
+            all
+        })
     }
 
     fn frame(&mut self) -> Frame {
@@ -244,15 +257,17 @@ enum Change {
     Checks,
 }
 
-/// On how many frames from the start the window's edge can be dragged.
+/// On how many frames from the start the window's edge can be dragged, and how far at most.
 const DRAGGED: usize = 30;
+const FARTHEST: f32 = 240.0;
 
 impl Change {
     /// Whether it drags the window's edge on frame `i`.
     fn drags(self, i: usize) -> Option<f32> {
         let Change::Drag(by, gaps) = self else { return None };
         let mut at = 0;
-        for gap in gaps.iter().cycle().take_while(|_| i < DRAGGED) {
+        let times = (FARTHEST / by.abs()) as usize;
+        for gap in gaps.iter().cycle().take(times).take_while(|_| i < DRAGGED) {
             if at >= i {
                 return (at == i).then_some(by);
             }
@@ -384,11 +399,75 @@ fn a_long_conversation_laid_out_whole_stays_in_place_as_its_width_changes() {
 fn the_conversation_stays_in_place_as_the_checkboxes_slide_in_and_out() {
     for scale in [1.0, 1.5] {
         for size in [vec2(1238.0, 1600.0), vec2(1160.0, 1600.0), vec2(1175.0, 820.0)] {
-            let mut w = Window::new(scale);
-            w.size = size;
-            for way in ["in", "out"] {
-                stays_in_place(&mut w, Change::Checks, true, &format!("{way}, {size}, scale {scale}"));
+            for at_end in [true, false] {
+                let mut w = Window::new(scale);
+                w.size = size;
+                if !at_end {
+                    w.scroll_up();
+                }
+                for way in ["in", "out"] {
+                    stays_in_place(&mut w, Change::Checks, at_end, &format!("{way}, {size}, at its end {at_end}, scale {scale}"));
+                }
             }
+        }
+    }
+}
+
+/// In a low window one long message is many times as tall as the conversation's view, and each step
+/// of a fast drag changes its height by more than that view.
+#[test]
+fn a_long_message_in_a_low_window_stays_at_its_end_in_a_fast_drag() {
+    let mut w = Window::new(1.0);
+    // A builder's long answer is cut until "Show more" is pressed; a person's message never is.
+    w.app.state.feed.push(FeedItem::User(UserItem::Text(format!("Request last {}", "word ".repeat(1500)))));
+    w.click_tab(Pane::Side);
+    w.rest();
+    w.click_tab(Pane::Sidebar);
+    w.size = vec2(760.0, 400.0);
+    w.rest();
+    for gaps in [&[1][..], &[2]] {
+        for by in [-40.0, 40.0] {
+            let change = Change::Drag(by, gaps);
+            stays_in_place(&mut w, change, true, &format!("{change:?}"));
+        }
+    }
+}
+
+/// A conversation that fits its view has nowhere to go: it is drawn once on each frame. Not dragged
+/// so far that the panel beside it needs more lines.
+#[test]
+fn a_short_conversation_stays_in_place_as_its_width_changes() {
+    let mut w = Window::of(1.0, 1);
+    for gaps in [&[1][..], &[2]] {
+        for by in [-2.0, 2.0] {
+            let change = Change::Drag(by, gaps);
+            let (_, again) = stays_in_place(&mut w, change, false, &format!("{change:?}"));
+            assert_eq!(again, 0, "{change:?}: nothing is drawn twice");
+        }
+    }
+}
+
+/// While the width changes, messages just out of view take clicks where the project's bar is. Once
+/// it keeps still, and with no input to draw another frame, that is over.
+#[test]
+fn clicks_go_where_they_belong_on_the_last_frame_after_a_drag() {
+    for by in [-7.0, 7.0] {
+        for at_end in [true, false] {
+            let mut w = Window::new(1.0);
+            if !at_end {
+                w.scroll_up();
+            }
+            for _ in 0..10 {
+                w.size.x += by;
+                w.frame();
+            }
+            let drawn = (0..100).take_while(|_| w.frame().more).count();
+            assert!(drawn < 100, "{by}, at its end {at_end}: it goes on drawing");
+            let last = w.takes_clicks();
+            w.rest();
+            let rest = w.takes_clicks();
+            let wrong: Vec<_> = last.iter().filter(|l| !rest.contains(l)).collect();
+            assert!(wrong.is_empty(), "{by}, at its end {at_end}: after {drawn} frames these take clicks where they don't once it is at rest: {wrong:?}");
         }
     }
 }
