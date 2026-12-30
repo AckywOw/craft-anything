@@ -1907,7 +1907,19 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // what a waiting request needs to be answered.
         let kept = if pending.is_empty() && !tight { 0.0 } else { region_need.usual.min(region_cap) };
         let text_limit = room_for_feed_and_composer - min_feed - kept - (comp_h - text_h);
-        let region_h = if !has_region { 0.0 } else { ui.data(|d| d.get_temp::<f32>(region_id)).unwrap_or(region_cap).min(region_cap) + region_gap };
+        // While something in it opens or folds it goes to its new height a step a frame, and the
+        // feed gives way as it goes: one layout for each step, known before the feed is drawn.
+        let region_slide = region_id.with("slide");
+        let mut region_moves = false;
+        let region_h = match ui.data(|d| d.get_temp::<f32>(region_id)) {
+            _ if !has_region => 0.0,
+            None => region_cap,
+            Some(to) => {
+                let h = crate::motion::size(ui.ctx(), region_slide, to, crate::motion::Motion::Fold);
+                region_moves = h != to;
+                (if h == to { h } else { egui::emath::GuiRounding::round_ui(h) }).min(region_cap)
+            }
+        } + region_gap;
         // The plan is one line there while a request waits, or while there's no height for it over
         // the prompt box; else it stays pinned.
         let plan_in_region = (!pending.is_empty() || tight) && region_cap > 0.0;
@@ -1967,13 +1979,20 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         let hold = app.feed_anchor.begin(&ws.root, [left, max_w]) && app.outline.goto.is_none();
         let feed_area = ui.allocate_ui_with_layout(rest, egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_min_height(rest.y);
+            let now = ui.input(|i| i.time);
+            let scrolls = scroll_by > 0.0
+                || ui.input(|i| {
+                    i.pointer.latest_pos().is_some_and(|p| feed_rect.contains(p))
+                        && (i.smooth_scroll_delta().y > 0.0 || (i.any_touches() && i.pointer.delta().y > 0.0))
+                });
+            let end = if app.feed_anchor.scroll_to.is_none() && app.outline.goto.is_none() { app.feed_anchor.end_in(rest.y, scrolls, now) } else { None };
             let area = egui::ScrollArea::vertical()
                 .named(tr("Project feed"))
                 .min_scrolled_height(0.0)
                 .max_height(rest.y)
                 .auto_shrink([false, false])
-                .stick_to_bottom(!hold);
-            match app.feed_anchor.scroll_to.take() {
+                .stick_to_bottom(!hold && !app.feed_anchor.leaves(now));
+            match app.feed_anchor.scroll_to.take().or(end) {
                 Some(y) => area.vertical_scroll_offset(y),
                 None => area,
             }
@@ -2000,6 +2019,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // is around it gives way: drawn again from there before this frame is shown.
         let moved = app.feed_anchor.take_moved();
         let most = (feed_area.inner.content_size.y - view.height()).max(0.0);
+        app.feed_anchor.tall = feed_area.inner.content_size.y;
         let back = app.feed_anchor.scrolled(feed_area.inner.state.clamped_offset().y, most);
         if hold && moved.abs() > 0.1 {
             app.feed_anchor.send((feed_area.inner.inner + moved).clamp(0.0, most));
@@ -2072,6 +2092,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                             queued: queued_shown.then(|| crate::needs_you::Queued { items: &queued, held, box_full, changing, error: queued_error.as_deref() }),
                             plan: steps.as_deref().filter(|_| plan_in_region).map(|steps| crate::needs_you::Plan { steps, running }),
                             max_height: region_cap,
+                            height: region_h - region_gap,
                             sending: &sending,
                             effects: &effects,
                             drafts,
@@ -2084,9 +2105,18 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             let out = region_drawn.inner;
             let before = ui.data(|d| d.get_temp::<f32>(region_id));
             if before.is_none_or(|h| (h - out.height).abs() > 0.5) {
-                ui.ctx().request_discard("what needs the person changed height");
+                ui.data_mut(|d| d.insert_temp(region_id, out.height));
+                if before.is_none() || out.arriving {
+                    crate::motion::place(ui.ctx(), region_slide, out.height);
+                }
+                // Drawn again once, to set out with what opens in it; sent elsewhere on its way it
+                // turns there on the next frame.
+                if region_moves {
+                    crate::motion::next_frame(ui.ctx());
+                } else {
+                    ui.ctx().request_discard("what needs the person changed height");
+                }
             }
-            ui.data_mut(|d| d.insert_temp(region_id, out.height));
             ui.add_space(composer_gap);
             if let Some((id, answer, shown)) = out.answer {
                 app.answer_request(&id, answer, shown);
@@ -2587,7 +2617,15 @@ pub(crate) struct FeedAnchor {
     /// It was at its end when its width began to change, and nobody has scrolled it since: it goes
     /// back there, or a build's next words would come in out of view.
     follow: bool,
+    /// How tall all of it was when it was last drawn, and the height it had to show in.
+    tall: f32,
+    view: f32,
+    /// Until when the person's last scroll up is easing, in the context's time.
+    leaving: f64,
 }
+
+/// How long a scroll by key or wheel can ease on, in seconds: egui's longest.
+const SCROLL_EASES: f64 = 0.3;
 
 impl FeedAnchor {
     /// Before the conversation of `root` is drawn in `room` (see [`FeedAnchor::room`]): whether an
@@ -2602,6 +2640,37 @@ impl FeedAnchor {
         }
         self.room = room;
         self.holding && self.at.is_some()
+    }
+
+    /// Before the conversation is drawn `view` high: where its end is then, if it was at its end and
+    /// the height changed. A scroll area that keeps to its end goes there a frame late, and the end
+    /// would trail what moves under it ("Needs you" as something in it opens or folds).
+    /// `scrolls`: the person scrolls it up on this frame, which wins.
+    fn end_in(&mut self, view: f32, scrolls: bool, now: f64) -> Option<f32> {
+        let changed = self.view != view;
+        self.view = view;
+        // The scroll eases, so it is still at its end on the first frames.
+        if scrolls {
+            (self.leaving, self.follow) = (now + SCROLL_EASES, false);
+        }
+        let keep = changed && self.ended && !self.leaves(now) && !self.holding && self.tall > 0.0;
+        keep.then(|| {
+            // What is said meanwhile is followed too.
+            self.follow = true;
+            self.offset = (self.tall - view).max(0.0);
+            self.offset
+        })
+    }
+
+    /// The person's scroll up from its end is on its way: nothing holds the conversation there, also
+    /// when the end comes up to meet it.
+    fn leaves(&self, now: f64) -> bool {
+        now < self.leaving
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ended(&self) -> bool {
+        self.ended
     }
 
     /// Scrolls the conversation to `y` the next time it is drawn.

@@ -518,8 +518,10 @@ pub struct Out {
     pub fold_plan: bool,
     /// What was pressed on the queued requests.
     pub queued: QueuedOut,
-    /// The height the region took, frame and all.
+    /// The height the region needs once nothing in it moves, frame and all.
     pub height: f32,
+    /// It is arriving: it takes that height at once, and what is drawn slides up into it.
+    pub arriving: bool,
 }
 
 /// The requests lined up for after the build (`crate::follow_ups`), as the region shows them.
@@ -562,6 +564,9 @@ pub struct Region<'a> {
     pub plan: Option<Plan<'a>>,
     /// The most it may take, frame and all.
     pub max_height: f32,
+    /// What it takes on this frame, frame and all: on its way to [`Out::height`] while something in
+    /// it opens or folds.
+    pub height: f32,
     /// Whether an answer (by request id) is on its way.
     pub sending: &'a dyn Fn(&str) -> bool,
     /// A registered tool's declared effects, by id.
@@ -570,11 +575,85 @@ pub struct Region<'a> {
     pub drafts: &'a mut std::collections::BTreeMap<String, String>,
 }
 
+/// Where what the region holds ends whole, once nothing in it moves. What opens or folds in it is
+/// measured on its first frame at the height it will have, so the page is laid out for that once
+/// and not again on every frame of the way there.
+#[derive(Default)]
+struct Ends {
+    at: Vec<f32>,
+    /// How much further down what comes next will be than it is drawn now.
+    grow: f32,
+}
+
+impl Ends {
+    /// A row ends at `y`, as drawn now.
+    fn push(&mut self, y: f32) {
+        self.at.push(y + self.grow);
+    }
+
+    /// Shows `add` as far as `id` is open ([`openness`]): laid out whole and cut where it has got
+    /// to, with its ends as they will be, none of one that folds.
+    fn fold(&mut self, ui: &mut Ui, id: egui::Id, open: bool, add: impl FnOnce(&mut Ui, &mut Ends)) {
+        let t = openness(ui.ctx(), id, open);
+        if t <= 0.0 {
+            return;
+        }
+        let (grow, known) = (self.grow, self.at.len());
+        // The gap over it opens with it.
+        let (above, room) = (ui.min_rect().bottom(), ui.available_rect_before_wrap());
+        let reached = |height: f32| egui::emath::GuiRounding::round_ui(above + (room.top() - above + height) * t);
+        // How tall it is, from the frame before: what is under it isn't drawn over.
+        let kept = id.with("height");
+        let height = ui.data(|d| d.get_temp::<f32>(kept)).unwrap_or(0.0);
+        let mut body = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(egui::Layout::top_down(egui::Align::Min)));
+        if t < 1.0 {
+            body.set_clip_rect(ui.clip_rect().intersect(Rect::everything_above(reached(height))));
+        }
+        add(&mut body, self);
+        let height = body.min_rect().height();
+        ui.data_mut(|d| d.insert_temp(kept, height));
+        let now = reached(height);
+        ui.advance_cursor_after_rect(Rect::from_min_max(egui::pos2(room.left(), above.min(now)), egui::pos2(room.right(), now)));
+        let end = if open {
+            body.min_rect().bottom() + self.grow
+        } else {
+            self.at.truncate(known);
+            above + grow
+        };
+        self.grow = end - ui.min_rect().bottom();
+    }
+}
+
+/// How far open what `id` opens and folds in the region is, from 0 to 1.
+fn openness(ctx: &egui::Context, id: egui::Id, open: bool) -> f32 {
+    motion::ease(ctx, id.with("fold"), open, Motion::Fold)
+}
+
+/// Draws `add`, a part of the region that scrolls by itself, with `height` for it wherever it is.
+/// Inside another scroll area egui gives it what is left of that one's view, so it would change
+/// height as the region does.
+fn with_height<R>(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let place = ui.available_rect_before_wrap();
+    let place = Rect::from_min_size(place.min, Vec2::new(place.width(), height));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(place), add).inner
+}
+
+/// The end of the last whole row that `room` holds, one of `ends`, for content `full` tall; `room`
+/// when all of it fits. Never a line alone when more is under it: a row taller than the room shows
+/// in part instead.
+fn whole_rows(ends: impl Iterator<Item = f32>, full: f32, room: f32) -> f32 {
+    let least = theme::ControlSize::Small.height() * 2.0;
+    let last = if full > room + 0.5 { ends.filter(|h| *h >= least && *h <= room + 0.5).fold(0.0_f32, f32::max).min(room) } else { 0.0 };
+    if last > 0.0 { last } else { room }
+}
+
 /// The region, as tall as what it holds and at most `max_height`. With a request waiting it's a
 /// framed box whose content slides up once when it arrives ([`Motion::Tray`]); with only open
-/// questions it is one quiet line, which opens in place.
+/// questions it is one quiet line, which opens in place. While something in it opens or folds, what
+/// it holds is laid out in all the room it will have, and only what is drawn is cut at the height
+/// it takes on that frame.
 pub fn region(ui: &mut Ui, r: Region) -> Out {
-    let Region { root, pending, open_questions, suggestions, queued, plan, max_height, sending, effects, drafts } = r;
+    let Region { root, pending, open_questions, suggestions, queued, plan, max_height, height, sending, effects, drafts } = r;
     let ctx = ui.ctx().clone();
     let t = Tokens::get(&ctx);
     let mut out = Out::default();
@@ -585,6 +664,8 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
         egui::UiBuilder::new()
             .max_rect(Rect::from_min_size(top + Vec2::new(0.0, lift), Vec2::new(width, max_height)))
             .layout(egui::Layout::top_down(egui::Align::Min))
+            // What scrolls in it fades into this, the fill that [`cut_at`] paints under it.
+            .ui_stack_info(egui::UiStackInfo::new(egui::UiKind::Frame).with_frame(egui::Frame::new().fill(t.raised)))
             .accessibility_role(egui::accesskit::Role::Group)
             .accessibility_label(tr("Needs you"))
     };
@@ -601,8 +682,8 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
         // and no accent; but the same box as when something waits, so the line reads as part of
         // this region and not of the plan under it.
         let mut inner = ui.new_child(group(0.0));
-        inner.set_clip_rect(ui.clip_rect().intersect(Rect::from_min_size(top, Vec2::new(width, max_height))));
         let quiet = egui::Frame::new().fill(t.raised).stroke(egui::Stroke::new(QUIET_EDGE, t.card_border)).corner_radius(t.r_lg()).inner_margin(quiet_pad());
+        cut_at(&mut inner, &quiet, Rect::from_min_size(top, Vec2::new(width, height)), 0.0);
         let room = (max_height - quiet_margins()).max(0.0);
         // With too little height for a list as it usually is, small controls and slim gaps.
         let (items, held) = queued.as_ref().map_or((&[][..], false), |q| (q.items, q.held.is_some()));
@@ -610,8 +691,8 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
         // It ends on a whole row, as it does with a request waiting.
         let snap_id = key(root, "quiet-snap");
         let shown_room = ctx.data(|d| d.get_temp::<f32>(snap_id)).filter(|s| *s <= room).unwrap_or(room);
-        let mut cuts: Vec<f32> = Vec::new();
-        quiet.show(&mut inner, |ui| {
+        let mut cuts = Ends::default();
+        let drawn = clear(quiet).show(&mut inner, |ui| {
             ui.set_width(ui.available_width());
             if tight {
                 ui.spacing_mut().item_spacing.y = theme::space::XXS;
@@ -647,26 +728,24 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
                         ui.add_space(theme::space::XS);
                         widgets::divider(ui);
                     }
-                    out.fold_plan = plan_line(ui, root, p, f32::INFINITY, &t);
+                    out.fold_plan = plan_line(ui, root, p, f32::INFINITY, &mut cuts, &t);
                 }
                 bring_focus_into_view(ui);
                 ui.min_rect().top()
             });
-            // Measured from the top of its content, so scrolling doesn't change its height. Never the
-            // line alone when more is under it: a row taller than the room shows in part instead.
-            let least = theme::ControlSize::Small.height() * 2.0;
-            let whole = if shown.content_size.y > room + 0.5 {
-                cuts.iter().map(|y| y - shown.inner).filter(|h| *h >= least && *h <= room + 0.5).fold(0.0_f32, f32::max).min(room)
-            } else {
-                room
-            };
-            let whole = if whole > 0.0 { whole } else { room };
+            // Measured from the top of its content, so scrolling doesn't change its height.
+            let full = shown.content_size.y + cuts.grow;
+            let whole = whole_rows(cuts.at.iter().map(|y| y - shown.inner), full, room);
             if (whole - shown_room).abs() > 0.5 {
                 ctx.data_mut(|d| d.insert_temp(snap_id, whole));
-                ctx.request_discard("the open questions or queued requests end on a whole row");
+                // Moving, it goes there with the frames to come.
+                if motion::reduced(&ctx) {
+                    ctx.request_discard("the open questions or queued requests end on a whole row");
+                }
             }
+            Viewport { now: shown.content_size.y.min(shown.inner_rect.height()), to_be: full.min(whole) }
         });
-        out.height = place(ui, &inner, top, width, max_height, root);
+        out.height = place(ui, &inner, top, Vec2::new(width, height), drawn.inner.outer(drawn.response.rect.height()).min(max_height), root);
         return out;
     }
     // Arrival: when the region showed up, for its slide. Gone, it starts over.
@@ -675,7 +754,8 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
     let arrived = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(arrived_id, || now));
     let length = motion::duration(&ctx, Motion::Tray);
     let shown = if length <= 0.0 { 1.0 } else { ((now - arrived) as f32 / length).clamp(0.0, 1.0) };
-    if shown < 1.0 {
+    out.arriving = shown < 1.0;
+    if out.arriving {
         motion::next_frame(&ctx);
     }
     // With too little height for the usual entry, a tighter one, so its choices still show.
@@ -687,13 +767,13 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
     let last = ctx.data(|d| d.get_temp::<f32>(key(root, "height"))).unwrap_or(max_height);
     let lift = (1.0 - Motion::Tray.eased(shown)) * last;
     let mut inner = ui.new_child(group(lift));
-    inner.set_clip_rect(ui.clip_rect().intersect(Rect::from_min_size(top, Vec2::new(width, max_height))));
+    cut_at(&mut inner, &frame(tight, &t), Rect::from_min_size(top, Vec2::new(width, height)), lift);
     // When it doesn't all fit, it ends on a whole row at rest (measured on the frame before), and
     // what's under scrolls.
     let room = (max_height - margins).max(0.0);
     let snap_id = key(root, "snap");
     let shown_room = ctx.data(|d| d.get_temp::<f32>(snap_id)).filter(|s| *s <= room).unwrap_or(room);
-    let mut cuts: Vec<f32> = Vec::new();
+    let mut cuts = Ends::default();
     // How many wait, and the plan's line, go over the first request where that leaves it the height
     // it needs (and an opened plan a few of its steps), else under the requests.
     let mut lead_h = 0.0;
@@ -705,18 +785,18 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
     }
     let steps_room = room - lead_h - (need.usual - margins);
     let lead_first = !tight && steps_room >= if plan.is_some() { theme::leading(theme::BODY) * 2.0 } else { 0.0 };
-    let lead = |ui: &mut Ui, steps_room: f32, cuts: &mut Vec<f32>| -> bool {
+    let lead = |ui: &mut Ui, steps_room: f32, cuts: &mut Ends| -> bool {
         if pending.len() > 1 {
             widgets::caption(ui, &trf("Needs you: {n} waiting, the oldest first", &[("n", &pending.len().to_string())]));
             ui.add_space(theme::space::XS);
             cuts.push(ui.min_rect().bottom());
         }
         let Some(p) = &plan else { return false };
-        let fold = plan_line(ui, root, p, steps_room, &t);
+        let fold = plan_line(ui, root, p, steps_room, cuts, &t);
         cuts.push(ui.min_rect().bottom());
         fold
     };
-    frame(tight, &t).show(&mut inner, |ui| {
+    let drawn = clear(frame(tight, &t)).show(&mut inner, |ui| {
         ui.set_width(ui.available_width());
         let shown = scroll(shown_room).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -778,22 +858,63 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
                     bring_focus_into_view(ui);
                 }
             }
+            ui.min_rect().top()
         });
-        // Measured from the top of what shows, wherever it is scrolled to.
-        let view_top = shown.inner_rect.top();
-        let whole = if shown.content_size.y > room + 0.5 {
-            cuts.iter().map(|y| y - view_top).filter(|h| *h > 0.0 && *h <= room + 0.5).fold(0.0_f32, f32::max).min(room)
+        // Measured from the top of what shows, wherever it is scrolled to, once it is there: on the
+        // way every row in turn would be the last. Scrolled to its end, that would move with the
+        // height chosen here, so it counts as scrolled no further than all the room lets it.
+        let full = shown.content_size.y + cuts.grow;
+        let (offset, offset_id) = (shown.state.clamped_offset().y, key(root, "scrolled"));
+        let scrolling = ctx.data(|d| d.get_temp::<f32>(offset_id)).is_some_and(|before| (before - offset).abs() > 0.1);
+        ctx.data_mut(|d| d.insert_temp(offset_id, offset));
+        let view_top = shown.inner + offset.min(full - room).max(0.0);
+        let whole = if scrolling && full > room + 0.5 {
+            motion::next_frame(&ctx);
+            shown_room
         } else {
-            room
+            whole_rows(cuts.at.iter().map(|y| y - view_top), full, room)
         };
-        let whole = if whole > 0.0 { whole } else { room };
         if (whole - shown_room).abs() > 0.5 {
             ctx.data_mut(|d| d.insert_temp(snap_id, whole));
-            ctx.request_discard("the region ends on a whole row");
+            // Moving, it goes there with the frames to come.
+            if out.arriving || motion::reduced(&ctx) {
+                ctx.request_discard("the region ends on a whole row");
+            }
         }
+        Viewport { now: shown.content_size.y.min(shown.inner_rect.height()), to_be: full.min(whole) }
     });
-    out.height = place(ui, &inner, top, width, max_height, root);
+    out.height = place(ui, &inner, top, Vec2::new(width, height), drawn.inner.outer(drawn.response.rect.height()).min(max_height), root);
     out
+}
+
+/// The heights of the part of the region that scrolls: as drawn, and once nothing in it moves.
+struct Viewport {
+    now: f32,
+    to_be: f32,
+}
+
+impl Viewport {
+    /// The height to be of the region that is `drawn` tall around it.
+    fn outer(&self, drawn: f32) -> f32 {
+        drawn - self.now + self.to_be
+    }
+}
+
+/// `frame` without its paint, which [`cut_at`] gives the region.
+fn clear(frame: egui::Frame) -> egui::Frame {
+    let width = frame.stroke.width;
+    egui::Frame { fill: Color32::TRANSPARENT, stroke: egui::Stroke::new(width, Color32::TRANSPARENT), shadow: egui::Shadow::NONE, ..frame }
+}
+
+/// Paints `frame` as tall as `area`, what the region takes on this frame, `lift` under its place,
+/// and cuts what `ui` draws on it at its lower edge. Its shadow falls under the region.
+fn cut_at(ui: &mut Ui, frame: &egui::Frame, area: Rect, lift: f32) {
+    let content = area.translate(Vec2::new(0.0, lift)) - frame.total_margin();
+    let shadowed = area.with_max_y(area.bottom() + frame.shadow.margin().bottom.max(0.0));
+    ui.painter().with_clip_rect(ui.clip_rect().intersect(shadowed)).add(frame.paint(content));
+    ui.set_clip_rect(ui.clip_rect().intersect(area));
+    let bottom = area.bottom() + lift - frame.stroke.width;
+    ui.set_clip_rect(ui.clip_rect().intersect(Rect::everything_above(bottom)));
 }
 
 /// A control in the region that the keyboard just reached is brought into view; Tab alone
@@ -808,29 +929,39 @@ fn bring_focus_into_view(ui: &mut Ui) -> bool {
 }
 
 /// Keeps `head` at the top of the area it scrolls in while what it opened unfolds under it, so the
-/// person sees what they opened. `opened`: this frame's press opened it; `openness`: how far it is.
-fn follow_unfolding(ui: &Ui, head: Rect, id: egui::Id, opened: bool, openness: f32) {
+/// person sees what they opened. `open`: whether it is, and how far; `pressed`: on this frame, which
+/// opened it if it is open. `gap`: the item gap of what scrolls.
+fn follow_unfolding(ui: &Ui, head: Rect, id: egui::Id, open: (bool, f32), pressed: bool, gap: f32) {
     let id = id.with("unfolding");
-    if opened {
+    let (open, openness) = open;
+    if !open {
+        // Also when it is folded again on its way.
+        ui.data_mut(|d| d.remove::<bool>(id));
+        return;
+    }
+    if pressed {
         ui.data_mut(|d| d.insert_temp(id, true));
     }
     if ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
-        ui.scroll_to_rect(head, Some(egui::Align::TOP));
-        if !opened && openness >= 1.0 {
+        // At the very top: egui keeps that gap over it, which an entry as tall as the region's room
+        // has none of.
+        ui.scroll_to_rect(head.translate(Vec2::new(0.0, gap)), Some(egui::Align::TOP));
+        if !pressed && openness >= 1.0 {
             ui.data_mut(|d| d.remove::<bool>(id));
         }
     }
 }
 
-/// Takes the drawn region's height in `ui`, gives its group node that size, and remembers it.
-fn place(ui: &mut Ui, inner: &Ui, top: egui::Pos2, width: f32, max_height: f32, root: &std::path::Path) -> f32 {
-    let height = inner.min_rect().height().min(max_height);
+/// Takes the region's `size` on this frame in `ui`, gives its group node that size, and remembers
+/// the height it is going to, `to_be`, which it gives back.
+fn place(ui: &mut Ui, inner: &Ui, top: egui::Pos2, size: Vec2, to_be: f32, root: &std::path::Path) -> f32 {
+    let area = Rect::from_min_size(top, size);
     ui.ctx().accesskit_node_builder(inner.unique_id(), |n| {
-        n.set_bounds(egui::accesskit::Rect { x0: top.x.into(), y0: top.y.into(), x1: (top.x + width).into(), y1: (top.y + height).into() })
+        n.set_bounds(egui::accesskit::Rect { x0: top.x.into(), y0: top.y.into(), x1: area.right().into(), y1: area.bottom().into() })
     });
-    ui.advance_cursor_after_rect(Rect::from_min_size(top, Vec2::new(width, height)));
-    ui.data_mut(|d| d.insert_temp(key(root, "height"), height));
-    height
+    ui.advance_cursor_after_rect(area);
+    ui.data_mut(|d| d.insert_temp(key(root, "height"), to_be));
+    to_be
 }
 
 /// Forget the arrival, so the next thing that needs the person slides up again.
@@ -852,7 +983,7 @@ struct EntryState<'a> {
     /// The words typed to answer a question.
     draft: &'a mut String,
     /// Where it can end whole, so the region can end there.
-    cuts: &'a mut Vec<f32>,
+    cuts: &'a mut Ends,
     /// The height the region can show of it at once.
     room: f32,
     /// Small controls and slim margins: there is no height for the usual ones ([`Need`]).
@@ -870,6 +1001,9 @@ struct EntryState<'a> {
 fn entry(ui: &mut Ui, root: &std::path::Path, p: &Pending, asked: Asked, e: EntryState, t: &Tokens) -> Option<(String, Answer, String)> {
     let EntryState { place, focus, sending, draft, cuts, room, tight, width, reached } = e;
     let first = place == 0;
+    let grown = cuts.grow;
+    // The region's, which scrolls it: its own is slimmer when it is tight.
+    let gap = ui.spacing().item_spacing.y;
     if tight {
         ui.spacing_mut().item_spacing.y = theme::space::XXS;
     }
@@ -897,15 +1031,13 @@ fn entry(ui: &mut Ui, root: &std::path::Path, p: &Pending, asked: Asked, e: Entr
         ui.data_mut(|d| d.insert_temp(open_id, !open));
     }
     let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(first);
-    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), open_id.with("fold"), open);
-    state.set_open(open);
-    follow_unfolding(ui, head.rect, open_id, open && (head.clicked() || focus), state.openness(ui.ctx()));
+    follow_unfolding(ui, head.rect, open_id, (open, openness(ui.ctx(), open_id, open)), head.clicked() || focus, gap);
     let mut out = None;
-    // The height of the part that scrolls, once the approval is all the way open.
+    // The height the part that scrolls has once nothing moves.
     let mut scrolling: Option<f32> = None;
     let fixed_id = fixed_key(root, &p.id, tight, width);
     let fixed = ui.data(|d| d.get_temp::<f32>(fixed_id));
-    state.show_body_unindented(ui, |ui| {
+    cuts.fold(ui, open_id, open, |ui, cuts| {
         if !approval {
             if !r.detail.is_empty() {
                 ui.add(egui::Label::new(RichText::new(&r.detail).color(t.text_dim)).wrap());
@@ -932,43 +1064,44 @@ fn entry(ui: &mut Ui, root: &std::path::Path, p: &Pending, asked: Asked, e: Entr
         // it takes the keyboard.
         let on = ui.data(|d| d.get_temp::<egui::Id>(details_id)).into_iter().chain([head.id]).find(|id| long && ui.memory(|m| m.has_focus(*id)));
         let by = on.map_or(0.0, |id| scroll_keys(ui, id, most));
-        let area = ui
-            .scope(|ui| {
-                // Room beside it for its bar only when it has one, so short ones keep their width.
-                if !long {
-                    ui.spacing_mut().scroll.floating_allocated_width = 0.0;
-                }
-                // Over a line or two, a thumb as long as elsewhere would run past their end.
-                let thumb = &mut ui.spacing_mut().scroll.handle_min_length;
-                *thumb = thumb.min(most / 2.0);
-                // A fade as tall as the only line would dim its words; the bar says there is more.
-                if tight {
-                    ui.spacing_mut().scroll.fade.strength = 0.0;
-                }
-                egui::ScrollArea::vertical()
-                    .named(tr("What is asked"))
-                    .id_salt("what is asked")
-                    .min_scrolled_height(0.0)
-                    .max_height(most)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        if by != 0.0 {
-                            ui.scroll_with_delta(Vec2::new(0.0, by));
-                        }
-                        let details = what_is_asked(ui, p, asked, Words { title: &title, cut, subject: what.as_deref(), tight }, t);
-                        if let Some(id) = details {
-                            ui.data_mut(|d| d.insert_temp(details_id, id));
-                        }
-                        bring_focus_into_view(ui)
-                    })
-            })
-            .inner;
+        let area = with_height(ui, most, |ui| {
+            // Room beside it for its bar only when it has one, so short ones keep their width.
+            if !long {
+                ui.spacing_mut().scroll.floating_allocated_width = 0.0;
+            }
+            // Over a line or two, a thumb as long as elsewhere would run past their end.
+            let thumb = &mut ui.spacing_mut().scroll.handle_min_length;
+            *thumb = thumb.min(most / 2.0);
+            // A fade as tall as the only line would dim its words; the bar says there is more.
+            if tight {
+                ui.spacing_mut().scroll.fade.strength = 0.0;
+            }
+            egui::ScrollArea::vertical()
+                .named(tr("What is asked"))
+                .id_salt("what is asked")
+                .min_scrolled_height(0.0)
+                .max_height(most)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if by != 0.0 {
+                        ui.scroll_with_delta(Vec2::new(0.0, by));
+                    }
+                    let details = what_is_asked(ui, p, asked, Words { title: &title, cut, subject: what.as_deref(), tight }, t);
+                    if let Some((id, _)) = details {
+                        ui.data_mut(|d| d.insert_temp(details_id, id));
+                    }
+                    (bring_focus_into_view(ui), details.map_or(0.0, |(_, grow)| grow))
+                })
+        });
+        let (focused, grow) = area.inner;
         // egui gives the viewport from before it shrank to a shorter content.
-        scrolling = Some(area.content_size.y.min(area.inner_rect.height()));
-        if area.inner {
+        let full = area.content_size.y + grow;
+        scrolling = Some(full.min(most));
+        cuts.grow += full.min(most) - area.content_size.y.min(area.inner_rect.height());
+        if focused {
             *reached = Some(area.inner_rect);
         }
-        let now_long = area.content_size.y > area.inner_rect.height() + 0.5;
+        let now_long = full > most + 0.5;
         if now_long != long {
             ui.data_mut(|d| d.insert_temp(long_id, now_long));
             ui.ctx().request_discard("what an approval asks no longer fits, or fits again");
@@ -989,8 +1122,8 @@ fn entry(ui: &mut Ui, root: &std::path::Path, p: &Pending, asked: Asked, e: Entr
         cuts.push(ui.min_rect().bottom());
     });
     // What the entry takes besides the part that scrolls, for the next frame's share of the room.
-    if let Some(body) = scrolling.filter(|_| state.openness(ui.ctx()) >= 1.0) {
-        let now = ui.min_rect().height() - body;
+    if let Some(body) = scrolling.filter(|_| open) {
+        let now = ui.min_rect().height() + cuts.grow - grown - body;
         if fixed.is_none_or(|f| (f - now).abs() > 0.5) {
             ui.data_mut(|d| d.insert_temp(fixed_id, now));
             ui.ctx().request_discard("an approval's title, risk and choices changed height");
@@ -1037,8 +1170,9 @@ struct Words<'a> {
 }
 
 /// What an approval asks, whole: what exactly, everything else the request says, what it does, and
-/// where there is no height for it under this, its risk. Returns its Details disclosure, if any.
-fn what_is_asked(ui: &mut Ui, p: &Pending, asked: Asked, w: Words, t: &Tokens) -> Option<egui::Id> {
+/// where there is no height for it under this, its risk. Returns its Details disclosure, if any, and
+/// how much taller all of it will be once that has opened or folded.
+fn what_is_asked(ui: &mut Ui, p: &Pending, asked: Asked, w: Words, t: &Tokens) -> Option<(egui::Id, f32)> {
     ui.set_width(ui.available_width());
     let code = |ui: &mut Ui, text: &str| {
         egui::Frame::new().fill(t.code_bg).stroke(egui::Stroke::new(1.0, t.card_border)).corner_radius(t.r_sm()).inner_margin(theme::pad::CHIP).show(
@@ -1081,15 +1215,22 @@ fn what_is_asked(ui: &mut Ui, p: &Pending, asked: Asked, w: Words, t: &Tokens) -
             let header = egui::CollapsingHeader::new(RichText::new(tr("Details")).color(t.text_dim).size(theme::SMALL))
                 .id_salt(("needs-you details", &p.id))
                 .icon(widgets::disclosure_icon)
-                .show_unindented(ui, |ui| code(ui, input));
+                .show_unindented(ui, |ui| {
+                    code(ui, input);
+                    ui.min_rect().height()
+                });
             let head = &header.header_response;
+            let folded = head.rect.bottom();
+            let opened = header.body_returned.map_or(folded, |body| folded + ui.spacing().item_spacing.y + body);
+            let open = egui::collapsing_header::CollapsingState::load(ui.ctx(), head.id).is_some_and(|s| s.is_open());
+            let grow = if open { opened } else { folded } - ui.min_rect().bottom();
             // egui's header shows no keyboard focus of its own; named with the request, so
             // each approval's Details can be told apart.
             widgets::focus_ring(ui, head, head.rect);
             let name = trf("Details: {request}", &[("request", w.title)]);
             ui.ctx().accesskit_node_builder(head.id, |n| n.set_label(name));
-            follow_unfolding(ui, head.rect, head.id, head.clicked() && header.openness < 0.5, header.openness);
-            details = Some(head.id);
+            follow_unfolding(ui, head.rect, head.id, (open, header.openness), head.clicked(), ui.spacing().item_spacing.y);
+            details = Some((head.id, grow));
         }
     }
     ui.add_space(theme::space::XS);
@@ -1166,7 +1307,7 @@ pub fn feed_row(ui: &mut Ui, title: &str, approval: bool) -> egui::Response {
 /// "Answer" and "You decide", which write a note into the prompt box for the person to send.
 /// `focus`: the keyboard was asked to come to the line. `tight`: small controls and slim gaps.
 /// Returns the words to add.
-fn unknowns(ui: &mut Ui, root: &std::path::Path, questions: &[String], focus: bool, tight: bool, cuts: &mut Vec<f32>, t: &Tokens) -> Option<String> {
+fn unknowns(ui: &mut Ui, root: &std::path::Path, questions: &[String], focus: bool, tight: bool, cuts: &mut Ends, t: &Tokens) -> Option<String> {
     let open_id = unknowns_open_id(root);
     let open = unknowns_open(ui.ctx(), root);
     let words = if questions.len() == 1 { tr("1 open question") } else { trf("{n} open questions", &[("n", &questions.len().to_string())]) };
@@ -1184,11 +1325,9 @@ fn unknowns(ui: &mut Ui, root: &std::path::Path, questions: &[String], focus: bo
         }
     }
     let open = unknowns_open(ui.ctx(), root);
-    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), open_id.with("fold"), open);
-    state.set_open(open);
     let mut out = None;
     cuts.push(head.rect.bottom());
-    state.show_body_unindented(ui, |ui| out = unknown_list(ui, root, questions, tight, cuts, t));
+    cuts.fold(ui, open_id, open, |ui, cuts| out = unknown_list(ui, root, questions, tight, cuts, t));
     out
 }
 
@@ -1204,7 +1343,7 @@ fn unknowns_open(ctx: &egui::Context, root: &std::path::Path) -> bool {
 /// The open questions themselves, each with "Answer" and "You decide": their numbers in a column of
 /// their own, right-aligned, and everything else on one edge beside it, the edge of the words of
 /// the line above. `cuts`: where each row ends, so the region can end on a whole row.
-fn unknown_list(ui: &mut Ui, root: &std::path::Path, questions: &[String], tight: bool, cuts: &mut Vec<f32>, t: &Tokens) -> Option<String> {
+fn unknown_list(ui: &mut Ui, root: &std::path::Path, questions: &[String], tight: bool, cuts: &mut Ends, t: &Tokens) -> Option<String> {
     if !tight {
         ui.add_space(theme::space::XS);
     }
@@ -1232,7 +1371,7 @@ fn numbered_questions(
     questions: &[String],
     numbers_right: f32,
     tight: bool,
-    cuts: &mut Vec<f32>,
+    cuts: &mut Ends,
     t: &Tokens,
 ) -> Option<String> {
     const SHOWN: usize = 5;
@@ -1244,7 +1383,7 @@ fn numbered_questions(
     let (pencil, builder) = (Some("pencil"), Some(Meaning::BuilderDecides.icon()));
     let both = answer_button(pencil).width(ui) + ui.spacing().item_spacing.x + decide_button(builder).width(ui);
     let (pencil, builder) = if tight && both > ui.available_width() { (None, None) } else { (pencil, builder) };
-    let mut row = |ui: &mut Ui, i: usize, q: &String, cuts: &mut Vec<f32>| {
+    let mut row = |ui: &mut Ui, i: usize, q: &String, cuts: &mut Ends| {
         // More room over a question than between it and its buttons, so they read as its own.
         if i > 0 {
             ui.add_space(theme::space::MD);
@@ -1254,7 +1393,9 @@ fn numbered_questions(
             // With no height for the whole first question, the region ends on a line of its words.
             if i == 0 {
                 let line = theme::leading(theme::BODY);
-                cuts.extend((1..=(words.rect.height() / line).round() as usize).map(|n| words.rect.top() + n as f32 * line));
+                for n in 1..=(words.rect.height() / line).round() as usize {
+                    cuts.push(words.rect.top() + n as f32 * line);
+                }
             }
             let number = number(ui, i + 1, t);
             ui.painter().galley(egui::pos2(numbers_right - number.size().x, words.rect.top()), number, t.text_dim);
@@ -1305,9 +1446,7 @@ fn numbered_questions(
             ui.data_mut(|d| d.insert_temp(id, !open));
             ui.ctx().request_repaint();
         }
-        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id.with("fold"), open);
-        state.set_open(open);
-        state.show_body_unindented(ui, |ui| {
+        cuts.fold(ui, id, open, |ui, cuts| {
             for (i, q) in rest.iter().enumerate() {
                 row(ui, SHOWN + i, q, cuts);
             }
@@ -1330,7 +1469,7 @@ fn numbered_questions(
 /// now", and with nothing else queued the list starts open, so its words are read before it is
 /// sent. `focus`: the keyboard was asked to come to the line. `tight`: when they run is said under
 /// the list, so the line and a row show together.
-fn queued_requests(ui: &mut Ui, root: &std::path::Path, q: &Queued, focus: bool, tight: bool, cuts: &mut Vec<f32>, t: &Tokens) -> QueuedOut {
+fn queued_requests(ui: &mut Ui, root: &std::path::Path, q: &Queued, focus: bool, tight: bool, cuts: &mut Ends, t: &Tokens) -> QueuedOut {
     let mut out = QueuedOut::default();
     let open_id = queue_open_id(root);
     let own = craft_anything_engine::workspace::follow_ups::first_of_person(q.items);
@@ -1368,8 +1507,6 @@ fn queued_requests(ui: &mut Ui, root: &std::path::Path, q: &Queued, focus: bool,
         cuts.push(ui.min_rect().bottom());
     }
     let open = queue_open(ui.ctx(), root, q.items);
-    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), open_id.with("fold"), open);
-    state.set_open(open);
     let when_they_run = |ui: &mut Ui| {
         if q.held.is_none() && own.is_some() {
             let when = if suggested == 0 {
@@ -1381,7 +1518,7 @@ fn queued_requests(ui: &mut Ui, root: &std::path::Path, q: &Queued, focus: bool,
             ui.add_space(theme::space::XS);
         }
     };
-    state.show_body_unindented(ui, |ui| {
+    cuts.fold(ui, open_id, open, |ui, cuts| {
         if !tight {
             ui.add_space(theme::space::XS);
             when_they_run(ui);
@@ -1568,7 +1705,7 @@ fn current(steps: &[PlanStep], running: bool) -> Option<&PlanStep> {
 /// The plan as one line: its steps as segments, how many are done and the words of the one it's
 /// on; the line opens the whole plan, which scrolls past `most` points, and closes it again.
 /// Returns whether its fold control (shown between builds) was pressed.
-fn plan_line(ui: &mut Ui, root: &std::path::Path, p: &Plan, most: f32, t: &Tokens) -> bool {
+fn plan_line(ui: &mut Ui, root: &std::path::Path, p: &Plan, most: f32, cuts: &mut Ends, t: &Tokens) -> bool {
     let open_id = key(root, "plan-open");
     let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
     let mut fold = false;
@@ -1586,17 +1723,31 @@ fn plan_line(ui: &mut Ui, root: &std::path::Path, p: &Plan, most: f32, t: &Token
         ui.data_mut(|d| d.insert_temp(open_id, !open));
     }
     let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), open_id.with("fold"), open);
-    state.set_open(open);
-    state.show_body_unindented(ui, |ui| {
+    cuts.push(line.response.rect.bottom());
+    if most.is_infinite() {
+        let how = (open, openness(ui.ctx(), open_id, open));
+        follow_unfolding(ui, line.response.rect, open_id, how, line.inner.clicked(), ui.spacing().item_spacing.y);
+    }
+    cuts.fold(ui, open_id, open, |ui, cuts| {
         ui.add_space(theme::space::XS);
-        egui::ScrollArea::vertical()
-            .named(tr("Plan"))
-            .id_salt("plan steps")
-            .min_scrolled_height(0.0)
-            .max_height((most - theme::space::MD).max(0.0))
-            .auto_shrink([false, true])
-            .show(ui, |ui| crate::project::plan_steps(ui, p.steps, t, p.running));
+        // With no height of their own they scroll with the rest of the region.
+        if most.is_infinite() {
+            for step in p.steps {
+                crate::project::plan_steps(ui, std::slice::from_ref(step), t, p.running);
+                cuts.push(ui.min_rect().bottom());
+            }
+            return;
+        }
+        let most = (most - theme::space::MD).max(0.0);
+        with_height(ui, most, |ui| {
+            egui::ScrollArea::vertical()
+                .named(tr("Plan"))
+                .id_salt("plan steps")
+                .min_scrolled_height(0.0)
+                .max_height(most)
+                .auto_shrink([false, true])
+                .show(ui, |ui| crate::project::plan_steps(ui, p.steps, t, p.running));
+        });
     });
     fold
 }
@@ -1807,7 +1958,7 @@ mod tests {
 /// The region on the project page, driven as a person drives it: by keyboard, at the smallest
 /// window and 200%, in both modes and themes. In the crate, to see which answers were sent.
 #[cfg(test)]
-mod page_tests {
+pub(crate) mod page_tests {
     use super::*;
     use crate::CraftApp;
     use craft_anything_engine::Mode;
@@ -1831,7 +1982,7 @@ mod page_tests {
         h
     }
 
-    fn request(id: &str, title: &str, command: &str, at: u64) -> Request {
+    pub(crate) fn request(id: &str, title: &str, command: &str, at: u64) -> Request {
         Request {
             id: id.into(),
             kind: RequestKind::Approval,
@@ -1844,13 +1995,13 @@ mod page_tests {
         }
     }
 
-    fn ask(r: Request) -> FeedItem {
+    pub(crate) fn ask(r: Request) -> FeedItem {
         FeedItem::Ask { request: r, answer: None, submission: None }
     }
 
     /// Nothing waits: every request in the feed answered, as the engine's write-back does, and the
     /// builder's open questions settled.
-    fn answer_all(a: &mut CraftApp) {
+    pub(crate) fn answer_all(a: &mut CraftApp) {
         for item in a.state.feed.iter_mut() {
             if let FeedItem::Ask { answer: answer @ None, .. } = item {
                 *answer = Some("Allowed once".into());
@@ -2146,7 +2297,7 @@ mod page_tests {
         }
     }
 
-    fn with_plan(a: &mut CraftApp) {
+    pub(crate) fn with_plan(a: &mut CraftApp) {
         let step = |text: &str, status| PlanStep { text: text.into(), doing: text.into(), status };
         a.state.feed.push(FeedItem::Plan(vec![
             step("Study the page", PlanStatus::Done),
@@ -2429,7 +2580,7 @@ mod page_tests {
     }
 
     /// Three approvals that ask more than the region has room for: title, details, action.
-    fn long_requests() -> [(&'static str, String, Option<&'static str>); 3] {
+    pub(crate) fn long_requests() -> [(&'static str, String, Option<&'static str>); 3] {
         let content: String = (1..=80).map(|i| format!("setting_{i} = \"value {i}\"\n")).collect();
         let write = serde_json::json!({ "file_path": "/srv/shop/settings.toml", "content": content });
         let packages: Vec<String> = (1..=60).map(|i| format!("package-{i}@1.{i}.0")).collect();
@@ -2503,6 +2654,106 @@ mod page_tests {
                         check(&h, "with the keyboard on a choice");
                     }
                     assert_eq!(sent(h.state()), 0, "{case}: nothing is answered on the way");
+                }
+            }
+        }
+    }
+
+    /// Opened by keyboard, a later approval's title and choices are whole inside the region too,
+    /// clear of its margins, at rest: in the smallest window, at 100% and 200%.
+    #[test]
+    fn a_later_approvals_choices_show_whole_once_it_is_open() {
+        for zoom in [1.0, 2.0] {
+            for (title, detail, action) in long_requests() {
+                let case = format!("{title} at {zoom}x");
+                let choices: &[&str] =
+                    if action.is_some() { &["Allow once", "Always for this project", "Don't allow"] } else { &["Allow once", "Don't allow"] };
+                let mut h = page((760.0, 520.0), zoom, Mode::Beginner, move |a| {
+                    a.facts.open_questions.clear();
+                    let mut later = request("later", title, "", u64::MAX);
+                    (later.detail, later.action) = (detail, action.map(Into::into));
+                    a.state.feed.push(ask(later));
+                });
+                // From the first one's title past its choices to the next title.
+                h.get_by(|n| n.role() == Role::DisclosureTriangle && n.label().is_some_and(|l| l.starts_with("Run a command? curl"))).focus();
+                h.run_steps(4);
+                for _ in 0..12 {
+                    h.key_press(egui::Key::Tab);
+                    h.run_steps(4);
+                    if h.query_all_by(|n| n.is_focused() && n.role() == Role::DisclosureTriangle).count() == 1 {
+                        break;
+                    }
+                }
+                let opened = focused_label(&h);
+                h.key_press(egui::Key::Enter);
+                h.run_steps(40);
+                let region = h.get_by_role_and_label(Role::Group, NAME).rect().shrink2(egui::vec2(0.0, margins(true) / 2.0 - 0.5));
+                let head = h.query_all_by(|n| n.is_focused()).next().map(|n| n.rect());
+                assert!(head.is_some_and(|r| region.contains_rect(r)), "{case}: the title of {opened:?}, {head:?}, in {region:?}");
+                for choice in choices {
+                    // The first approval's are over it, scrolled away.
+                    let last = h.query_all_by_label(choice).map(|n| n.rect()).max_by(|a, b| a.top().total_cmp(&b.top()));
+                    assert!(last.is_some_and(|r| region.contains_rect(r)), "{case}: {choice} of {opened:?} at {last:?} in {region:?}");
+                }
+            }
+        }
+    }
+
+    /// Where more is under the region's edge its words fade into the region's own colour, not into
+    /// the page behind it: with requests waiting, in what a long one asks, and with only open
+    /// questions.
+    #[test]
+    fn what_scrolls_in_the_region_fades_into_its_own_colour() {
+        type Setup = fn(&mut CraftApp);
+        let cases: [(&str, (f32, f32), Setup); 3] = [
+            ("more than fits", (760.0, 520.0), |_| {}),
+            ("a long request", (1280.0, 820.0), |a| {
+                let [_, _, (title, detail, action)] = long_requests();
+                asking(a, title, &detail, action);
+            }),
+            ("only questions", (1280.0, 820.0), |a| {
+                answer_all(a);
+                a.facts.open_questions = (1..=11).map(|i| format!("Topic {i}?")).collect();
+            }),
+        ];
+        for (name, size, setup) in cases {
+            for light in [false, true] {
+                let mut h = page(size, 1.0, Mode::Beginner, move |a| {
+                    setup(a);
+                    if light {
+                        a.settings.theme = "studio-light".into();
+                    }
+                });
+                if name == "only questions" {
+                    open_the_open_questions(&mut h);
+                }
+                h.run_steps(20);
+                let region = h.get_by_role_and_label(Role::Group, NAME).rect();
+                let t = Tokens::get(&h.ctx);
+                let fades: Vec<Color32> = h
+                    .output()
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Mesh(m) if m.vertices.len() == 4 && region.contains_rect(m.calc_bounds()) => {
+                            let strongest = m.vertices.iter().map(|v| v.color).max_by_key(Color32::a)?;
+                            (m.vertices.iter().any(|v| v.color == Color32::TRANSPARENT) && strongest.a() > 60).then_some(strongest)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert!(!fades.is_empty(), "{name}, light {light}: something fades in {region:?}");
+                for fade in fades {
+                    let off = |from: Color32| {
+                        let at = from.gamma_multiply_u8(fade.a());
+                        [(at.r(), fade.r()), (at.g(), fade.g()), (at.b(), fade.b())].map(|(a, b)| u32::from(a.abs_diff(b))).iter().sum::<u32>()
+                    };
+                    assert!(
+                        off(t.raised) < off(t.canvas),
+                        "{name}, light {light}: {fade:?} is nearer to the page {:?} than to the region {:?}",
+                        t.canvas,
+                        t.raised
+                    );
                 }
             }
         }
