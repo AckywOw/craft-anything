@@ -2074,3 +2074,9 @@ of the buttons. Give a child in a centred row the row's own height, and compare 
 workspace before opening it, and the picture showed the defaults: `Workspace::save` keeps the
 choices already on disk. Set such state on the open workspace, and look at the picture for what
 the scene is about, not only for that it was written.
+
+**A slide that wrapped a conversation anew on every frame.** The panes asked for every frame and
+still felt slow: their moving edge changed the page's width, so 120 messages were wrapped again on
+each frame (11 to 13 ms in a debug build against 1 ms at rest, with a display that takes one every
+8 to 16 ms). Look at what a moving edge makes the rest of the page do, not only at the animation:
+lay the page out at the width it will have and clip it.

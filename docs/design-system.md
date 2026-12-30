@@ -96,6 +96,12 @@ given.
 - **Scrolling.** One notch of the wheel moves `theme::WHEEL_STEP` points (100) and eases there.
   Scroll bars are a slim thumb with no track that thickens under the pointer
   (`theme::scroll_style`); the thumb keeps 3:1 against every surface.
+- **Motion.** `Motion` names each kind of movement with its length (120 to 200 ms), how long it
+  takes to leave (`leaving_secs`: panes and folds go sooner than they come) and its curve
+  (`eased`). What moves or grows starts fast and slows down as it arrives; a fade in place (hover,
+  press, focus) goes evenly. Something turned back on its way goes on from where it is. Reduce
+  motion makes all of it instant. Text is not wrapped anew while something slides: lay it out at
+  the width it will have (`panes::Live::page_to_be`) and let what moves cover or uncover it.
 - **Lists that open.** A dropdown's list and a menu fade in (`POPUP_FADE`), show about nine rows
   before they scroll, and are as wide as their widest row.
 - **Messages.** A message to the person (`CraftApp::toast`) shows as a compact card under the

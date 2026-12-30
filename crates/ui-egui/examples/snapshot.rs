@@ -11,6 +11,7 @@
 //! card), Experienced workbench, and Home in Studio Light.
 
 use craft_anything_engine::Mode;
+use craft_anything_ui_egui::panes::Pane;
 use craft_anything_ui_egui::state::{FirstRunStep, Screen};
 use craft_anything_ui_egui::{CraftApp, demo};
 use std::path::PathBuf;
@@ -817,6 +818,23 @@ fn main() {
     ] {
         if want(name) {
             render(&out, name, w, h, scale, panes(sidebar, side, width));
+        }
+    }
+    // A pane on its way out or in, over the page as it will be.
+    for (name, pane, open) in [
+        ("zz-sidebar-folding", Pane::Sidebar, false),
+        ("zz-sidebar-showing", Pane::Sidebar, true),
+        ("zz-side-folding", Pane::Side, false),
+        ("zz-side-showing", Pane::Side, true),
+    ] {
+        if want(name) {
+            let folded = |p| open && p == pane;
+            render_then(&out, name, w, h, scale, panes(folded(Pane::Sidebar), folded(Pane::Side), None), move |harness| {
+                craft_anything_ui_egui::panes::set_open(harness.state_mut(), pane, open);
+                let now = harness.ctx.input(|i| i.time);
+                harness.input_mut().time = Some(now + f64::from(craft_anything_ui_egui::motion::Motion::Pane.secs()) / 5.0);
+                harness.step();
+            });
         }
     }
     // The smallest window: the side panel opened from its tab, over the feed; and the sidebar.

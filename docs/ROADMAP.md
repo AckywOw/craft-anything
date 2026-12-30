@@ -3309,6 +3309,9 @@ branch and merged into that one after review and green checks.
 - [x] Spinners, sweeps and pulses draw at the display's rate while the person is at the window, and
       every animation asks for its frames in one place (`motion`); idle, the window isn't drawn —
       branch `bugfix/r2.14-animation-frame-rate`
+- [x] What moves starts fast and slows down as it arrives, and what leaves is gone sooner; while a
+      pane slides, the conversation is laid out once at the width it will have, and the message
+      the person is at keeps its place — branch `bugfix/r2.14-pane-motion`
 - [ ] The conversation's scroll bar as a ruler, with a tick at each message the person sent: click
       a tick to go to that message
 - [ ] Send a saved selection's messages to the builder with the next request, as what it is about

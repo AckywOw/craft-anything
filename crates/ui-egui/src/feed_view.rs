@@ -440,7 +440,7 @@ impl Arrivals {
         if t < 1.0 {
             motion::next_frame(ctx);
         }
-        egui::emath::easing::cubic_out(t)
+        Motion::FeedItem.eased(t)
     }
 }
 

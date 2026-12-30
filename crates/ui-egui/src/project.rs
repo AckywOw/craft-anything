@@ -1776,6 +1776,9 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     crate::panes::side(app, ui, page, |app, ui| side(app, ui, &ws));
     let waiting = app.open_run().filter(|r| r.is_running()).map(RebuildRun::waiting).unwrap_or_default();
     let roomy = crate::panes::clear_of_tabs(chat::PANE_MARGIN);
+    // While a pane slides the page has the width it will have, and the pane covers or uncovers its
+    // right end: what is on it is laid out once, not on every frame.
+    let page_to_be = app.state.panes.page_to_be();
     // What needs the person sits between the feed and the composer, at most its share of the
     // pane, and gives way to the composer before the feed does (it scrolls inside itself).
     let pending = crate::needs_you::pending(&app.state.feed);
@@ -1818,7 +1821,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     let region_need = if pending.is_empty() {
         crate::needs_you::quiet_need(ui.ctx(), &ws.root, &unknowns, &queued, crate::follow_ups::held(app, &ws.root).is_some())
     } else {
-        crate::needs_you::need(ui.ctx(), &ws.root, &pending, column(app, ui.available_width() - roomy.sum().x, roomy.right).0)
+        crate::needs_you::need(ui.ctx(), &ws.root, &pending, column(app, page_to_be.unwrap_or(ui.available_width()) - roomy.sum().x, roomy.right).0)
     };
     let page_height = ui.available_height();
     // With no request waiting the plan stays pinned over the prompt box, unless it is tight.
@@ -1837,8 +1840,14 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
     let has_region = needs_you || (tight && steps.is_some());
     let (margin, composer_gap) = (if tight { slim } else { roomy }, gap_over_prompt(tight));
     egui::CentralPanel::default().frame(egui::Frame::new().fill(t.canvas).inner_margin(margin)).show(ui, |ui| {
-        let width = ui.available_width();
-        let (max_w, pad) = column(app, width, margin.right);
+        let (width, right) = (ui.available_width(), ui.max_rect().right());
+        let to_be = page_to_be.map_or(width, |w| (w - margin.sum().x).max(0.0));
+        let max_w = column(app, to_be, margin.right).0;
+        // It starts where a column in the room there is now would, so it goes there with the pane.
+        let pad = column(app, width, margin.right).1;
+        let width = width.max(to_be);
+        // What is past the room there is now isn't shown: the panel cuts it there.
+        ui.set_max_width(width);
         // The feed gets what the prompt box leaves; the box grows with its text, so its height
         // is measured each frame and used on the next. It keeps a few lines even when a tall
         // composer needs the room, and the composer scrolls instead.
@@ -1955,7 +1964,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // The checkboxes of messages being selected take their room from the conversation's left.
         let checks = crate::selecting::column(app, ui.ctx(), &ws.root);
         let left = checks.width();
-        let hold = app.feed_anchor.begin(&ws.root, left) && app.outline.goto.is_none();
+        let hold = app.feed_anchor.begin(&ws.root, [left, max_w]) && app.outline.goto.is_none();
         let feed_area = ui.allocate_ui_with_layout(rest, egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_min_height(rest.y);
             let area = egui::ScrollArea::vertical()
@@ -1985,7 +1994,8 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                 viewport.top()
             })
         });
-        let view = feed_area.inner.inner_rect;
+        let mut view = feed_area.inner.inner_rect;
+        view.max.x = view.max.x.min(right);
         // Narrower messages can be taller. The one the person is at stays where it is, and what
         // is around it gives way: drawn again from there before this frame is shown.
         let moved = app.feed_anchor.take_moved();
@@ -2527,31 +2537,33 @@ pub(crate) fn reading_conversation(app: &CraftApp, root: &Path) -> bool {
 /// How tall each item of a conversation was last drawn, while what decides that (the project, the
 /// column's width, the scale, the font, the mode and the language) stays the same.
 ///
-/// While the column of checkboxes slides in or out the width changes on every frame. What is out
-/// of view then keeps the height it had, so a long conversation isn't laid out again and again;
-/// once the width stays, every height is measured again.
+/// While the column of checkboxes slides in or out the width changes on every frame, and while a
+/// pane does, once. What is out of view then keeps the height it had, so a long conversation isn't
+/// laid out again and again, nor before the first frame of a slide; once the width stays, every
+/// height is measured again.
 #[derive(Default)]
 pub(crate) struct FeedHeights {
     /// The project, then the width, the usual width (`message_actions::beside` goes by it), the
     /// scale and the font, then the mode and the language.
     key: Option<(PathBuf, [u32; 4], bool, String)>,
-    /// The width was changing when these were drawn, so they aren't of one width.
-    moving: bool,
+    /// The width changed while these were drawn, so they aren't of one width.
+    mixed: bool,
     /// By the item's id (`false`), or for the line a run of work folds into, by the run's first
     /// item's id (`true`), with its [`size_mark`] then, so a height stays with its item when items
     /// before it go (a folded checklist replaced).
     heights: HashMap<(FeedId, bool), (SizeMark, f32)>,
 }
 
-/// The item that keeps its place in the view while the column of checkboxes slides in or out: a
-/// narrower conversation can be taller, over that item too. It is the message the person is at: the
-/// one pressed, with the keyboard or under the pointer, else the first in view; none at the
-/// conversation's end, which stays in view by itself.
+/// The item that keeps its place in the view while the column of checkboxes or a pane slides in or
+/// out, or the window changes width: a narrower conversation can be taller, over that item too. It
+/// is the message the person is at: the one pressed, with the keyboard or under the pointer, else
+/// the first in view; none at the conversation's end, which stays in view by itself.
 #[derive(Default)]
 pub(crate) struct FeedAnchor {
     root: PathBuf,
-    /// The room the column of checkboxes took when the conversation was last drawn.
-    left: f32,
+    /// The room the column of checkboxes took when the conversation was last drawn, and the usual
+    /// width it had then.
+    room: [f32; 2],
     /// The item, and how far down the conversation its top was.
     at: Option<(FeedId, f32)>,
     /// It is only the first in view, not one the person is at.
@@ -2565,14 +2577,14 @@ pub(crate) struct FeedAnchor {
 }
 
 impl FeedAnchor {
-    /// Before the conversation of `root` is drawn, with `left` taken from its width: whether an
+    /// Before the conversation of `root` is drawn in `room` (see [`FeedAnchor::room`]): whether an
     /// item keeps its place.
-    fn begin(&mut self, root: &Path, left: f32) -> bool {
+    fn begin(&mut self, root: &Path, room: [f32; 2]) -> bool {
         if self.root != root {
-            *self = FeedAnchor { root: root.to_path_buf(), left, ..Default::default() };
+            *self = FeedAnchor { root: root.to_path_buf(), room, ..Default::default() };
         }
-        self.holding |= self.left != left;
-        self.left = left;
+        self.holding |= self.room != room;
+        self.room = room;
         self.holding && self.at.is_some()
     }
 
@@ -2644,7 +2656,8 @@ pub(crate) fn needs_whole_feed(ui: &Ui) -> bool {
         })
     });
     moves
-        || (ctx.memory(|m| m.focused().is_some()) && !ctx.text_edit_focused())
+        // A pane's tab is outside the conversation, and has the keyboard while its pane slides.
+        || (ctx.memory(|m| m.focused().is_some_and(|id| !crate::panes::is_tab(id))) && !ctx.text_edit_focused())
         || ctx.plugin_opt::<egui::text_selection::LabelSelectionState>().is_some_and(|p| p.lock().has_selection())
         || ctx.accesskit_node_builder(ui.unique_id(), |_| ()).is_some()
 }
@@ -2687,15 +2700,18 @@ fn draw_items(
     let sizes = [width, full, ui.ctx().pixels_per_point(), ui.text_style_height(&egui::TextStyle::Body)].map(f32::to_bits);
     let key = (ws.root.clone(), sizes, advanced, crate::i18n::language());
     let mut heights = std::mem::take(&mut app.feed_heights);
-    let usable = match &heights.key {
-        // The width alone may differ.
-        Some((root, [_, rest @ ..], mode, language)) if checks.moving() => (root, &rest[..], mode, language) == (&key.0, &key.1[1..], &key.2, &key.3),
-        before => !heights.moving && before.as_ref() == Some(&key),
-    };
-    if !usable {
-        heights = FeedHeights { key: Some(key), ..Default::default() };
+    let moving = checks.moving() || app.state.panes.page_to_be().is_some();
+    if heights.mixed || heights.key.as_ref() != Some(&key) {
+        let same_but_width = heights
+            .key
+            .as_ref()
+            .is_some_and(|(root, [_, _, rest @ ..], mode, language)| (root, &rest[..], mode, language) == (&key.0, &key.1[2..], &key.2, &key.3));
+        if moving && same_but_width {
+            heights.mixed = true;
+        } else {
+            heights = FeedHeights { key: Some(key), ..Default::default() };
+        }
     }
-    heights.moving = checks.moving();
     // A question is drawn before the item it was asked after, so no run of work goes across one.
     let breaks: Vec<usize> = app.asked.get(&ws.root).map(|l| l.iter().map(|a| a.after).collect()).unwrap_or_default();
     // When each item came, for its fade; kept per project.
@@ -2761,7 +2777,7 @@ fn draw_items(
     note_focused_item(app, ctx, ws, items, &pass.drawn, ui.layer_id(), ui.clip_rect());
     let place = |id: &FeedId| items.position(id).and_then(|i| pass.drawn.iter().find(|(drawn, _)| *drawn == i)).map(|(_, r)| r.top() - top);
     let kept = app.feed_anchor.at.as_ref().and_then(|(id, _)| place(id));
-    if !app.feed_anchor.drawn(kept, checks.moving()) {
+    if !app.feed_anchor.drawn(kept, moving) {
         let near = item_near(app, ui, items, &pass.drawn, pass.pressed.as_ref().map(|(id, _)| id));
         app.feed_anchor.by_view = near.is_none();
         let id = near.or_else(|| items.id(pass.top?));
@@ -6079,9 +6095,13 @@ mod tests {
         let frames = |m: Motion| (f64::from(m.secs()) / STEP) as usize;
         assert!(moves(&mut app) >= frames(Motion::FeedItem), "the conversation appears");
         crate::panes::set_open(&mut app, crate::panes::Pane::Side, false);
-        assert!(moves(&mut app) >= frames(Motion::Pane), "the side panel folds");
+        // What leaves takes less.
+        let folding = (f64::from(Motion::Pane.leaving_secs()) / STEP) as usize;
+        assert!(moves(&mut app) >= folding, "the side panel folds");
+        crate::panes::set_open(&mut app, crate::panes::Pane::Side, true);
+        assert!(moves(&mut app) >= frames(Motion::Pane), "the side panel shows");
         crate::panes::set_open(&mut app, crate::panes::Pane::Sidebar, false);
-        assert!(moves(&mut app) >= frames(Motion::Pane), "the sidebar folds");
+        assert!(moves(&mut app) >= folding, "the sidebar folds");
         crate::selecting::toggle(&mut app, &ctx);
         assert!(moves(&mut app) >= frames(Motion::Pane), "the checkboxes slide in");
         let step = app.state.feed.iter().position(|i| matches!(i, FeedItem::Step { .. })).unwrap();
@@ -6100,6 +6120,103 @@ mod tests {
         };
         app.state.feed.push(FeedItem::Ask { request, answer: None, submission: None });
         assert!(moves(&mut app) >= frames(Motion::Tray), "what needs the person slides up");
+    }
+
+    /// While a pane slides, its edge moves on every frame but the conversation is wrapped once, for
+    /// the width it will have, and is measured as a whole only once the pane is there. The message
+    /// at the top of the view keeps its place through all of it, also when the pane turns back half
+    /// way, and with Reduce motion, when it is there at once.
+    #[test]
+    fn a_pane_slides_over_a_conversation_wrapped_once_that_keeps_its_place() {
+        use crate::panes::Pane;
+        use craft_anything_engine::settings::ReduceMotion;
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Game", "Make a game", TargetRef::None).unwrap();
+        let mut feed = craft_anything_engine::feed::load_for_write(&ws);
+        for i in 0..60 {
+            // Of many lengths, so some take more lines in a narrower column.
+            feed.push(FeedItem::User(UserItem::Text(format!("Request {i} {}", "word ".repeat(40 + i)))));
+            feed.push(FeedItem::Agent { text: format!("Answer {i} {}", "word ".repeat(50 + i)), streaming: false });
+        }
+        craft_anything_engine::feed::save(&ws.root, &mut feed).unwrap();
+        let sizes = [(1280.0, 820.0, Pane::Side), (1280.0, 820.0, Pane::Sidebar), (1000.0, 700.0, Pane::Sidebar)];
+        for (w, h, pane, reduce) in sizes.into_iter().flat_map(|(w, h, pane)| [(w, h, pane, false), (w, h, pane, true)]) {
+            let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Experienced, true));
+            app.settings.reduce_motion = if reduce { ReduceMotion::On } else { ReduceMotion::Off };
+            app.open_workspace(ws.clone());
+            settle_conversation(&mut app);
+            let all = app.state.feed.len();
+            let ctx = egui::Context::default();
+            CraftApp::setup_context(&ctx);
+            let mut time = 0.0;
+            // One frame: where the pane's tab is, the messages painted (first two words, the width
+            // they were wrapped to, their top) and how many items were laid out for it.
+            let mut frame = |app: &mut CraftApp, events: Vec<egui::Event>| {
+                time += 0.01;
+                ITEMS_LAID_OUT.with(|n| n.set(0));
+                let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(w, h)));
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect, time: Some(time), events, ..Default::default() }, |ui| app.show(ui));
+                out.textures_delta.clear();
+                let shown: Vec<(String, f32, f32)> = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text().contains(" word ") => {
+                            let name = t.galley.text().split(' ').take(2).collect::<Vec<_>>().join(" ");
+                            Some((name, t.galley.job.wrap.max_width, t.pos.y))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let tab = ctx.read_response(egui::Id::unique(("pane-handle", pane))).unwrap().rect.left();
+                (tab, shown, ITEMS_LAID_OUT.with(std::cell::Cell::get))
+            };
+            for _ in 0..80 {
+                frame(&mut app, Vec::new());
+            }
+            let wheel = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 1500.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(&mut app, vec![egui::Event::PointerMoved(egui::pos2(w / 2.0, h / 2.0)), wheel]);
+            for _ in 0..80 {
+                frame(&mut app, Vec::new());
+            }
+            frame(&mut app, vec![egui::Event::PointerGone]);
+            // Folded, shown, then folded and shown again half way.
+            for (open, frames) in [(false, 40), (true, 40), (false, 6), (true, 40)] {
+                let case = format!("{w}x{h}, {pane:?}, reduced {reduce}, open {open}, {frames} frames");
+                let (_, shown, _) = frame(&mut app, Vec::new());
+                let at = app.feed_anchor.at.as_ref().and_then(|(id, _)| app.state.feed.position(id)).unwrap();
+                let kept = message_actions::words(&app.state.feed[at]).unwrap().split(' ').take(2).collect::<Vec<_>>().join(" ");
+                let find = |shown: &[(String, f32, f32)]| shown.iter().find(|(name, ..)| *name == kept).cloned();
+                let (_, _, top) = find(&shown).unwrap_or_else(|| panic!("{case}: {kept} isn't in view: {shown:?}"));
+                crate::panes::set_open(&mut app, pane, open);
+                // The tab's place read after a frame can be the one it had on the frame before.
+                let (mut tabs, mut widths, mut whole) = (Vec::new(), Vec::new(), Vec::new());
+                for i in 0..frames {
+                    let (tab, shown, laid_out) = frame(&mut app, Vec::new());
+                    tabs.push(tab);
+                    let (_, width, y) = find(&shown).unwrap_or_else(|| panic!("{case}, frame {i}: {kept} is out of view"));
+                    widths.push(width);
+                    assert!((y - top).abs() < 1.0, "{case}, frame {i}: {kept} went from {top} to {y}");
+                    if laid_out >= all {
+                        whole.push(i);
+                        assert!(app.state.panes.page_to_be().is_none(), "{case}, frame {i}: the whole conversation is laid out while the pane slides");
+                    }
+                }
+                tabs.dedup();
+                assert_eq!(tabs.len() <= 2, reduce, "{case}: the pane moves over several frames, at once with Reduce motion: {tabs:?}");
+                let rises = tabs.is_sorted() || tabs.iter().rev().is_sorted();
+                assert!(rises, "{case}: it goes one way: {tabs:?}");
+                widths.dedup();
+                assert!(widths.len() <= 2, "{case}: wrapped to {widths:?}");
+                assert!(whole.len() <= 1, "{case}: the whole conversation was laid out on frames {whole:?}");
+            }
+        }
     }
 
     #[test]

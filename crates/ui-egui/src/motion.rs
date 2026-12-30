@@ -6,7 +6,8 @@
 //! The window is drawn only when something asks for a frame, and everything that moves asks here:
 //!
 //! - What eases to a new state and stops: [`ease`] and [`slide`], or, with a clock of its own,
-//!   [`duration`] and [`next_frame`]. It draws at the display's rate until it is there.
+//!   [`duration`], [`Motion::eased`] and [`next_frame`]. It draws at the display's rate until it is
+//!   there. What moves starts fast and slows down as it arrives; what leaves is gone sooner.
 //! - What moves for as long as it shows (spinners, sweeps, a pulse): [`clock`] and [`endless`],
 //!   which draws at the display's rate while the person is there to see it.
 //! - What doesn't move but changes with time (a clock's seconds, a percentage): [`refresh`].
@@ -24,9 +25,10 @@ use std::time::Duration;
 /// A kind of movement, with its length when motion is allowed (the study's motion table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
-    /// Hover, press and focus fade in and out; a switch slides.
+    /// Hover, press and focus fade in and out.
     Hover,
-    /// A card or fold opens or closes (egui's own folds and fades use it too).
+    /// A card or fold opens or closes (egui's own folds and fades use it too); a switch's knob goes
+    /// across.
     Fold,
     /// A pane folds away or shows, sliding over the content; the column of checkboxes slides in
     /// beside the conversation, or out.
@@ -43,6 +45,26 @@ pub enum Motion {
 
 impl Motion {
     pub const ALL: [Motion; 7] = [Motion::Hover, Motion::Fold, Motion::Pane, Motion::Tray, Motion::FeedItem, Motion::Stagger, Motion::Segment];
+
+    /// How long the same thing takes to go away, in seconds: what leaves is out of the way sooner
+    /// than what comes.
+    pub const fn leaving_secs(self) -> f32 {
+        match self {
+            Motion::Fold => 0.12,
+            Motion::Pane => 0.13,
+            _ => self.secs(),
+        }
+    }
+
+    /// How far along it is after the share `t` of its time, both from 0 to 1. What moves or grows
+    /// starts fast and slows down as it arrives, so it answers a press at once. A fade in place
+    /// goes evenly: there is no place to arrive at.
+    pub fn eased(self, t: f32) -> f32 {
+        match self {
+            Motion::Hover | Motion::Stagger => t,
+            Motion::Fold | Motion::Pane | Motion::Tray | Motion::FeedItem | Motion::Segment => egui::emath::easing::cubic_out(t),
+        }
+    }
 
     /// Seconds, when motion is allowed. Use [`duration`]: it is zero when motion is reduced.
     pub const fn secs(self) -> f32 {
@@ -92,27 +114,58 @@ pub fn next_frame(ctx: &Context) {
     ctx.request_repaint();
 }
 
-/// How far on `id` is, from 0 (off) to 1 (on), easing to `on` over `motion`.
+/// How far on `id` is, from 0 (off) to 1 (on), easing to `on` over `motion`; going off takes
+/// [`Motion::leaving_secs`].
 pub fn ease(ctx: &Context, id: Id, on: bool, motion: Motion) -> f32 {
-    ease_over(ctx, id, on, duration(ctx, motion))
+    let secs = if on { motion.secs() } else { motion.leaving_secs() };
+    toward(ctx, id, f32::from(u8::from(on)), secs, motion)
 }
 
-/// [`ease`] over `secs`, which the caller had from [`duration`], or 0 to be there at once.
-pub fn ease_over(ctx: &Context, id: Id, on: bool, secs: f32) -> f32 {
-    let how = ctx.animate_bool_with_time(id, on, secs);
-    if how > 0.0 && how < 1.0 {
-        next_frame(ctx);
-    }
-    how
+/// Puts `id`, which [`ease`] moves, there at once.
+pub fn put(ctx: &Context, id: Id, on: bool) {
+    let to = f32::from(u8::from(on));
+    ctx.data_mut(|d| d.insert_temp(id, Move { from: to, to, how: 1.0, at: 0.0, frame: 0 }));
 }
 
 /// Where `id` is on its way to `to`, over `motion`.
 pub fn slide(ctx: &Context, id: Id, to: f32, motion: Motion) -> f32 {
-    let at = ctx.animate_value_with_time(id, to, duration(ctx, motion));
-    if at != to {
+    toward(ctx, id, to, motion.secs(), motion)
+}
+
+/// Something on its way.
+#[derive(Clone, Copy)]
+struct Move {
+    from: f32,
+    to: f32,
+    /// The share of its time gone by, before the curve.
+    how: f32,
+    /// When, and on which frame, it was last asked for.
+    at: f64,
+    frame: u64,
+}
+
+/// Moves `id` to `to` in `secs` along `motion`'s curve; what is asked for the first time is there.
+/// Sent elsewhere on the way it goes on from where it is. A frame counts for no longer than frames
+/// take, so a pause before it skips nothing, and one drawn in several passes counts once.
+fn toward(ctx: &Context, id: Id, to: f32, secs: f32, motion: Motion) -> f32 {
+    let (now, dt) = ctx.input(|i| (i.time, f64::from(i.stable_dt)));
+    let frame = ctx.cumulative_frame_nr();
+    let place = |m: &Move| if m.how >= 1.0 { m.to } else { egui::lerp(m.from..=m.to, motion.eased(m.how)) };
+    let mut m = ctx.data(|d| d.get_temp::<Move>(id)).unwrap_or(Move { from: to, to, how: 1.0, at: now, frame });
+    if m.to != to {
+        m = Move { from: place(&m), to, how: 0.0, ..m };
+    }
+    if reduced(ctx) {
+        m.how = 1.0;
+    } else if m.frame != frame {
+        m.how = (m.how + ((now - m.at).clamp(0.0, dt) as f32 / secs)).min(1.0);
+    }
+    (m.at, m.frame) = (now, frame);
+    ctx.data_mut(|d| d.insert_temp(id, m));
+    if m.how < 1.0 {
         next_frame(ctx);
     }
-    at
+    place(&m)
 }
 
 /// How often an endless animation draws once nobody has touched the window for [`LEFT_ALONE`]: a
@@ -257,6 +310,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What moves is more than half way at half its time, never goes back, and ends exactly where it
+    /// was sent, sooner when it leaves than when it comes. Turned back on the way it goes on from
+    /// where it is.
+    #[test]
+    fn what_moves_starts_fast_ends_where_it_was_sent_and_turns_back_without_a_jump() {
+        const STEP: f64 = 0.005;
+        for m in [Motion::Fold, Motion::Pane, Motion::Segment] {
+            let ctx = Context::default();
+            let mut time = 0.0;
+            let mut run = |on: bool, frames: usize| -> Vec<f32> {
+                (0..frames)
+                    .map(|_| {
+                        time += STEP;
+                        let at = std::cell::Cell::new(0.0);
+                        wait(&ctx, time, true, Vec::new(), &|ctx| at.set(ease(ctx, Id::unique("x"), on, m)));
+                        at.get()
+                    })
+                    .collect()
+            };
+            run(false, 3);
+            let coming = run(true, 100);
+            let half = (f64::from(m.secs()) / STEP / 2.0) as usize;
+            // Going evenly it would be half way, give or take a frame.
+            assert!(coming[half] > 0.6 && coming[half] < 1.0, "{m:?} at half its time: {coming:?}");
+            assert!(coming.is_sorted() && coming[0] > 0.0 && coming.last() == Some(&1.0), "{m:?}: {coming:?}");
+            let leaving = run(false, 100);
+            assert!(leaving.iter().rev().is_sorted() && leaving.last() == Some(&0.0), "{m:?}: {leaving:?}");
+            let moving = |v: &[f32]| v.iter().filter(|v| **v > 0.0 && **v < 1.0).count();
+            assert!(moving(&leaving) <= moving(&coming), "{m:?} leaves in {} frames, came in {}", moving(&leaving), moving(&coming));
+            // Turned back while still on its way in.
+            let there = *run(true, half / 2).last().unwrap();
+            let back = run(false, 100);
+            assert!(there < 1.0 && back[0] <= there && there - back[0] < there / 2.0, "{m:?}: from {there} to {}", back[0]);
+            assert!(back.iter().rev().is_sorted() && back.last() == Some(&0.0), "{m:?}: {back:?}");
+        }
+    }
+
+    /// A frame drawn again before it is shown has what moves where it was: egui may count time on
+    /// for the second pass, and what the pass is drawn again for was measured in the first.
+    #[test]
+    fn a_frame_drawn_twice_moves_once() {
+        let ctx = Context::default();
+        let mut shown = Vec::new();
+        for frame in 0..6 {
+            let passes = std::cell::RefCell::new(Vec::new());
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                passes.borrow_mut().push(ease(ui.ctx(), Id::unique("x"), frame > 0, Motion::Pane));
+                ui.ctx().request_discard("again");
+            });
+            out.textures_delta.clear();
+            let passes = passes.into_inner();
+            assert!(passes.len() > 1 && passes.iter().all(|p| *p == passes[0]), "frame {frame}: {passes:?}");
+            shown.push(passes[0]);
+        }
+        shown.dedup();
+        assert!(shown.len() > 3, "it moves from frame to frame: {shown:?}");
     }
 
     /// A spinner draws every frame while the person is there, 30 a second once the window has been

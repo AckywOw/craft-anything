@@ -163,6 +163,12 @@ pub struct Live {
     pub over: Option<Pane>,
     /// Each pane had no room beside the page on the last frame it was drawn.
     narrow: [bool; 2],
+    /// The width of what the panes and the page share, and what each pane takes of it once it is at
+    /// rest.
+    window: f32,
+    rest: [f32; 2],
+    /// Each pane is on its way there.
+    sliding: [bool; 2],
     /// The keyboard goes to this pane's tab on the next frame (it opened over the page, or closed).
     focus: Option<Pane>,
     /// The last fold or show, as a screen reader hears it.
@@ -183,6 +189,28 @@ impl Live {
             self.over = None;
         }
     }
+
+    /// `pane` takes `shown` of the room beside it now, and `rest` once it is at rest.
+    fn set_rest(&mut self, pane: Pane, shown: f32, rest: f32) {
+        self.rest[pane.index()] = rest;
+        self.sliding[pane.index()] = shown != rest;
+    }
+
+    /// While a pane slides, how wide the page beside the panes will be when it is there: the page
+    /// is laid out at that width from the first frame, as text wrapped anew on every frame is
+    /// slow. None at rest.
+    pub fn page_to_be(&self) -> Option<f32> {
+        self.sliding.contains(&true).then(|| self.window - self.rest.iter().sum::<f32>())
+    }
+}
+
+/// Whether `id` is a pane's tab.
+pub(crate) fn is_tab(id: Id) -> bool {
+    [Pane::Sidebar, Pane::Side].into_iter().any(|pane| id == tab_id(pane))
+}
+
+fn tab_id(pane: Pane) -> Id {
+    Id::unique(("pane-handle", pane))
 }
 
 /// The width the person gave `pane`.
@@ -285,7 +313,9 @@ pub fn sidebar(app: &mut CraftApp, ui: &mut Ui, add: impl Fn(&mut CraftApp, &mut
     let fold = narrow || app.state.sidebar_folded;
     let full = SIDEBAR.clamp(app.state.sidebar_width, body.width());
     let open_t = motion::ease(&ctx, Id::unique("sidebar-open"), !fold, Motion::Pane);
-    let shown = egui::lerp(crate::sidebar::FOLDED..=full, open_t);
+    let shown = on_the_way(&ctx, crate::sidebar::FOLDED, full, open_t);
+    app.state.panes.window = body.width();
+    app.state.panes.set_rest(Pane::Sidebar, shown, if fold { crate::sidebar::FOLDED } else { full });
     let rect = egui::Panel::left("app-sidebar")
         .exact_size(shown)
         .resizable(false)
@@ -332,15 +362,22 @@ pub fn side(app: &mut CraftApp, ui: &mut Ui, page: Rect, add: impl Fn(&mut Craft
     let ctx = ui.ctx().clone();
     let t = Tokens::get(&ctx);
     let room = ui.available_rect_before_wrap();
-    let narrow = !SIDE.fits(room.width());
+    // While the sidebar slides, by the room there will be, so both go at once and to the width
+    // they keep.
+    let live = &app.state.panes;
+    let room_to_be = if live.sliding[Pane::Sidebar.index()] { live.window - live.rest[Pane::Sidebar.index()] } else { room.width() };
+    let narrow = !SIDE.fits(room_to_be);
     app.state.panes.set_narrow(Pane::Side, narrow);
     let over_t = slide(&ctx, Pane::Side, app.state.panes.over == Some(Pane::Side));
-    let full = SIDE.clamp(app.state.side_width, room.width());
-    let open_t = motion::ease(&ctx, Id::unique("side-open"), !narrow && !app.state.side_folded, Motion::Pane);
+    let full = SIDE.clamp(app.state.side_width, room_to_be);
+    let open = !narrow && !app.state.side_folded;
+    let open_t = motion::ease(&ctx, Id::unique("side-open"), open, Motion::Pane);
+    let width = on_the_way(&ctx, 0.0, full, open_t);
+    app.state.panes.set_rest(Pane::Side, width, if open { full } else { 0.0 });
     let mut edge = room.right() - TAB_IN;
-    if open_t > 0.0 {
+    if width > 0.0 {
         let rect = egui::Panel::right("project-side")
-            .exact_size(full * open_t)
+            .exact_size(width)
             .resizable(false)
             .frame(egui::Frame::new().fill(t.canvas))
             .show(ui, |ui| {
@@ -361,7 +398,8 @@ pub fn side(app: &mut CraftApp, ui: &mut Ui, page: Rect, add: impl Fn(&mut Craft
             })
             .response
             .rect;
-        edge = rect.left();
+        // Its tab stops where it is once the panel is folded, not past it.
+        edge = rect.left().min(edge);
         if over_t == 0.0 {
             crate::keys::region(app, crate::keys::Region::Side, rect);
         }
@@ -374,6 +412,13 @@ pub fn side(app: &mut CraftApp, ui: &mut Ui, page: Rect, add: impl Fn(&mut Craft
     } else {
         handle_area(&ctx, app, Pane::Side, edge, page.center().y);
     }
+}
+
+/// How wide a pane is on its way from `folded` to `full`, on a whole pixel while it moves.
+fn on_the_way(ctx: &egui::Context, folded: f32, full: f32, t: f32) -> f32 {
+    use egui::emath::GuiRounding as _;
+    let w = egui::lerp(folded..=full, t);
+    if t > 0.0 && t < 1.0 { w.round_to_pixels(ctx.pixels_per_point()) } else { w }
 }
 
 /// How far a pane open over the page has slid in: 0 gone, 1 all the way.
@@ -395,9 +440,10 @@ fn over(ctx: &egui::Context, app: &mut CraftApp, pane: Pane, at: Over, add: impl
     let open = app.state.panes.over == Some(pane);
     let Over { room, top, t: shown } = at;
     let w = pane.limits().clamp(width(app, pane), f32::INFINITY).min(room.width() - OVER_GAP).max(0.0);
+    let in_view = on_the_way(ctx, 0.0, w, shown);
     let left = match pane {
-        Pane::Sidebar => room.left() - (1.0 - shown) * w,
-        Pane::Side => room.right() - shown * w,
+        Pane::Sidebar => room.left() + in_view - w,
+        Pane::Side => room.right() - in_view,
     };
     let rect = Rect::from_min_max(pos2(left, top), pos2(left + w, room.bottom()));
     if open {
@@ -507,7 +553,7 @@ fn handle(ui: &mut Ui, app: &mut CraftApp, pane: Pane, edge_x: f32, y: f32) {
     let rect = tab_rect(pane, edge_x, y);
     let target = target_rect(ui.ctx(), pane, rect, edge_x);
     ui.expand_to_include_rect(target);
-    let id = Id::unique(("pane-handle", pane));
+    let id = tab_id(pane);
     let resp = ui.interact(target, id, Sense::click());
     if app.state.panes.focus == Some(pane) {
         app.state.panes.focus = None;

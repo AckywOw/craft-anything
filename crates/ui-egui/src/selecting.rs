@@ -84,15 +84,10 @@ fn column_id(root: &Path) -> Id {
 pub(crate) fn column(app: &mut CraftApp, ctx: &egui::Context, root: &Path) -> Column {
     let selecting = app.selecting.as_ref().filter(|s| s.root == root);
     let on = selecting.is_some();
-    let time = if selecting.is_some_and(|s| s.at_once) { 0.0 } else { motion::duration(ctx, Motion::Pane) };
-    // A frame drawn a second time, to put the conversation back, has the width it was put back for:
-    // egui may count the time on in between.
-    let (frame, id) = (ctx.cumulative_frame_nr(), column_id(root).with("frame"));
-    let open = match ctx.data(|d| d.get_temp::<(u64, bool, f32)>(id)).filter(|(f, was, _)| *f == frame && *was == on) {
-        Some((_, _, open)) => open,
-        None => motion::ease_over(ctx, column_id(root), on, time),
-    };
-    ctx.data_mut(|d| d.insert_temp(id, (frame, on, open)));
+    if selecting.is_some_and(|s| s.at_once) {
+        motion::put(ctx, column_id(root), true);
+    }
+    let open = motion::ease(ctx, column_id(root), on, Motion::Pane);
     if let Some(s) = selecting {
         app.was_ticked.clone_from(&s.ticked);
     } else if open <= 0.0 {
@@ -179,7 +174,7 @@ pub(crate) fn follow_page(app: &mut CraftApp, ctx: &egui::Context) {
     let shown = app.workspace.as_ref().filter(|_| app.state.screen == Screen::Project).map(|w| &w.root);
     if let Some(s) = app.selecting.as_ref().filter(|s| Some(&s.root) != shown) {
         // Out of sight, so gone at once: nothing slides when the project is opened again.
-        motion::ease_over(ctx, column_id(&s.root), false, 0.0);
+        motion::put(ctx, column_id(&s.root), false);
         stop(app);
     }
 }

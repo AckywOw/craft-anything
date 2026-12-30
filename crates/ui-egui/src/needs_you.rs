@@ -685,7 +685,7 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
     // The slide moves the drawing, never the layout: the region takes its whole height from the
     // first frame, and what's drawn eases up into it from below.
     let last = ctx.data(|d| d.get_temp::<f32>(key(root, "height"))).unwrap_or(max_height);
-    let lift = (1.0 - ease_out(shown)) * last;
+    let lift = (1.0 - Motion::Tray.eased(shown)) * last;
     let mut inner = ui.new_child(group(lift));
     inner.set_clip_rect(ui.clip_rect().intersect(Rect::from_min_size(top, Vec2::new(width, max_height))));
     // When it doesn't all fit, it ends on a whole row at rest (measured on the frame before), and
@@ -839,10 +839,6 @@ pub fn gone(ctx: &egui::Context, root: &std::path::Path) {
         d.remove::<f64>(key(root, "arrived"));
         d.remove::<f32>(key(root, "height"));
     });
-}
-
-fn ease_out(x: f32) -> f32 {
-    1.0 - (1.0 - x).powi(3)
 }
 
 /// How one entry is drawn this frame.
