@@ -164,9 +164,8 @@ fn tab_row(ui: &mut Ui, tabs: &[(SideTab, &'static str)], tab: &mut SideTab) {
         }
         let before = |i: usize| widths.iter().take(i).sum::<f32>();
         let width_of = |i: usize| widths.get(i).copied().unwrap_or_default();
-        let slide = motion::duration(ui.ctx(), Motion::Segment);
-        let slid = ui.ctx().animate_value_with_time(Id::unique("side-tab-card"), before(at), slide);
-        let card_w = ui.ctx().animate_value_with_time(Id::unique("side-tab-card-width"), width_of(at), slide);
+        let slid = motion::slide(ui.ctx(), Id::unique("side-tab-card"), before(at), Motion::Segment);
+        let card_w = motion::slide(ui.ctx(), Id::unique("side-tab-card-width"), width_of(at), Motion::Segment);
         let card = Rect::from_min_size(pos2(rect.left() + pad + slid, rect.top() + pad), vec2(card_w, height - 2.0 * pad));
         ui.painter().add(widgets::segment_card(ui, card, 1.0));
         for (i, (which, glyph)) in tabs.iter().enumerate() {
@@ -476,7 +475,7 @@ fn stage(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
                         egui::Stroke::new(1.0, t.accent.gamma_multiply(0.6 - pulse * 0.4)),
                         egui::StrokeKind::Outside,
                     );
-                    widgets::animate(ui, widgets::FRAME);
+                    motion::endless(ui.ctx());
                 }
                 (t.on_accent, t.text)
             } else if here {

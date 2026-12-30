@@ -261,6 +261,8 @@ fn main() -> eframe::Result {
                 // `setup_context` installs the font stack.
                 let mut app = CraftApp::new(engine, hub);
                 CraftApp::setup_context(&cc.egui_ctx);
+                let software = cc.wgpu_render_state.as_ref().is_some_and(|s| s.adapter.get_info().device_type == eframe::wgpu::DeviceType::Cpu);
+                craft_anything_ui_egui::motion::set_software(&cc.egui_ctx, software);
                 app.notifier = craft_anything_ui_egui::tell::Notifier::system();
                 #[cfg(windows)]
                 if let renderer::Pick::Chain { set_aside: Some(s), .. } = pick {

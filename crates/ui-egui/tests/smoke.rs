@@ -8022,9 +8022,13 @@ fn a_long_message_is_cut_with_show_more_and_one_still_arriving_is_not() {
     for streaming in [false, true] {
         let tag = if streaming { "Arriving" } else { "Finished" };
         let text = long_words(tag);
-        let mut h = readable_feed(Mode::Beginner, egui::vec2(1280.0, 820.0), move |a| a.state.feed.push(FeedItem::Agent { text, streaming }));
+        let mut h = readable_feed(Mode::Beginner, egui::vec2(1280.0, 820.0), |_| {});
+        h.state_mut().state.feed.push(FeedItem::Agent { text, streaming });
+        // One still arriving has dots that never come to rest, so this counts frames.
+        h.run_steps(30);
         let last = format!("{tag} line 40.");
         if streaming {
+            h.get_by_label(&last);
             assert!(h.query_by_label("Show more").is_none(), "a message still arriving isn't cut");
             continue;
         }

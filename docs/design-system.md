@@ -83,7 +83,8 @@ in `theme::apply` to match: `Medium` in Simple mode, `Small` in Advanced.
 | A section's caption | `caption` |
 | A name and its value | `stat_row` |
 | Nothing to show yet | `empty_state` |
-| Work in progress | `Spinner`, `ProgressBar`, `working` (never egui's own: they redraw every frame) |
+| Work in progress | `Spinner`, `ProgressBar`, `working` (never egui's own: they redraw every frame behind other windows too) |
+| Something that moves | `motion::ease` and `motion::slide` (to a new state, over a `Motion`), `motion::endless` (for as long as it shows). Never egui's `animate_*` or a pace of your own |
 
 Every component paints its hover and pressed states with a short ease (`hover_t`), a focus ring,
 a disabled state where it has one, and names itself for screen readers. Labels are translated

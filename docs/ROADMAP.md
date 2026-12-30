@@ -3306,6 +3306,9 @@ branch and merged into that one after review and green checks.
       branch `feature/r2.14-tooltips`
 - [x] A message ticked while selecting has a highlight across its row, right of the checkboxes,
       which comes and goes with their column — branch `feature/r2.14-tick-highlight`
+- [x] Spinners, sweeps and pulses draw at the display's rate while the person is at the window, and
+      every animation asks for its frames in one place (`motion`); idle, the window isn't drawn —
+      branch `bugfix/r2.14-animation-frame-rate`
 - [ ] The conversation's scroll bar as a ruler, with a tick at each message the person sent: click
       a tick to go to that message
 - [ ] Send a saved selection's messages to the builder with the next request, as what it is about

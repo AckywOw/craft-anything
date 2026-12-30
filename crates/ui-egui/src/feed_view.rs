@@ -304,7 +304,7 @@ pub fn prose(ui: &mut Ui, id: egui::Id, text: &str, streaming: bool, glossary: b
     let text_at = top + Vec2::new(GUTTER.min(width), 0.0);
     let open_id = id.with("open");
     let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-    let openness = ctx.animate_bool_with_time(id.with("openness"), open, motion::duration(&ctx, Motion::Fold));
+    let openness = motion::ease(&ctx, id.with("openness"), open, Motion::Fold);
     let limit = (PROSE_LINES * ui.text_style_height(&egui::TextStyle::Body)).round();
     // The whole message's height as it was last laid out: where an unfolding one stops growing.
     let full_id = id.with("full");
@@ -438,7 +438,7 @@ impl Arrivals {
         self.start.insert(key.clone(), start);
         let t = ((now - start) / f64::from(length)).clamp(0.0, 1.0) as f32;
         if t < 1.0 {
-            ctx.request_repaint();
+            motion::next_frame(ctx);
         }
         egui::emath::easing::cubic_out(t)
     }

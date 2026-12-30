@@ -746,7 +746,10 @@ fn download_pill(ui: &mut Ui, title: &str, fraction: Option<f32>) -> egui::Respo
     let f = fraction.unwrap_or_else(|| (crate::motion::clock(ui.ctx()) * 0.6).fract() as f32).clamp(0.0, 1.0);
     ui.painter().rect_filled(egui::Rect::from_min_size(track.min, Vec2::new(track.width() * f, track.height())), 1.5 * s, t.accent);
     widgets::focus_ring(ui, &resp, rect);
-    widgets::animate(ui, std::time::Duration::from_millis(250));
+    match fraction {
+        Some(_) => crate::motion::refresh(ui.ctx(), std::time::Duration::from_millis(250)),
+        None => crate::motion::endless(ui.ctx()),
+    }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text.clone()));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -775,7 +778,7 @@ fn deep_toggle(app: &mut CraftApp, ui: &mut Ui, words: bool) {
     }
     // The little switch.
     let sw = egui::Rect::from_center_size(egui::pos2(rect.right() - 18.0 * s, rect.center().y), Vec2::new(22.0, 12.0) * s);
-    let how = ui.ctx().animate_bool(resp.id, deep);
+    let how = crate::motion::ease(ui.ctx(), resp.id, deep, crate::motion::Motion::Fold);
     ui.painter().rect_filled(sw, 6.0 * s, switch_track(&t, deep));
     let knob_x = egui::lerp(sw.left() + 6.0 * s..=sw.right() - 6.0 * s, how);
     ui.painter().circle_filled(egui::pos2(knob_x, sw.center().y), 4.5 * s, t.on_accent);

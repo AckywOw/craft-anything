@@ -90,12 +90,9 @@ pub(crate) fn column(app: &mut CraftApp, ctx: &egui::Context, root: &Path) -> Co
     let (frame, id) = (ctx.cumulative_frame_nr(), column_id(root).with("frame"));
     let open = match ctx.data(|d| d.get_temp::<(u64, bool, f32)>(id)).filter(|(f, was, _)| *f == frame && *was == on) {
         Some((_, _, open)) => open,
-        None => ctx.animate_bool_with_time(column_id(root), on, time),
+        None => motion::ease_over(ctx, column_id(root), on, time),
     };
     ctx.data_mut(|d| d.insert_temp(id, (frame, on, open)));
-    if open > 0.0 && open < 1.0 {
-        ctx.request_repaint();
-    }
     if let Some(s) = selecting {
         app.was_ticked.clone_from(&s.ticked);
     } else if open <= 0.0 {
@@ -182,7 +179,7 @@ pub(crate) fn follow_page(app: &mut CraftApp, ctx: &egui::Context) {
     let shown = app.workspace.as_ref().filter(|_| app.state.screen == Screen::Project).map(|w| &w.root);
     if let Some(s) = app.selecting.as_ref().filter(|s| Some(&s.root) != shown) {
         // Out of sight, so gone at once: nothing slides when the project is opened again.
-        ctx.animate_bool_with_time(column_id(&s.root), false, 0.0);
+        motion::ease_over(ctx, column_id(&s.root), false, 0.0);
         stop(app);
     }
 }

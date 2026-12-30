@@ -552,9 +552,14 @@ start is the report, and that start takes the safer path (WARP). Not run on Wind
 **A spinner that kept the window drawing at full speed.** egui's `Spinner` asks to be redrawn at
 once, every frame, while it's on screen. A build or a page capture can run for an hour, so the
 window was redrawn at the display's rate the whole time (a core busy, or every core when drawing in
-software), and a person reported "my CPU is fully used" (#579). Animations ask for their next frame
-at their own pace (`widgets::animate`, `widgets::Spinner`); check a library widget for
-`request_repaint` before using it for something long. Not measured on Windows here.
+software), and a person reported "my CPU is fully used" (#579). Something that moves for as long as
+it shows asks for its next frame through `motion::endless` (`widgets::Spinner` does); check a
+library widget for `request_repaint` before using it for something long.
+The fix then went too far the other way: 15 frames a second for every spinner, nobody measuring what
+a frame costs, and the app felt sluggish. Measured (Windows, a 120-message conversation): about
+0.9 ms a frame in a debug build and 0.3 ms in a release one. So `motion::endless` draws at the
+display's rate while the person is at the window and slows down only behind other windows, left alone
+or drawn by the processor. Measure a frame before slowing one down.
 It happened again with egui's `ProgressBar::animate(true)` in the jobs list, which the spinner fix
 didn't look at: replacing one widget isn't checking the others. Search the library's widgets for
 `request_repaint` (`grep -rn request_repaint ~/.cargo/registry/src/*/egui-*/src/widgets`), and the

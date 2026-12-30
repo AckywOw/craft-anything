@@ -1118,7 +1118,10 @@ pub fn progress_bar(ui: &mut Ui, fraction: Option<f32>, message: &str) {
     ui.add_space(theme::space::XS);
     let pct = fraction.map(|f| format!("{:.0}%  ·  ", f * 100.0)).unwrap_or_default();
     ui.label(RichText::new(format!("{pct}{message}")).font(theme::mono(theme::CODE)).color(t.text_dim));
-    widgets::animate(ui, Duration::from_millis(100));
+    match fraction {
+        Some(_) => crate::motion::refresh(ui.ctx(), Duration::from_millis(100)),
+        None => crate::motion::endless(ui.ctx()),
+    }
 }
 
 /// Settings → Engines: each game engine, whether it's here, and the way to get it.

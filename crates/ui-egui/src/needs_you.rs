@@ -676,7 +676,7 @@ pub fn region(ui: &mut Ui, r: Region) -> Out {
     let length = motion::duration(&ctx, Motion::Tray);
     let shown = if length <= 0.0 { 1.0 } else { ((now - arrived) as f32 / length).clamp(0.0, 1.0) };
     if shown < 1.0 {
-        ctx.request_repaint();
+        motion::next_frame(&ctx);
     }
     // With too little height for the usual entry, a tighter one, so its choices still show.
     let need = need(&ctx, root, pending, width);

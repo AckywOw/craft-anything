@@ -20,7 +20,7 @@ pub fn label_galley(ui: &Ui, text: &str, size: f32, color: Color32) -> std::sync
 
 /// 0..1 as the pointer rests on `resp` (a short ease, so hover states don't snap).
 pub fn hover_t(ui: &Ui, resp: &Response) -> f32 {
-    ui.ctx().animate_bool_with_time(resp.id.with("hover-t"), resp.hovered() || resp.has_focus(), motion::duration(ui.ctx(), Motion::Hover))
+    motion::ease(ui.ctx(), resp.id.with("hover-t"), resp.hovered() || resp.has_focus(), Motion::Hover)
 }
 
 /// The frame every text field uses: a field-coloured box with the 3:1 edge that shows where to
@@ -99,7 +99,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
         *on = !*on;
         resp.mark_changed();
     }
-    let how = ui.ctx().animate_bool_with_time(resp.id, *on, motion::duration(ui.ctx(), Motion::Hover));
+    let how = motion::ease(ui.ctx(), resp.id, *on, Motion::Hover);
     let sw = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.top() + 3.0), Vec2::new(32.0, 18.0));
     ui.painter().rect(sw, 9.0, theme::mix(t.field, t.accent, how), Stroke::new(1.0, theme::mix(t.field_border, t.accent, how)), egui::StrokeKind::Inside);
     let knob = egui::pos2(egui::lerp(sw.left() + 9.0..=sw.right() - 9.0, how), sw.center().y);
@@ -174,7 +174,7 @@ fn popup_fade(ui: &Ui) -> f32 {
     ui.data_mut(|d| d.insert_temp(id, (since, frame)));
     let how = ((now - since) / fade).clamp(0.0, 1.0) as f32;
     if how < 1.0 {
-        ui.ctx().request_repaint();
+        motion::next_frame(ui.ctx());
     }
     // Never invisible: the first frame already shows where the list is.
     0.35 + 0.65 * how
@@ -670,7 +670,7 @@ pub fn text_focus_ring(ctx: &egui::Context) {
         ctx.memory(|m| m.focused()).filter(|id| ctx.text_edit_focused() && !ctx.data(|d| d.get_temp::<bool>(id.with("frameless-field")).unwrap_or(false)));
     // The field that had it last fades out.
     let Some(id) = focused.or_else(|| ctx.data(|d| d.get_temp::<egui::Id>(key))) else { return };
-    let how = ctx.animate_bool_with_time(id.with("focus-ring"), focused == Some(id), motion::duration(ctx, Motion::Hover));
+    let how = motion::ease(ctx, id.with("focus-ring"), focused == Some(id), Motion::Hover);
     match focused {
         Some(now) => {
             ctx.data_mut(|d| d.insert_temp(key, now));
@@ -1040,9 +1040,8 @@ fn segments_drawn(ui: &mut Ui, options: &[Segment], selected: usize, look: Look)
     }
     // The row scopes its controls with push_id. Keep the same animation as the layout moves,
     // while letting rows with identical options slide independently.
-    let time = motion::duration(ui.ctx(), Motion::Segment);
     let labels: Vec<&str> = options.iter().map(|o| o.label).collect();
-    let slide = |part: &str, to: f32| ui.ctx().animate_value_with_time(ui.scope_id().with(("seg-slide", part, &labels)), to, time);
+    let slide = |part: &str, to: f32| motion::slide(ui.ctx(), ui.scope_id().with(("seg-slide", part, &labels)), to, Motion::Segment);
     let card = if look.stacked {
         let card_y = slide("y", row * selected as f32);
         egui::Rect::from_min_size(egui::pos2(rect.left() + pad, rect.top() + pad + card_y), Vec2::new(widths.first().copied().unwrap_or_default(), row))
@@ -1241,19 +1240,6 @@ pub fn glossary_word(ui: &mut Ui, word: &str, meaning: &str, font: egui::FontId)
     resp.tip(Tip::titled(word.trim()).body(&tr(meaning)))
 }
 
-/// Draw an animation's next frame in `every` (about 15 a second is smooth enough for a spinner),
-/// or once a second while the window is in the background: a build can run for an hour, and
-/// redrawing the whole window 30 times a second for it costs the battery. With motion reduced the
-/// animation is still ([`motion::clock`]); it is drawn again twice a second, for a clock beside it.
-pub fn animate(ui: &Ui, every: std::time::Duration) {
-    let focused = ui.input(|i| i.viewport().focused.unwrap_or(true));
-    let every = if motion::reduced(ui.ctx()) { every.max(std::time::Duration::from_millis(500)) } else { every };
-    ui.ctx().request_repaint_after(if focused { every } else { std::time::Duration::from_secs(1) });
-}
-
-/// One frame of an animation at the usual pace.
-pub const FRAME: std::time::Duration = std::time::Duration::from_millis(66);
-
 /// A bar's indeterminate sweep at `now` (seconds): a lit quarter that runs along `bar` over its
 /// track, for work that is moving but can't say how far it has got.
 fn sweep(painter: &egui::Painter, bar: egui::Rect, now: f64, track: Color32, lit: Color32) {
@@ -1267,8 +1253,8 @@ fn sweep(painter: &egui::Painter, bar: egui::Rect, now: f64, track: Color32, lit
     }
 }
 
-/// A progress bar: filled to `fraction`, or, when that isn't known, a sweep that asks for its next
-/// frame at [`animate`]'s pace. egui's animated `ProgressBar` asks to be drawn again at once, every
+/// A progress bar: filled to `fraction`, or, when that isn't known, a sweep that moves as
+/// [`motion::endless`] says. egui's animated `ProgressBar` asks to be drawn again at once, every
 /// frame, like its spinner (#579), so a job of unknown length redrew the window at the display's
 /// rate for as long as it ran, even in the background.
 #[must_use = "put it in a ui with `ui.add(widget);`"]
@@ -1331,7 +1317,7 @@ impl egui::Widget for ProgressBar {
                 }
                 None => {
                     sweep(ui.painter(), rect, motion::clock(ui.ctx()), track, color);
-                    animate(ui, FRAME);
+                    motion::endless(ui.ctx());
                 }
             }
         }
@@ -1339,10 +1325,10 @@ impl egui::Widget for ProgressBar {
     }
 }
 
-/// A spinning arc for "working", drawn like egui's own `Spinner` but asking for its next frame at
-/// [`animate`]'s pace. egui's asks to be drawn again at once, every frame, for as long as it's on
-/// screen: a build or a page capture can run for an hour, and redrawing the whole window at the
-/// display's rate for it kept a CPU core (or, drawing in software, all of them) busy (#579).
+/// A spinning arc for "working", drawn like egui's own `Spinner` but moving as [`motion::endless`]
+/// says. egui's asks to be drawn again at once, every frame, for as long as it's on screen, also
+/// behind other windows: a build or a page capture can run for an hour, and redrawing the whole
+/// window for it kept a CPU core (or, drawing in software, all of them) busy (#579).
 #[must_use = "put it in a ui with `ui.add(widget);`"]
 #[derive(Default)]
 pub struct Spinner {
@@ -1386,7 +1372,7 @@ impl egui::Widget for Spinner {
                 })
                 .collect();
             ui.painter().add(egui::Shape::line(points, Stroke::new(3.0, color)));
-            animate(ui, FRAME);
+            motion::endless(ui.ctx());
         }
         response
     }
@@ -1402,7 +1388,7 @@ pub fn thinking(ui: &mut Ui) {
         let c = t.accent.gamma_multiply(0.35 + 0.65 * phase);
         ui.painter().circle_filled(egui::pos2(rect.left() + 6.0 + i as f32 * 12.0, rect.center().y), 3.5, c);
     }
-    animate(ui, FRAME);
+    motion::endless(ui.ctx());
 }
 
 /// How long a run may say nothing before the note points it out.
@@ -1479,7 +1465,7 @@ pub fn working_since(ui: &mut Ui, title: &str, detail: Option<&str>, began: Opti
         let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 2.0), Sense::hover());
         sweep(ui.painter(), bar, motion::clock(ui.ctx()), t.separator, t.accent);
     });
-    animate(ui, FRAME);
+    motion::endless(ui.ctx());
 }
 
 /// The button that opens a failure's log; hovering shows where the log is. True when clicked.
@@ -1725,37 +1711,79 @@ mod tests {
         assert!(first.right() < second.left(), "each card should sit on its own choice: {cards:?}");
     }
 
-    /// #579: egui's `Spinner` asks to be redrawn at once, every frame, for as long as it shows;
-    /// ours waits for the animation's own pace, so an hour-long build isn't drawn at the display's
-    /// rate. Both are drawn here for comparison.
+    /// A spinner moves at the display's rate while the person can see it. Behind other windows it is
+    /// drawn once a second, where egui's own `Spinner`, drawn here for comparison, still asks for
+    /// every frame (#579).
     #[test]
-    fn a_spinner_on_screen_does_not_ask_for_a_frame_at_once() {
-        let egui_spinner = wait_after(true, &|ui| {
+    fn a_spinner_draws_every_frame_in_front_and_once_a_second_behind() {
+        let egui_spinner = wait_after(false, &|ui| {
             ui.add(egui::Spinner::new());
         });
         assert!(egui_spinner < Duration::from_millis(10), "egui's own asks for the next frame at once: {egui_spinner:?}");
-        let ours = wait_after(true, &|ui| {
-            ui.add(Spinner::new().size(theme::icon::MD));
-        });
-        assert!(paced(ours, FRAME), "ours waits for the animation's pace: {ours:?}");
-        let background = wait_after(false, &|ui| drop(ui.add(Spinner::new())));
-        assert!(paced(background, Duration::from_secs(1)), "once a second in the background: {background:?}");
+        for (what, add) in [
+            ("a spinner", (&|ui: &mut Ui| drop(ui.add(Spinner::new().size(theme::icon::MD)))) as &dyn Fn(&mut Ui)),
+            ("the thinking dots", &|ui| thinking(ui)),
+            ("the working card", &|ui| working(ui, "Working on it", None)),
+        ] {
+            let ours = wait_after(true, add);
+            assert_eq!(ours, Duration::ZERO, "{what} in front");
+            let background = wait_after(false, add);
+            assert!(paced(background, Duration::from_secs(1)), "{what} in the background: {background:?}");
+        }
     }
 
-    /// egui's animated `ProgressBar` asks for a frame at once, every frame, like its spinner; ours
-    /// sweeps at the animation's pace, and a bar that knows its fraction asks for nothing.
+    /// A bar whose fraction isn't known sweeps as a spinner turns; egui's animated `ProgressBar`
+    /// asks for every frame behind other windows too. One that knows its fraction asks for nothing.
     #[test]
-    fn a_progress_bar_on_screen_does_not_ask_for_a_frame_at_once() {
-        let egui_bar = wait_after(true, &|ui| drop(ui.add(egui::ProgressBar::new(0.0).animate(true))));
+    fn a_progress_bar_draws_every_frame_in_front_only_while_it_sweeps() {
+        let egui_bar = wait_after(false, &|ui| drop(ui.add(egui::ProgressBar::new(0.0).animate(true))));
         assert!(egui_bar < Duration::from_millis(10), "egui's own asks for the next frame at once: {egui_bar:?}");
         let sweeping = wait_after(true, &|ui| drop(ui.add(ProgressBar::new(None))));
-        assert!(paced(sweeping, FRAME), "an unknown fraction sweeps at the animation's pace: {sweeping:?}");
+        assert_eq!(sweeping, Duration::ZERO, "an unknown fraction sweeps");
         let background = wait_after(false, &|ui| drop(ui.add(ProgressBar::new(None))));
         assert!(paced(background, Duration::from_secs(1)), "once a second in the background: {background:?}");
         let nan = wait_after(true, &|ui| drop(ui.add(ProgressBar::new(Some(f32::NAN)))));
-        assert!(paced(nan, FRAME), "a fraction that is no number is unknown, so it sweeps: {nan:?}");
+        assert_eq!(nan, Duration::ZERO, "a fraction that is no number is unknown, so it sweeps");
         for f in [Some(0.4), Some(7.0), Some(-1.0)] {
             assert_eq!(wait_after(true, &|ui| drop(ui.add(ProgressBar::new(f)))), Duration::MAX, "a known fraction ({f:?}) doesn't animate");
+        }
+    }
+
+    /// The chosen segment's card and a list's fade ask for the next frame at once until they are
+    /// there, and then for none.
+    #[test]
+    fn a_segment_and_a_list_draw_every_frame_until_they_are_there() {
+        for (what, add) in [
+            (
+                "a segment",
+                (&|ui: &mut Ui, on: bool| {
+                    segmented(ui, &["One", "Two"], usize::from(on), ControlSize::Small);
+                }) as &dyn Fn(&mut Ui, bool),
+            ),
+            ("a list", &|ui, on| {
+                if on {
+                    popup_fade(ui);
+                }
+            }),
+        ] {
+            let ctx = egui::Context::default();
+            crate::theme::install_fonts(&ctx);
+            let mut time = 0.0;
+            let mut waits = |on: bool| {
+                (0..60)
+                    .map(|_| {
+                        time += 0.02;
+                        let mut out = ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| add(ui, on));
+                        out.textures_delta.clear();
+                        out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(waits(false).last(), Some(&Duration::MAX), "{what} at rest");
+            let moving = waits(true);
+            let still = moving.iter().position(|w| !w.is_zero()).unwrap();
+            assert!(still as f64 * 0.02 >= f64::from(Motion::Hover.secs()), "{what} moves for {still} frames");
+            assert!(moving[still..].iter().all(|w| *w == Duration::MAX), "{what} rests once it is there: {moving:?}");
         }
     }
 
@@ -1776,7 +1804,7 @@ mod tests {
                 }
             }
         }
-        assert!(used.is_empty(), "use `widgets::Spinner` and `widgets::ProgressBar`, which don't ask for a frame every frame: {used:?}");
+        assert!(used.is_empty(), "use `widgets::Spinner` and `widgets::ProgressBar`, which rest behind other windows: {used:?}");
     }
 
     #[test]

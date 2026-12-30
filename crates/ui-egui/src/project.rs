@@ -2988,7 +2988,7 @@ impl Pass<'_> {
         }
         self.mark_top(ui, run.start, y0);
         let open = ctx.data(|d| d.get_temp::<bool>(fold)).unwrap_or(false);
-        let openness = ctx.animate_bool_with_time(fold.with("openness"), open, crate::motion::duration(&ctx, crate::motion::Motion::Fold));
+        let openness = crate::motion::ease(&ctx, fold.with("openness"), open, crate::motion::Motion::Fold);
         if openness <= 0.0 {
             return;
         }
@@ -6035,6 +6035,71 @@ mod tests {
             assert_eq!(kept, shown, "selecting {on}: nothing moves when every item is laid out");
             assert!((height(&app) - sum).abs() < 1.0, "selecting {on}: {sum} kept, {} laid out", height(&app));
         }
+    }
+
+    /// Every kind of movement on the project page asks for its next frame at once until it is over,
+    /// and then the page asks for none: a pane folding, the checkboxes sliding in, the conversation
+    /// appearing, a run of work unfolding, "Needs you" sliding up.
+    #[test]
+    fn what_moves_on_the_project_page_draws_at_the_displays_rate_and_then_rests() {
+        use crate::motion::Motion;
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Game", "Make a game", TargetRef::None).unwrap();
+        let mut feed = craft_anything_engine::feed::load_for_write(&ws);
+        feed.push(FeedItem::User(UserItem::Text("Add a map".into())));
+        feed.push(FeedItem::Step { step: rebuild::Step::Build, text: "Building".into() });
+        feed.push(FeedItem::Work { tools: vec![("write".into(), Some(true))], notes: Vec::new() });
+        feed.push(FeedItem::Agent { text: "The map is in.".into(), streaming: false });
+        craft_anything_engine::feed::save(&ws.root, &mut feed).unwrap();
+        let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Experienced, true));
+        app.open_workspace(ws.clone());
+        settle_conversation(&mut app);
+        let ctx = egui::Context::default();
+        CraftApp::setup_context(&ctx);
+        // Fine enough to tell "Needs you" sliding from the shorter fade of the message it is about.
+        const STEP: f64 = 0.004;
+        let mut time = 0.0;
+        // How long the page asks for frames at once, from here on, in frames; then it asks for none.
+        let mut moves = |app: &mut CraftApp| {
+            let mut last = 0;
+            for i in 1..=250 {
+                time += STEP;
+                let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1360.0, 860.0)));
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect, time: Some(time), ..Default::default() }, |ui| app.show(ui));
+                out.textures_delta.clear();
+                // A frame asked for after that is a timer's (an approval's buttons wait half a
+                // second) or a read's that finished behind the page.
+                if out.viewport_output[&egui::ViewportId::ROOT].repaint_delay.is_zero() && last == i - 1 {
+                    last = i;
+                }
+            }
+            assert!(last < 125, "{last} frames in a row: it should have come to rest");
+            last
+        };
+        let frames = |m: Motion| (f64::from(m.secs()) / STEP) as usize;
+        assert!(moves(&mut app) >= frames(Motion::FeedItem), "the conversation appears");
+        crate::panes::set_open(&mut app, crate::panes::Pane::Side, false);
+        assert!(moves(&mut app) >= frames(Motion::Pane), "the side panel folds");
+        crate::panes::set_open(&mut app, crate::panes::Pane::Sidebar, false);
+        assert!(moves(&mut app) >= frames(Motion::Pane), "the sidebar folds");
+        crate::selecting::toggle(&mut app, &ctx);
+        assert!(moves(&mut app) >= frames(Motion::Pane), "the checkboxes slide in");
+        let step = app.state.feed.iter().position(|i| matches!(i, FeedItem::Step { .. })).unwrap();
+        let (root, run) = (app.workspace.as_ref().unwrap().root.clone(), app.state.feed.id(step).unwrap());
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("feed-work", &root, &run)), true));
+        assert!(moves(&mut app) >= frames(Motion::Fold), "the work unfolds");
+        let request = Request {
+            id: "1".into(),
+            kind: RequestKind::Approval,
+            title: "Run a command: `npm test`".into(),
+            detail: "npm test".into(),
+            choices: vec![],
+            allow_text: false,
+            action: None,
+            created_ms: 0,
+        };
+        app.state.feed.push(FeedItem::Ask { request, answer: None, submission: None });
+        assert!(moves(&mut app) >= frames(Motion::Tray), "what needs the person slides up");
     }
 
     #[test]

@@ -284,7 +284,7 @@ pub fn sidebar(app: &mut CraftApp, ui: &mut Ui, add: impl Fn(&mut CraftApp, &mut
     let over_t = slide(&ctx, Pane::Sidebar, app.state.panes.over == Some(Pane::Sidebar));
     let fold = narrow || app.state.sidebar_folded;
     let full = SIDEBAR.clamp(app.state.sidebar_width, body.width());
-    let open_t = ctx.animate_bool_with_time(Id::unique("sidebar-open"), !fold, motion::duration(&ctx, Motion::Pane));
+    let open_t = motion::ease(&ctx, Id::unique("sidebar-open"), !fold, Motion::Pane);
     let shown = egui::lerp(crate::sidebar::FOLDED..=full, open_t);
     let rect = egui::Panel::left("app-sidebar")
         .exact_size(shown)
@@ -336,7 +336,7 @@ pub fn side(app: &mut CraftApp, ui: &mut Ui, page: Rect, add: impl Fn(&mut Craft
     app.state.panes.set_narrow(Pane::Side, narrow);
     let over_t = slide(&ctx, Pane::Side, app.state.panes.over == Some(Pane::Side));
     let full = SIDE.clamp(app.state.side_width, room.width());
-    let open_t = ctx.animate_bool_with_time(Id::unique("side-open"), !narrow && !app.state.side_folded, motion::duration(&ctx, Motion::Pane));
+    let open_t = motion::ease(&ctx, Id::unique("side-open"), !narrow && !app.state.side_folded, Motion::Pane);
     let mut edge = room.right() - TAB_IN;
     if open_t > 0.0 {
         let rect = egui::Panel::right("project-side")
@@ -378,7 +378,7 @@ pub fn side(app: &mut CraftApp, ui: &mut Ui, page: Rect, add: impl Fn(&mut Craft
 
 /// How far a pane open over the page has slid in: 0 gone, 1 all the way.
 fn slide(ctx: &egui::Context, pane: Pane, open: bool) -> f32 {
-    ctx.animate_bool_with_time(Id::unique(("pane-over-slide", pane)), open, motion::duration(ctx, Motion::Pane))
+    motion::ease(ctx, Id::unique(("pane-over-slide", pane)), open, Motion::Pane)
 }
 
 /// Where a pane open over the page goes: the page it dims, its own top, and how far it has slid.

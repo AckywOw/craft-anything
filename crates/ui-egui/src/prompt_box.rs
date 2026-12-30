@@ -177,7 +177,7 @@ pub fn show_with(ui: &mut Ui, text: &mut String, attachments: &[PathBuf], b: Pro
     let id = ui.make_persistent_id(("prompt-box", b.name));
     let focused = ui.memory(|m| m.has_focus(id));
     // The 3:1 edge of any field; it eases to the focus colour as the box is typed in.
-    let how = ui.ctx().animate_bool_with_time(id.with("focus-edge"), focused, crate::motion::duration(ui.ctx(), crate::motion::Motion::Hover));
+    let how = crate::motion::ease(ui.ctx(), id.with("focus-edge"), focused, crate::motion::Motion::Hover);
     let stroke = egui::Stroke::new(1.0, crate::theme::mix(t.field_border, t.accent_ink, how));
     let tight = matches!(b.viewport_height, ViewportHeight::Tight);
     let (top, bottom) = if tight { (theme::space::XS as i8, theme::space::XS as i8) } else { (14, 10) };
