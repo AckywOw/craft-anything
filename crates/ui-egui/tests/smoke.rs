@@ -8425,7 +8425,13 @@ const SETTLE: usize = 10;
 /// A project's page with its side panel, in a window of `size`. Its frames are closer together
 /// than the other tests', so two clicks a frame apart are a double-click.
 fn pane_harness(size: egui::Vec2) -> Harness<'static, CraftApp> {
-    let mut h = Harness::builder().with_size(size).with_max_steps(32).with_step_dt(0.05).build_eframe(|cc| {
+    pane_harness_at(size, 1.0, 0.05)
+}
+
+/// [`pane_harness`] on a display scaled by `scale`, with its frames `dt` seconds apart; `size` is
+/// in points.
+fn pane_harness_at(size: egui::Vec2, scale: f32, dt: f32) -> Harness<'static, CraftApp> {
+    let mut h = Harness::builder().with_size(size).with_pixels_per_point(scale).with_max_steps(32).with_step_dt(dt).build_eframe(|cc| {
         CraftApp::setup_context(&cc.egui_ctx);
         let mut a = demo::app(demo::engine(Mode::Beginner, true));
         demo::fill_project(&mut a);
@@ -8799,6 +8805,43 @@ fn each_pane_s_tab_is_a_target_at_least_24_points_across_open_or_folded() {
         for pane in [Pane::Sidebar, Pane::Side] {
             let tab = h.get_by_label(&pane_tab_label(h.state(), pane)).rect();
             assert!(tab.width() >= 24.0 && tab.height() >= 24.0, "{pane:?}'s tab, folded {fold}, is {:?}", tab.size());
+        }
+    }
+}
+
+/// On a display at 150% a window is rarely a whole number of points wide or high. The tabs stay on
+/// egui's grid there, on every frame, beside the page and over it: a debug build writes "Unaligned"
+/// over what isn't.
+#[test]
+fn the_panes_tabs_stay_on_egui_s_grid_at_a_fractional_scale() {
+    use egui::emath::GuiRounding as _;
+    const SCALE: f32 = 1.5;
+    // In pixels, with room for the panes beside the page and without.
+    for (w, h) in [(1921.0, 1231.0), (1920.0, 1033.0), (1141.0, 1030.0)] {
+        // Frames close enough to see a slide on its way.
+        let mut app = pane_harness_at(egui::vec2(w, h) / SCALE, SCALE, 0.02);
+        for pane in [Pane::Sidebar, Pane::Side] {
+            panes::set_open(app.state_mut(), pane, false);
+        }
+        app.run_steps(SETTLE * 3);
+        for (pane, open) in [(Pane::Side, true), (Pane::Side, false), (Pane::Sidebar, true), (Pane::Sidebar, false)] {
+            panes::set_open(app.state_mut(), pane, open);
+            let mut places = Vec::new();
+            for frame in 0..SETTLE * 3 {
+                app.run_steps(1);
+                let case = format!("{w}x{h} pixels, {pane:?} open {open}, frame {frame}");
+                let marks = painted(&app, "Unaligned");
+                assert!(marks.is_empty(), "egui marks {marks:?}, {case}");
+                for tab in [Pane::Sidebar, Pane::Side] {
+                    let rect = app.ctx.read_response(egui::Id::unique(("pane-handle", tab))).expect("the tab is drawn").rect;
+                    assert_eq!(rect, rect.round_ui(), "{tab:?}'s tab is off the grid, {case}");
+                    if tab == pane {
+                        places.push(rect.left());
+                    }
+                }
+            }
+            places.dedup();
+            assert!(places.len() > 2, "{pane:?} open {open} was seen on its way, {w}x{h}: {places:?}");
         }
     }
 }
