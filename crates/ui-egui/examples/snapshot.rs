@@ -103,6 +103,10 @@ fn render_ui_then(
     act: impl FnOnce(&mut egui_kittest::Harness<'static>),
 ) {
     use craft_anything_ui_egui::theme::{self, ThemeKind, Tokens};
+    // A part on its own is the same in both modes.
+    if ADVANCED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let mut ready = false;
     let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(w, h)).with_pixels_per_point(scale).with_max_steps(64).wgpu().build_ui(move |ui| {
         if !ready {

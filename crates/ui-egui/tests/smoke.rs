@@ -8930,24 +8930,54 @@ fn work_in_the_feed_starts_in_line_with_the_messages() {
 }
 
 /// In the smallest window at 200% the rows over the projects leave them no room of their own:
-/// the last project is still reached by keyboard, and is then in view over the theme switch.
+/// every row, pinned builds and the last project included, is still reached by keyboard, from
+/// above and from below, and is then in view over the theme switch.
 #[test]
 fn the_projects_are_reached_in_the_smallest_window_at_200_percent_in_advanced_mode() {
+    use craft_anything_engine::pins::{Pin, PinMode};
     let mut h = advanced_project(egui::vec2(760.0, 520.0), 2.0);
-    let name = format!("{}, ", h.state().projects.last().expect("the demo has projects").manifest.name);
-    let last = |h: &Harness<'static, CraftApp>, focus: bool| {
-        let row = h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.starts_with(&name)));
-        if focus {
-            row.focus();
-        }
-        row.rect()
+    let last = format!("{}, ", h.state().projects.last().expect("the demo has projects").manifest.name);
+    let pin = |id: u32| craft_anything_ui_egui::pins::PinRow {
+        project: "/projects/snake".into(),
+        project_name: "Snake".into(),
+        pin: Pin {
+            version: 1,
+            id,
+            name: format!("Snake · pin {id}"),
+            mode: PinMode::Frozen,
+            created_ms: 1,
+            round: None,
+            bytes: 0,
+            shared_bytes: 0,
+            copied_shared_bytes: 0,
+            program: None,
+            site: false,
+        },
+        running: false,
     };
-    last(&h, true);
+    h.state_mut().pins = (1..=4).map(pin).collect();
     h.run_steps(SETTLE);
-    let row = last(&h, false);
+    let focused = |h: &mut Harness<'static, CraftApp>, name: &str| {
+        let row = |h: &Harness<'static, CraftApp>, focus: bool| {
+            let row = h.get_by(|n| n.label().is_some_and(|l| l.starts_with(name)));
+            if focus {
+                row.focus();
+            }
+            row.rect()
+        };
+        row(h, true);
+        h.run_steps(SETTLE);
+        row(h, false)
+    };
     let under = h.get_by(|n| n.label().is_some_and(|l| l.starts_with("Switch to the"))).rect();
     let bar = craft_anything_ui_egui::titlebar::HEIGHT;
-    assert!(row.top() >= bar && row.bottom() <= under.top(), "the row at {row:?} isn't in view between {bar} and {under:?}");
+    for name in ["Pinned builds", "Snake · pin 1", "Snake · pin 4", "Look for projects again", &last] {
+        for from in ["New project", &last] {
+            focused(&mut h, from);
+            let row = focused(&mut h, name);
+            assert!(row.top() >= bar && row.bottom() <= under.top(), "{name} at {row:?}, from {from}, isn't in view between {bar} and {under:?}");
+        }
+    }
 }
 
 // ---- R2.14: the side panel as Overview and Checks ---------------------------------------------

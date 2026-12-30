@@ -880,10 +880,11 @@ fn backend_picker(app: &mut CraftApp, ui: &mut Ui) {
         spacing.button_padding *= s;
         spacing.icon_width *= s;
         spacing.icon_spacing *= s;
-        // At rest the same quiet box as the Clean room switch beside it, not a form's field.
+        // At rest it has no fill, so it is as quiet as the Clean room switch beside it. Its edge is
+        // then all that shows where it is, so it keeps a field's, which holds 3:1 on the bar.
         let rest = &mut ui.visuals_mut().widgets.inactive;
         rest.weak_bg_fill = egui::Color32::TRANSPARENT;
-        rest.bg_stroke = egui::Stroke::new(s, t.card_border);
+        rest.bg_stroke = egui::Stroke::new(s, t.field_border);
         let picker = widgets::dropdown("backend-picker")
             .selected_text(theme::label_text(&current, theme::LABEL * s).color(if app.state.backend.is_some() { t.text } else { t.text_dim }))
             .icon(move |ui, rect, _, _| icons::paint(ui, rect.expand(2.0 * s), "chevron-down", 14.0 * s, Tokens::get(ui.ctx()).icon))
@@ -973,6 +974,45 @@ mod tests {
                 let (on_bar, knob) = (theme::contrast(track, t.chrome), theme::contrast(t.on_accent, track));
                 assert!(on_bar >= 3.0, "{k:?}, deep {deep}: the track on the bar: {on_bar:.2} (the old one {:.2})", theme::contrast(t.pressed, t.chrome));
                 assert!(knob >= 3.0, "{k:?}, deep {deep}: the knob on the track: {knob:.2}");
+            }
+        }
+    }
+
+    /// The AI picker's painted edge shows on the bar in every theme: 3:1, as any control, at rest,
+    /// under the pointer, with the keyboard focus and open.
+    #[test]
+    fn the_ai_pickers_edge_shows_on_the_bar_in_every_state() {
+        use egui_kittest::kittest::Queryable as _;
+        for k in theme::ThemeKind::ALL {
+            let t = Tokens::for_kind(k);
+            let mut ready = false;
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(400.0, 300.0)).build_ui_state(
+                move |ui, app: &mut CraftApp| {
+                    if !std::mem::replace(&mut ready, true) {
+                        CraftApp::setup_context(ui.ctx());
+                        theme::apply(ui.ctx(), k);
+                        ui.ctx().request_repaint();
+                        return;
+                    }
+                    ui.painter().rect_filled(ui.ctx().content_rect(), 0.0, t.chrome);
+                    backend_picker(app, ui);
+                },
+                crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Experienced, true)),
+            );
+            h.run_steps(3);
+            for state in ["at rest", "under the pointer", "focused", "open"] {
+                let picker = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "AI");
+                match state {
+                    "under the pointer" => picker.hover(),
+                    "focused" => picker.focus(),
+                    "open" => picker.click(),
+                    _ => {}
+                }
+                h.run_steps(10);
+                let at = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "AI").rect();
+                let edge = widgets::tests::painted_edge(&h.output().shapes, at).unwrap_or_else(|| panic!("{k:?}, {state}: the picker has no edge"));
+                let ratio = theme::contrast(edge, t.chrome);
+                assert!(ratio >= 3.0, "{k:?}, {state}: the picker's edge {edge:?} on the bar: {ratio:.2}");
             }
         }
     }
