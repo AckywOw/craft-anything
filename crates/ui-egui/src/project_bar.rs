@@ -10,7 +10,7 @@
 use crate::i18n::tr;
 use crate::palette::{self, AppCommand};
 use crate::theme::{self, ControlSize, Tokens};
-use crate::tooltip::{Hover as _, Tip};
+use crate::tooltip::{CutLabel, Hover as _, Tip};
 use crate::{CraftApp, icons, make, widgets};
 use craft_anything_engine::workspace::{Status, Workspace};
 use egui::{Response, Ui, Vec2};
@@ -83,7 +83,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, size: ControlSize) 
         let room = (ui.available_width() - gap - status_w - gap - right).max(0.0);
         let name = ui
             .allocate_ui_with_layout(Vec2::new(room, size.height()), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.add(egui::Label::new(theme::heading(&m.name, theme::CARD)).truncate())
+                ui.add(CutLabel::new(theme::heading(&m.name, theme::CARD)))
             })
             .inner;
         // The page's heading, named in full even when it is cut short.

@@ -6,7 +6,7 @@ use crate::i18n::tr;
 use crate::notice::Notice;
 use crate::state::{MakeDraft, Screen};
 use crate::theme::{self, Tokens};
-use crate::tooltip::{Hover as _, Tip};
+use crate::tooltip::{CutLabel, Hover as _, Tip};
 use crate::{CraftApp, Pick, icons, widgets};
 use craft_anything_engine::Mode;
 use craft_anything_engine::tools::web_common;
@@ -208,7 +208,7 @@ fn mine(app: &mut CraftApp, ui: &mut Ui, w: f32) {
                 let place = f.display().to_string();
                 ui.horizontal(|ui| {
                     icons::show(ui, "folder", theme::icon::MD, t.icon);
-                    ui.add(egui::Label::new(RichText::new(&place).font(theme::semibold(theme::BODY))).truncate()).tip(&place);
+                    ui.add(CutLabel::new(RichText::new(&place).font(theme::semibold(theme::BODY))));
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(theme::space::XL);
@@ -466,9 +466,8 @@ fn choose_target(app: &mut CraftApp, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr("You chose:")).size(theme::BODY).color(t.text_dim));
             // A long name (an APK from a mirror) is cut short, whole on hover, so the row never widens the page.
-            let name = m.target.label();
-            ui.add(egui::Label::new(RichText::new(name.clone()).font(theme::semibold(theme::BODY))).truncate()).tip(name);
-            ui.add(egui::Label::new(RichText::new(crate::short_path(&path)).color(t.text_faint).size(theme::SMALL)).truncate());
+            ui.add(CutLabel::new(RichText::new(m.target.label()).font(theme::semibold(theme::BODY))));
+            ui.add(CutLabel::new(RichText::new(crate::short_path(&path)).color(t.text_faint).size(theme::SMALL)));
         });
     } else if website {
         ui.add_space(theme::space::LG);

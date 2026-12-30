@@ -477,7 +477,7 @@ fn stage(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
                         egui::Stroke::new(1.0, t.accent.gamma_multiply(0.6 - pulse * 0.4)),
                         egui::StrokeKind::Outside,
                     );
-                    motion::endless(ui.ctx());
+                    motion::endless_at(ui, marker);
                 }
                 (t.on_accent, t.text)
             } else if here {

@@ -5,7 +5,7 @@
 
 use crate::i18n::{tr, trf};
 use crate::theme::Tokens;
-use crate::tooltip::Hover as _;
+use crate::tooltip::{CutLabel, Hover as _};
 use crate::{CraftApp, Done, widgets};
 use craft_anything_ai::openai::ListedModel;
 use craft_anything_ai::{BackendKind, TestReport};
@@ -352,7 +352,7 @@ pub(crate) fn status_line_w(ui: &mut Ui, choice: &ModelChoice, test: Option<&Tes
     let mut line = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
     // It answers what was typed or pressed elsewhere, so it is announced too.
     ui.ctx().accesskit_node_builder(line.unique_id(), |node| node.set_live(egui::accesskit::Live::Polite));
-    let small = |text: String, color| egui::Label::new(egui::RichText::new(text).size(crate::theme::CAPTION).color(color)).truncate();
+    let small = |text: String, color| CutLabel::new(egui::RichText::new(text).size(crate::theme::CAPTION).color(color));
     let loading = |ui: &mut Ui, text: &str| {
         ui.add(widgets::Spinner::new().size(crate::theme::CAPTION).color(t.accent));
         ui.add(small(tr(text), t.text_faint));
@@ -360,20 +360,20 @@ pub(crate) fn status_line_w(ui: &mut Ui, choice: &ModelChoice, test: Option<&Tes
     match test {
         Some(TestLine::Running) => loading(&mut line, "Testing… a model that isn't loaded yet can take a minute"),
         Some(TestLine::Said(words)) => {
-            line.add(small(words.clone(), t.success)).tip(words);
+            line.add(small(words.clone(), t.success));
         }
         Some(TestLine::Answered(s)) => {
             line.add(small(trf("Answered in {seconds} s", &[("seconds", &format!("{s:.1}"))]), t.success));
         }
         Some(TestLine::Failed(e)) => {
-            line.add(small(e.clone(), t.danger)).tip(e);
+            line.add(small(e.clone(), t.danger));
         }
         None if choice.loading() => loading(&mut line, if checkpoints { "Looking for checkpoints…" } else { "Looking for models…" }),
         None => {
             if let Some(e) = &choice.error {
-                line.add(small(e.clone(), t.danger)).tip(e);
+                line.add(small(e.clone(), t.danger));
             } else if let Some(note) = choice.chosen_note() {
-                line.add(small(note.clone(), t.text_faint)).tip(note);
+                line.add(small(note, t.text_faint));
             } else if !checkpoints && choice.models.len() > 1 && choice.free_count() > 0 {
                 let words = trf("{n} models found, {free} free", &[("n", &choice.models.len().to_string()), ("free", &choice.free_count().to_string())]);
                 line.add(small(words, t.text_faint));

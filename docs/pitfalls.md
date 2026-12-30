@@ -2092,3 +2092,22 @@ pinned builds, drawn by another module, and the small button beside a heading to
 sight. When a region starts to scroll, list everything in it that takes the focus, its buttons and
 what other modules draw there included, and test each from above and from below, with the optional
 sections filled.
+
+**egui's truncated label brings its own tooltip.** `Label::truncate()` shows the whole text on hover
+by itself and takes the accessible description, so a `.tip(...)` beside it was a second tooltip and
+its explanation was never read out. The source scan looked only for `on_hover_text`. Words that may
+be cut are a `tooltip::CutLabel`. When banning a widget library's own look, look for what its widgets
+show by default, not only for the calls that ask for it.
+
+**A wash checked alone, painted over another.** The tick's highlight and the find match's tint each
+passed the contrast test, but the quietest text on both together was 4.46:1. Put every pair of washes
+that can meet into the contrast test, through the function that chooses them (`project::match_fill`).
+
+**Following the end, lost by holding another place.** While the checkboxes slide in, the conversation
+stops keeping to its end to hold the message pressed. It ended a line above the end, so new output
+wasn't followed. Code that switches off sticking to the end remembers that it was there and goes back,
+unless the person scrolled.
+
+**A test of a thing that must not happen looked only at the end.** With the fault put back, a view
+taken back to the end was scrolled away again by the rest of the wheel's easing, and the test passed.
+Check on every frame what must never happen, and put each fault back once for each case of a test.

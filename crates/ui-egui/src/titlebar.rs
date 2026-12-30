@@ -6,7 +6,7 @@
 use crate::i18n::tr;
 use crate::state::Screen;
 use crate::theme::{self, Tokens};
-use crate::tooltip::{Hover as _, Tip, Tone};
+use crate::tooltip::{CutLabel, Hover as _, Tip, Tone};
 use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, icons, widgets};
 use craft_anything_engine::Mode;
@@ -514,9 +514,7 @@ fn what_is_open(ui: &mut Ui, open: &Open, whole: f32, room: f32) {
         if let Some(p) = &open.project {
             // Beside a target, the project's name keeps at most its share of a short room.
             let most = if short && open.target.is_some() { room * 0.4 } else { room };
-            let r = ui
-                .allocate_ui(Vec2::new(most, height), |ui| ui.add(egui::Label::new(theme::label_text(p, theme::LABEL * s).color(t.text_dim)).truncate()))
-                .inner;
+            let r = ui.allocate_ui(Vec2::new(most, height), |ui| ui.add(CutLabel::new(theme::label_text(p, theme::LABEL * s).color(t.text_dim)))).inner;
             named_whole(&r, p);
             if open.target.is_some() {
                 ui.label(RichText::new("/").color(t.text_faint));
@@ -530,7 +528,7 @@ fn what_is_open(ui: &mut Ui, open: &Open, whole: f32, room: f32) {
                 mark.tip(Tip::titled(name.as_str()).body(&tr(kind.plain())));
                 return;
             }
-            let r = ui.add(egui::Label::new(RichText::new(name).font(theme::mono(theme::CAPTION * s)).color(t.text)).truncate());
+            let r = ui.add(CutLabel::new(RichText::new(name).font(theme::mono(theme::CAPTION * s)).color(t.text)).bare());
             named_whole(&r, name);
             r.tip(Tip::titled(name.as_str()).body(&tr(kind.plain())));
         }

@@ -4,7 +4,7 @@
 use crate::i18n::tr;
 use crate::state::FirstRunStep;
 use crate::theme::{self, Tokens};
-use crate::tooltip::Hover as _;
+use crate::tooltip::{CutLabel, Hover as _};
 use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, icons, widgets};
 use craft_anything_ai::{BackendKind, Detected};
@@ -378,8 +378,8 @@ fn brain_card(app: &mut CraftApp, ui: &mut Ui, d: &Detected) {
         lead.ctx().data_mut(|data| data.insert_temp(provider_icon_rect_id(&name), icon));
         lead.vertical(|ui| {
             let reason = crate::detect_tabs::reason_words(d);
-            ui.add(egui::Label::new(theme::heading(&name, theme::CARD)).truncate());
-            ui.add(egui::Label::new(RichText::new(&reason).color(t.text_dim).size(theme::SMALL)).truncate()).tip(reason);
+            ui.add(CutLabel::new(theme::heading(&name, theme::CARD)));
+            ui.add(CutLabel::new(RichText::new(reason).color(t.text_dim).size(theme::SMALL)));
         });
         // Hosted API providers accept a pasted key even when the environment already has one, so a
         // different key can be stored without editing environment variables (#1358).

@@ -5,7 +5,7 @@
 use crate::i18n::{tr, trf};
 use crate::state::{GameFiles, GameJob, Modal, PendingPicture};
 use crate::theme::{self, Tokens};
-use crate::tooltip::Hover as _;
+use crate::tooltip::{CutLabel, Hover as _};
 use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, Pick, icons, widgets};
 use craft_anything_engine::evidence::ToolError;
@@ -60,7 +60,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                         ui.add_space(theme::space::SM);
                         // Like every chosen folder: short, cut to fit the row, whole on hover.
                         let full = folder.display().to_string();
-                        ui.add(egui::Label::new(RichText::new(crate::short_path(folder)).color(t.text_faint).size(theme::CAPTION)).truncate()).tip(full);
+                        ui.add(CutLabel::new(RichText::new(crate::short_path(folder)).color(t.text_faint).size(theme::CAPTION)).bare()).tip(full);
                     }
                 });
                 ui.add_space(theme::space::LG);

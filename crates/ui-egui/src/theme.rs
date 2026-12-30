@@ -1412,6 +1412,14 @@ mod tests {
             assert!(contrast(t.text, bubble) >= 4.5, "{k:?} text in a ticked bubble: {:.2}", contrast(t.text, bubble));
             let (on_page, on_tint) = (contrast(ticked, t.canvas), contrast(bubble, ticked));
             assert!(on_page >= 1.1 && on_tint >= 1.1, "{k:?}: the highlight on the page {on_page:.3}, a bubble on it {on_tint:.3}");
+            // The same on a message holding a find match, the one shown or another, ticked or not.
+            // The mark that says it holds one is in `accent_ink`, so it can be seen there too.
+            for (shown, tick) in [(false, false), (true, false), (false, true), (true, true)] {
+                let bg = over(crate::project::match_fill(&t, shown, tick), if tick { ticked } else { t.canvas });
+                for (ink, fg) in [("text", t.text), ("text_dim", t.text_dim), ("text_faint", t.text_faint), ("accent_ink", t.accent_ink)] {
+                    assert!(contrast(fg, bg) >= 4.5, "{k:?} {ink} on a match (shown {shown}, ticked {tick}): {:.2}", contrast(fg, bg));
+                }
+            }
             // Main buttons are ink-filled with the canvas colour as their label; a button that
             // deletes is filled in the danger colour, with the same label.
             assert!(contrast(t.canvas, t.text) >= 4.5, "{k:?} main buttons");

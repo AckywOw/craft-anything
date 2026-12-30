@@ -140,7 +140,8 @@ fn rows(app: &mut CraftApp, ui: &mut Ui, fold: bool, whole: bool) -> f32 {
             let urgent = matches!(label, "Needs you" | "Interrupted" | "May be stuck");
             let r = row(ui, crate::make::project_icon(m), &m.name, Some((fg, label, urgent)), open_root.as_ref() == Some(&ws.root));
             let tone = if urgent { Tone::Careful } else { Tone::Plain };
-            let r = r.tip(Tip::titled(m.name.as_str()).state(tone, None, tr(label)).body(&m.request).note(ago(m.updated_ms)));
+            // The whole request is the conversation's first message.
+            let r = r.tip(Tip::titled(m.name.as_str()).state(tone, None, tr(label)).body(&m.request).brief().note(ago(m.updated_ms)));
             seen(true, &r);
             if open_root.as_ref() == Some(&ws.root) {
                 app.state.keys.sidebar_first = Some(r.id);

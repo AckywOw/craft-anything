@@ -9,7 +9,7 @@ use crate::evidence_ui::{self, json_tree, truncate};
 use crate::i18n::tr;
 use crate::state::{BottomTab, CenterTab, Fill, RailKind, RightTab};
 use crate::theme::{self, Tokens};
-use crate::tooltip::{Hover as _, Tip};
+use crate::tooltip::{CutLabel, Hover as _, Tip};
 use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, Pick, Route, chat, icons, widgets};
 use craft_anything_engine::Consent;
@@ -915,7 +915,7 @@ fn table(ui: &mut Ui, rows: &[Value], t: &Tokens) {
                         Value::Object(m) => m.get(c).map(|v| scalar(v).unwrap_or_else(|| v.to_string())).unwrap_or_default(),
                         other => scalar(other).unwrap_or_default(),
                     };
-                    ui.add_sized(Vec2::new(150.0, row_h), egui::Label::new(RichText::new(truncate(&v, 40)).font(theme::mono(theme::CODE))).truncate());
+                    ui.add_sized(Vec2::new(150.0, row_h), CutLabel::new(RichText::new(truncate(&v, 40)).font(theme::mono(theme::CODE))));
                 }
             });
         }
@@ -1204,7 +1204,7 @@ fn status_line(app: &CraftApp, ui: &mut Ui) {
     // One label that shortens: in a narrow console, two would run over the tabs beside them. The
     // count goes first so it's what stays; the Jobs tab's title also says how many are running.
     let text = format!("{} {} · {text}", app.view.findings.len(), tr("findings"));
-    ui.add(egui::Label::new(RichText::new(text).color(t.text_faint).size(theme::CAPTION)).truncate());
+    ui.add(CutLabel::new(RichText::new(text).color(t.text_faint).size(theme::CAPTION)));
 }
 
 /// The console; `hideable`, with the button that folds it down to its status line.
@@ -1272,7 +1272,7 @@ fn jobs(app: &mut CraftApp, ui: &mut Ui) {
                     Some(Err(_)) => (crate::icons::Meaning::Problem.icon(), t.danger),
                 };
                 icons::show(ui, icon, theme::icon::SM, col);
-                ui.add_sized(Vec2::new(220.0, 18.0), egui::Label::new(RichText::new(tr(&j.title)).font(theme::medium(theme::CAPTION))).truncate());
+                ui.add_sized(Vec2::new(220.0, 18.0), CutLabel::new(RichText::new(tr(&j.title)).font(theme::medium(theme::CAPTION))));
                 let secs = j.finished_at.unwrap_or_else(std::time::Instant::now).duration_since(j.started).as_secs_f32();
                 ui.label(RichText::new(format!("{secs:.1}s")).font(theme::mono(theme::TINY)).color(t.text_faint));
                 match &j.outcome {
@@ -1287,7 +1287,7 @@ fn jobs(app: &mut CraftApp, ui: &mut Ui) {
                         }
                     }
                     Some(Err(e)) => {
-                        ui.add(egui::Label::new(RichText::new(e).color(t.danger).size(theme::CAPTION)).truncate());
+                        ui.add(CutLabel::new(RichText::new(e).color(t.danger).size(theme::CAPTION)));
                     }
                     Some(Ok(())) => {}
                 }

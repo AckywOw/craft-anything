@@ -5,13 +5,15 @@
 //!
 //! A tooltip never says something only to the pointer: [`Hover::tip`] also gives the control what
 //! it says as its accessible description (and its name, for a control that has none).
+//!
+//! Words that may be cut short are a [`CutLabel`], never egui's truncated label.
 
 use crate::commands::{self, Shortcut};
 use crate::i18n::trf;
 use crate::icons::{self, Meaning};
 use crate::palette::AppCommand;
 use crate::theme::{self, Tokens, space};
-use egui::{Color32, Frame, Galley, Rect, Response, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{Color32, Frame, Galley, Rect, Response, Sense, Stroke, Ui, Vec2, WidgetText, pos2, vec2};
 use std::sync::Arc;
 
 /// The widest a tooltip's words run: about 40 characters, a line that is read at a glance.
@@ -21,6 +23,8 @@ const MOST_IN_A_LOW_WINDOW: f32 = 340.0;
 const LOW_WINDOW: f32 = 400.0;
 /// The most lines of explanation: a glance, not a page. A whole request someone wrote can be long.
 const MOST_LINES: usize = 16;
+/// The most characters of an explanation said for a row of a list ([`Tip::brief`]).
+const BRIEF: usize = 120;
 /// The room kept between a tooltip and the window's edges.
 const EDGE: f32 = space::SM;
 /// The room between a row's two columns, and between the title and its keys.
@@ -74,6 +78,8 @@ pub struct Tip {
     body: Vec<(Option<String>, String)>,
     rows: Vec<(String, Mark)>,
     notes: Vec<Mark>,
+    /// See [`Tip::brief`].
+    brief: bool,
 }
 
 impl Tip {
@@ -145,11 +151,42 @@ impl Tip {
         self
     }
 
+    /// Screen readers hear only the start of its explanation, for a row of a list: a page someone
+    /// wrote would be read for every row. Only for words that are whole somewhere else too.
+    pub fn brief(mut self) -> Self {
+        self.brief = true;
+        self
+    }
+
+    /// This tip under `words`, the whole of what is cut short on screen.
+    fn under(mut self, words: &str) -> Self {
+        if self == Tip::default() {
+            return Tip::text(words);
+        }
+        if self.title.is_none() {
+            return self.title(words);
+        }
+        self.body.insert(0, (None, words.to_string()));
+        self
+    }
+
+    /// The explanation's first line, at most [`BRIEF`] characters of it.
+    fn first_words(&self) -> Option<String> {
+        let (_, first) = self.body.first()?;
+        let cut = first.char_indices().nth(BRIEF).map(|(end, _)| &first[..end]);
+        if cut.is_none() && self.body.len() == 1 {
+            return Some(first.clone());
+        }
+        Some(format!("{}…", cut.unwrap_or(first).trim_end()))
+    }
+
     /// All it says but the title and the keys, a line for each part.
     pub fn details(&self) -> String {
         let pair = |who: &str, what: &str| trf("{who}: {what}", &[("who", who), ("what", what)]);
         let state = self.state.iter().map(|s| s.words.clone());
-        let body = self.body.iter().map(|(lead, words)| lead.as_ref().map_or_else(|| words.clone(), |l| pair(l, words)));
+        let whole = self.body.iter().filter(|_| !self.brief);
+        let body = whole.map(|(lead, words)| lead.as_ref().map_or_else(|| words.clone(), |l| pair(l, words)));
+        let body = body.chain(self.first_words().filter(|_| self.brief));
         let rows = self.rows.iter().map(|(label, v)| pair(label, &v.words));
         let notes = self.notes.iter().map(|n| n.words.clone());
         state.chain(body).chain(rows).chain(notes).collect::<Vec<_>>().join("\n")
@@ -490,6 +527,75 @@ impl Hover for Response {
         let frame = surface(&Tokens::get(&self.ctx)).inner_margin(theme::pad::PANEL);
         in_frame(egui::Tooltip::for_enabled(&self), frame).show(add);
         self
+    }
+}
+
+/// One line of words, cut short with "…" where there is no room for all of them. While it is cut its
+/// tooltip has the whole of it, over what the control's own tip says: one tooltip, in the app's look
+/// (egui's label shows one of its own). Screen readers always have the whole words, as its value.
+///
+/// Give it a tip with [`CutLabel::tip`]; [`Hover::tip`] on its response would be a second tooltip.
+#[must_use = "add it to a `Ui`"]
+pub struct CutLabel {
+    words: WidgetText,
+    most: f32,
+    sense: Option<Sense>,
+    selectable: Option<bool>,
+    tip: Tip,
+    bare: bool,
+}
+
+impl CutLabel {
+    pub fn new(words: impl Into<WidgetText>) -> Self {
+        CutLabel { words: words.into(), most: f32::INFINITY, sense: None, selectable: None, tip: Tip::default(), bare: false }
+    }
+
+    /// What its tooltip says besides the words themselves, cut or not.
+    pub fn tip(mut self, tip: impl Into<Tip>) -> Self {
+        self.tip = tip.into();
+        self
+    }
+
+    /// No tooltip here: the caller always gives it one, which has the whole words in it.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        self
+    }
+
+    /// The widest it gets, when that is less than the room there is.
+    pub fn most(mut self, most: f32) -> Self {
+        self.most = most;
+        self
+    }
+
+    pub fn sense(mut self, sense: Sense) -> Self {
+        self.sense = Some(sense);
+        self
+    }
+
+    pub fn selectable(mut self, selectable: bool) -> Self {
+        self.selectable = Some(selectable);
+        self
+    }
+}
+
+impl egui::Widget for CutLabel {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let most = self.most.min(ui.available_width());
+        let galley = self.words.into_galley(ui, Some(egui::TextWrapMode::Truncate), most, egui::FontSelection::Default);
+        let whole = (galley.elided && !self.bare).then(|| galley.text().to_string());
+        let mut label = egui::Label::new(galley).show_tooltip_when_elided(false);
+        if let Some(sense) = self.sense {
+            label = label.sense(sense);
+        }
+        if let Some(selectable) = self.selectable {
+            label = label.selectable(selectable);
+        }
+        let resp = ui.add(label);
+        match whole {
+            Some(whole) => resp.tip(self.tip.under(&whole)),
+            None => resp.tip(self.tip),
+        }
     }
 }
 

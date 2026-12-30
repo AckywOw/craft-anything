@@ -275,10 +275,9 @@ pub fn speaker(ui: &mut Ui, who: Speaker<'_>, keep: f32) -> Rect {
         let (rect, mark) = ui.allocate_exact_size(Vec2::splat(theme::icon::MD), Sense::hover());
         icons::paint(ui, rect, icon, theme::icon::MD, tint);
         mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &role));
-        let name = egui::WidgetText::from(RichText::new(name).font(font).color(t.text_dim));
         let most = (ui.available_width() - keep).max(1.0);
-        let name = name.into_galley(ui, Some(egui::TextWrapMode::Truncate), most, egui::TextStyle::Body);
-        rect.union(ui.add(egui::Label::new(name).selectable(false)).rect)
+        let name = crate::tooltip::CutLabel::new(RichText::new(name).font(font).color(t.text_dim)).most(most).selectable(false);
+        rect.union(ui.add(name).rect)
     })
     .inner
 }

@@ -9,7 +9,7 @@ use crate::make::{self, resolve_target};
 use crate::notice::Notice;
 use crate::state::{Feed, FeedItem, MakeDraft, Modal, PlanStatus, PlanStep, Screen, UserItem};
 use crate::theme::{self, Tokens};
-use crate::tooltip::Hover as _;
+use crate::tooltip::{CutLabel, Hover as _};
 use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, Done, chat, feed_view, icons, message_actions, prompt_box, widgets};
 use craft_anything_ai::AgentEvent;
@@ -1999,15 +1999,18 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // Narrower messages can be taller. The one the person is at stays where it is, and what
         // is around it gives way: drawn again from there before this frame is shown.
         let moved = app.feed_anchor.take_moved();
+        let most = (feed_area.inner.content_size.y - view.height()).max(0.0);
+        let back = app.feed_anchor.scrolled(feed_area.inner.state.clamped_offset().y, most);
         if hold && moved.abs() > 0.1 {
-            let most = (feed_area.inner.content_size.y - view.height()).max(0.0);
-            app.feed_anchor.scroll_to = Some((feed_area.inner.inner + moved).clamp(0.0, most));
+            app.feed_anchor.send((feed_area.inner.inner + moved).clamp(0.0, most));
             ui.ctx().request_discard("the conversation changed width");
+        } else if back {
+            app.feed_anchor.send(most);
+            ui.ctx().request_discard("the conversation goes back to its end");
         }
         crate::widgets::focus_ring(ui, &feed_pane, view.shrink(1.0));
         crate::keys::region(app, crate::keys::Region::Feed, view);
         let below = feed_area.inner.content_size.y - feed_area.inner.state.clamped_offset().y - view.height();
-        app.feed_anchor.at_end(below < 0.5);
         ui.add_space(jump_taken);
         // With no height for its row and two lines of the feed, the feed keeps the lines; End with
         // the keyboard in it goes to its end.
@@ -2152,7 +2155,7 @@ pub(crate) fn side_details(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
     // here, where it came from and what it is built with.
     if !matches!(m.target, TargetRef::None) {
         widgets::caption(ui, "From");
-        ui.add(egui::Label::new(RichText::new(m.target.label()).color(t.text_dim)).truncate());
+        ui.add(CutLabel::new(RichText::new(m.target.label()).color(t.text_dim)));
         ui.add_space(theme::space::SM);
     }
     if !m.stack.is_empty() && !app.beginner() {
@@ -2578,6 +2581,12 @@ pub(crate) struct FeedAnchor {
     moved: f32,
     /// Where the conversation is to be scrolled to for that, the next time it is drawn.
     scroll_to: Option<f32>,
+    /// How far it was scrolled when it was last drawn, or is sent to; and whether that was its end.
+    offset: f32,
+    ended: bool,
+    /// It was at its end when its width began to change, and nobody has scrolled it since: it goes
+    /// back there, or a build's next words would come in out of view.
+    follow: bool,
 }
 
 impl FeedAnchor {
@@ -2587,9 +2596,17 @@ impl FeedAnchor {
         if self.root != root {
             *self = FeedAnchor { root: root.to_path_buf(), room, ..Default::default() };
         }
-        self.holding |= self.room != room;
+        if self.room != room {
+            self.follow |= self.ended && !self.holding;
+            self.holding = true;
+        }
         self.room = room;
         self.holding && self.at.is_some()
+    }
+
+    /// Scrolls the conversation to `y` the next time it is drawn.
+    fn send(&mut self, y: f32) {
+        (self.offset, self.scroll_to) = (y, Some(y));
     }
 
     /// The conversation was drawn with the item, if it is there still, `now` far down; `moving`:
@@ -2612,11 +2629,23 @@ impl FeedAnchor {
         std::mem::take(&mut self.moved)
     }
 
-    /// Whether the conversation is scrolled to its end.
-    fn at_end(&mut self, end: bool) {
-        if end && self.by_view && !self.holding {
+    /// The conversation was drawn scrolled to `offset`, of at most `most`. True when it is to go to
+    /// its end again: it was there when its width began to change, which is over now.
+    fn scrolled(&mut self, offset: f32, most: f32) -> bool {
+        // Left alone it is where it was, or at its end when it got shorter than that.
+        let left_alone = (offset - self.offset.min(most)).abs() < 0.1;
+        self.offset = offset;
+        self.ended = most - offset < 0.5;
+        self.follow &= left_alone || self.ended;
+        if self.holding {
+            return false;
+        }
+        if self.ended && self.by_view {
             self.at = None;
         }
+        // Exactly there: only then does the scroll area keep to the end by itself.
+        self.follow &= offset < most;
+        self.follow
     }
 }
 
@@ -3266,12 +3295,18 @@ impl Pass<'_> {
         }
         if let Some(idx) = backdrop {
             let rect = drawn.response.rect.expand2(Vec2::new(theme::space::XS, theme::space::XXS));
-            let shape = if target {
-                // A ticked message has the wash already: twice, its quieter words wouldn't read.
-                let fill = if ticked { egui::Color32::TRANSPARENT } else { t.accent_soft };
-                egui::epaint::RectShape::new(rect, t.radius_sm, fill, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Outside)
+            let fill = match_fill(&t, target, ticked);
+            let shape: egui::Shape = if target {
+                egui::epaint::RectShape::new(rect, t.radius_sm, fill, egui::Stroke::new(1.5, t.accent_ink), egui::StrokeKind::Outside).into()
             } else {
-                egui::epaint::RectShape::filled(rect, t.radius_sm, t.accent_soft.gamma_multiply(0.45))
+                // A bar down its left edge, so a match isn't told by a tint alone, nor lost where
+                // the message is ticked.
+                let bar = egui::Rect::from_x_y_ranges(rect.left() - theme::space::XXS..=rect.left(), rect.y_range());
+                vec![
+                    egui::epaint::RectShape::filled(rect, t.radius_sm, fill).into(),
+                    egui::epaint::RectShape::filled(bar, theme::space::XXS / 2.0, t.accent_ink).into(),
+                ]
+                .into()
             };
             ui.painter().set(idx, shape);
         }
@@ -3281,6 +3316,16 @@ impl Pass<'_> {
             self.revealed = true;
         }
         ui.add_space(chat::MESSAGE_GAP);
+    }
+}
+
+/// What a message holding a find match is filled with; `shown`: the match the find bar is on. A
+/// ticked message has the wash already: with another over it, its quieter words wouldn't read.
+pub(crate) fn match_fill(t: &Tokens, shown: bool, ticked: bool) -> egui::Color32 {
+    match (ticked, shown) {
+        (true, _) => egui::Color32::TRANSPARENT,
+        (false, true) => t.accent_soft,
+        (false, false) => t.accent_soft.gamma_multiply(0.45),
     }
 }
 
@@ -6059,6 +6104,161 @@ mod tests {
             assert!(laid_out >= all, "an arrow key needs every item");
             assert_eq!(kept, shown, "selecting {on}: nothing moves when every item is laid out");
             assert!((height(&app) - sum).abs() < 1.0, "selecting {on}: {sum} kept, {} laid out", height(&app));
+        }
+    }
+
+    /// One frame of `app` in a 1280 by 820 window, 20 ms after the one before.
+    fn next_page(ctx: &egui::Context, app: &mut CraftApp, time: &mut f64, events: Vec<egui::Event>) -> egui::FullOutput {
+        *time += 0.02;
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 820.0)));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, time: Some(*time), events, ..Default::default() }, |ui| app.show(ui));
+        out.textures_delta.clear();
+        out
+    }
+
+    fn wheel(at: egui::Pos2, up: f32) -> Vec<egui::Event> {
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, up),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![egui::Event::PointerMoved(at), wheel]
+    }
+
+    /// A project with `n` requests and answers of many lengths, opened, for [`next_page`].
+    fn long_conversation(dir: &Path, n: usize) -> Workspace {
+        let ws = Workspace::create(dir, "Game", "Make a game", TargetRef::None).unwrap();
+        let mut feed = craft_anything_engine::feed::load_for_write(&ws);
+        for i in 0..n {
+            feed.push(FeedItem::User(UserItem::Text(format!("Request {i} {}", "word ".repeat(40 + i)))));
+            feed.push(FeedItem::Agent { text: format!("Answer {i} {}", "word ".repeat(50 + i)), streaming: false });
+        }
+        craft_anything_engine::feed::save(&ws.root, &mut feed).unwrap();
+        ws
+    }
+
+    /// Selecting messages while following a build at the conversation's end: its messages wrap onto
+    /// more lines as the checkboxes come, and what the build says next is still followed, unless
+    /// the person scrolled away meanwhile.
+    #[test]
+    fn selecting_at_the_end_goes_on_following_the_build() {
+        for scrolls in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let ws = long_conversation(d.path(), 40);
+            let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
+            app.open_workspace(ws.clone());
+            settle_conversation(&mut app);
+            app.state.feed.push(FeedItem::Agent { text: "Working on it.".into(), streaming: true });
+            let ctx = egui::Context::default();
+            CraftApp::setup_context(&ctx);
+            let mut time = 0.0;
+            let at = egui::pos2(600.0, 200.0);
+            for _ in 0..60 {
+                next_page(&ctx, &mut app, &mut time, vec![egui::Event::PointerMoved(at)]);
+            }
+            assert!(app.feed_anchor.ended && !app.feed_anchor.by_view, "at the end, with the pointer on a message");
+            let mut s = crate::selecting::Selecting::default();
+            s.root = ws.root.clone();
+            app.selecting = Some(s);
+            let mut left_it = false;
+            for i in 0..60 {
+                let events = if scrolls && i == 3 { wheel(at, 400.0) } else { Vec::new() };
+                next_page(&ctx, &mut app, &mut time, events);
+                if scrolls && i > 3 {
+                    // The wheel eases on past the slide's end, so a jump back would be brief.
+                    left_it |= !app.feed_anchor.ended;
+                    assert!(!left_it || !app.feed_anchor.ended, "frame {i}: scrolled away, it isn't taken back to the end");
+                }
+            }
+            assert!(left_it || !scrolls, "the wheel scrolls it");
+            assert_eq!(app.feed_anchor.ended, !scrolls, "scrolled {scrolls}: once the checkboxes are there");
+            for n in 1..=6 {
+                if let Some(FeedItem::Agent { text, .. }) = app.state.feed.iter_mut().last() {
+                    text.push_str(&format!("\n\nMore {n}."));
+                }
+                next_page(&ctx, &mut app, &mut time, Vec::new());
+                assert_eq!(app.feed_anchor.ended, !scrolls, "scrolled {scrolls}: at new words {n}");
+            }
+        }
+    }
+
+    /// A running build draws the page at the display's rate while its working card is in view, and
+    /// not once the conversation is scrolled away from it.
+    #[test]
+    fn a_running_build_scrolled_out_of_view_does_not_draw_every_frame() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = long_conversation(d.path(), 40);
+        let runs = rebuild::StandIns::new();
+        let mut app = app_with_runs(&runs);
+        app.open_workspace(ws);
+        settle_conversation(&mut app);
+        app.resume(Some("Make notes".into()), Some("Make notes".into()), Vec::new());
+        settle(&mut app);
+        assert!(app.running());
+        let ctx = egui::Context::default();
+        CraftApp::setup_context(&ctx);
+        // The step under way pulses in the side panel, which stays in view.
+        crate::panes::set_open(&mut app, crate::panes::Pane::Side, false);
+        let mut time = 0.0;
+        let mut at_once = |app: &mut CraftApp, up: f32| {
+            next_page(&ctx, app, &mut time, wheel(egui::pos2(600.0, 200.0), up));
+            // Long enough for the wheel, the panes and the messages to come to rest.
+            let waits: Vec<_> = (0..150).map(|_| next_page(&ctx, app, &mut time, Vec::new()).viewport_output[&egui::ViewportId::ROOT].repaint_delay).collect();
+            waits[130..].iter().filter(|w| w.is_zero()).count()
+        };
+        assert_eq!(at_once(&mut app, 0.0), 20, "the card is in view");
+        assert_eq!(at_once(&mut app, 3000.0), 0, "scrolled away from it");
+        assert_eq!(at_once(&mut app, -9000.0), 20, "and back");
+    }
+
+    /// A message with a find match keeps a mark that isn't a tint, ticked or not, and one without
+    /// has none.
+    #[test]
+    fn a_match_is_marked_on_a_ticked_message_too() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = long_conversation(d.path(), 3);
+        let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
+        app.open_workspace(ws.clone());
+        settle_conversation(&mut app);
+        let ctx = egui::Context::default();
+        CraftApp::setup_context(&ctx);
+        crate::find::open(&mut app, &ctx);
+        app.state.keys.find.as_mut().unwrap().query = "Answer".into();
+        let mut time = 0.0;
+        for tick in [false, true] {
+            if tick {
+                let mut s = crate::selecting::Selecting::default();
+                s.root = ws.root.clone();
+                s.ticked = app.state.feed.entries().filter_map(|e| e.id.number()).collect();
+                app.selecting = Some(s);
+            }
+            let mut shapes = Vec::new();
+            for _ in 0..40 {
+                shapes = next_page(&ctx, &mut app, &mut time, Vec::new()).shapes;
+            }
+            let ink = Tokens::get(&ctx).accent_ink;
+            let bars: Vec<egui::Rect> = shapes
+                .iter()
+                .filter_map(|s| if let egui::Shape::Vec(parts) = &s.shape { Some(parts) } else { None })
+                .flatten()
+                .filter_map(|s| match s {
+                    egui::Shape::Rect(r) if r.fill == ink && r.rect.height() > r.rect.width() * 4.0 => Some(r.rect),
+                    _ => None,
+                })
+                .collect();
+            // The bars level with the message that starts with `words`.
+            let marks = |words: &str| {
+                let said = shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with(words) => Some(t.galley.rect.translate(t.pos.to_vec2())),
+                    _ => None,
+                });
+                let said = said.unwrap_or_else(|| panic!("{words} is painted"));
+                bars.iter().filter(|b| b.right() <= said.left() && b.y_range().contains(said.center().y)).count()
+            };
+            assert_eq!(marks("Answer 1"), 1, "ticked {tick}: a match");
+            assert_eq!(marks("Request 1"), 0, "ticked {tick}: no match");
         }
     }
 
