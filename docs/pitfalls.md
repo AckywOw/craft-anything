@@ -2194,3 +2194,17 @@ are measured again, forget those of what isn't laid out.
 is measured out of view by a mark, which the last item doesn't have: it was laid out twice, and its
 run lost the keyboard. Keep what this frame laid out by its id, ask only that, and assert it
 (`Pass::laid_out`).
+
+**Heights changed while the scroll bar was held.** egui turns the pointer's place on the bar into a
+share of the content's height on every frame, whatever offset it is given, so a conversation whose
+heights were being measured ran on under a pointer that kept still. Leave the heights of what is out of
+view alone while the bar is held (`project::draw_items`), and test each correction with the pointer down.
+
+**"Nothing in view" was taken for "at the start".** In a low window the Continue card alone fills the
+view, no message is in it, and the item to measure around fell back to the first one: what got taller
+over the card was counted as under it. A fallback is a claim about where the person is; make it the
+right one, and test the lowest view with only what comes after the last message in it.
+
+**Looking for an item changed all the ones looked at.** `Feed::iter_mut` counts every item it gives
+out as changed, so a search with it for one that isn't there marked the whole conversation changed at
+the end of a checklist's tool call. Look with `iter`, then change with `get_mut`.
