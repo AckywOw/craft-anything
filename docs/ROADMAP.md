@@ -3361,7 +3361,7 @@ branch and merged into that one after review and green checks.
       every frame (`outline.rs`, `project_side.rs`, `find.rs`): keep what they need and update it
       only when the conversation changes; and a frame of the page goes through what is on screen,
       not the whole conversation, also after its width changed, with the keyboard in it or with
-      text selected in it (`feed_layout.rs`) — PR #
+      text selected in it (`feed_layout.rs`) — PR #3468
 - [ ] With a screen reader, or any program that asks Windows, macOS or Linux what the window shows,
       the whole conversation is laid out on every frame (about 30 ms in a release build with 4,500
       items): tell it of the messages out of view without laying them out again
