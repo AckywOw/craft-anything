@@ -99,6 +99,12 @@ pub(crate) fn is_in(app: &CraftApp, region: Region, rect: Rect) -> bool {
     app.state.keys.drawn.iter().any(|(r, at)| *r == region && at.contains_rect(rect))
 }
 
+/// Where `region` was on the last frame.
+#[cfg(test)]
+pub(crate) fn region_at(app: &CraftApp, region: Region) -> Option<Rect> {
+    app.state.keys.drawn.iter().find(|(r, _)| *r == region).map(|(_, at)| *at)
+}
+
 /// Words said through a live region. The same words said twice are heard twice: a screen reader
 /// is told of a live node that changed or was added, so each time is a node of its own.
 #[derive(Clone, Debug, Default, PartialEq)]

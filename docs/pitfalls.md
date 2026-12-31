@@ -2217,3 +2217,12 @@ run lost the keyboard. Keep what this frame laid out by its id, ask only that, a
 moves the easing on, so where something will be isn't where it is on that frame, and the request
 landed off by it, with nothing to put it right. Keep what is to come into view until it is there,
 and ask once nothing else is easing (`feed_layout::Keyboard::bring_into_view`).
+
+**A long conversation was laid out whole to know how tall it is.** Its first frame, and the one after a
+zoom step or a change of mode, took over 100 ms, and it opened at its start for a frame. Guess the
+heights nobody measured (`project::ready_heights`), draw what is in view from the right end, and
+measure the rest a few at a time; count what the first frame lays out, not only a steady one.
+
+**A test asked where an item was laid out, not where it was painted.** A frame can move what it
+painted after laying it out (`Painted::shift`), and what is kept of the layout is right only on the
+next one. To check that nothing jumps, read the frame's shapes.

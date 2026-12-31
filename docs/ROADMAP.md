@@ -3367,6 +3367,9 @@ branch and merged into that one after review and green checks.
       and next to the view and of the one with the keyboard, each with its place among all of them,
       and paging, scrolling or moving on brings the next. Tab and the arrow keys lay out what they
       can go to, not all of it — PR #3470
+- [x] A conversation shows its end on its first frame without laying all of it out, and a zoom step
+      or a change of mode or language keeps what is in view in place without that either: how tall
+      the rest is is guessed, then measured a few messages a frame (`project::ready_heights`)
 - [ ] Queue pictures and videos with a follow-up; start a queued follow-up without the desktop
       app (today only the app starts one when a build ends)
 

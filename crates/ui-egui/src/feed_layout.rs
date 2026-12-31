@@ -128,6 +128,22 @@ impl Places {
         self.places.last().filter(|_| self.known() == self.parts.len()).map(|end| end.top)
     }
 
+    /// How far down the parts known end.
+    pub fn end(&self) -> f64 {
+        self.places.last().map_or(0.0, |end| end.top)
+    }
+
+    /// The parts nobody went through yet are taken to be as `walked` says, in their order.
+    pub fn fill(&mut self, walked: Vec<Walked>) {
+        for walked in walked {
+            let at = self.known();
+            let Some(part) = self.parts.get_mut(at) else { return };
+            part.named = walked.named;
+            let from = self.places.last().copied().unwrap_or_default();
+            self.places.push(Place { top: from.top + f64::from(walked.height), ids: from.ids + walked.ids });
+        }
+    }
+
     /// Before the conversation is drawn: the parts again from the first that may have changed.
     pub fn update(&mut self, feed: &Feed, advanced: bool, breaks: &[usize], running: bool) {
         let same_way = (self.advanced, self.breaks.as_slice()) == (advanced, breaks);

@@ -522,8 +522,9 @@ impl Arrivals {
         }
     }
 
-    /// How far in (0 to 1) the part keyed `key` is, drawn now with its top `in_view` or not.
-    pub fn shown(&mut self, ctx: &egui::Context, key: &(FeedId, bool), in_view: bool) -> f32 {
+    /// How far in (0 to 1) the part keyed `key` is, drawn now with its top `painted` or not, and
+    /// `in_view` or past it, from where it may be moved into view on this frame.
+    pub fn shown(&mut self, ctx: &egui::Context, key: &(FeedId, bool), painted: bool, in_view: bool) -> f32 {
         let length = motion::duration(ctx, Motion::FeedItem);
         if length <= 0.0 {
             return 1.0;
@@ -531,9 +532,9 @@ impl Arrivals {
         let now = ctx.input(|i| i.time);
         let start = match self.start.get(key) {
             // In view as the feed opens: its turn.
-            Some(s) if self.opening && in_view && *s == f64::NEG_INFINITY => {
+            Some(s) if self.opening && painted && *s == f64::NEG_INFINITY => {
                 let wait = (self.turns as f32 * motion::duration(ctx, Motion::Stagger)).min((motion::FEED_OPEN_MAX - length).max(0.0));
-                self.turns += 1;
+                self.turns += usize::from(in_view);
                 self.opened + f64::from(wait)
             }
             Some(s) => *s,

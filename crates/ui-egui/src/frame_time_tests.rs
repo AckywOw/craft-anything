@@ -108,6 +108,14 @@ const IN_FEED: Pos2 = egui::pos2(640.0, 300.0);
 
 impl Page {
     fn new(n: usize, mode: Mode) -> Page {
+        let mut page = Page::opening(n, mode);
+        page.wait();
+        page.rest();
+        page
+    }
+
+    /// The same just opened: no frame drawn, and the conversation still to be read.
+    fn opening(n: usize, mode: Mode) -> Page {
         let dir = tempfile::tempdir().unwrap();
         let ws = Workspace::create(dir.path(), "Game", "Make a game", TargetRef::None).unwrap();
         let mut feed = craft_anything_engine::feed::load_for_write(&ws);
@@ -120,10 +128,23 @@ impl Page {
         app.open_workspace(ws.clone());
         let ctx = Context::default();
         CraftApp::setup_context(&ctx);
-        let mut page = Page { _dir: dir, ctx, app, ws, time: 0.0, size: Vec2::new(1280.0, 820.0) };
-        page.wait();
-        page.rest();
-        page
+        Page { _dir: dir, ctx, app, ws, time: 0.0, size: Vec2::new(WIDE, 820.0) }
+    }
+
+    /// Draws frames up to the first with the conversation, once it is read: what that one showed, how
+    /// many items it laid out and how long it took, in milliseconds.
+    fn first(&mut self) -> (egui::FullOutput, usize, f64) {
+        let started = Instant::now();
+        loop {
+            let (before, began) = (crate::project::items_laid_out(), Instant::now());
+            let out = self.frame(Vec::new());
+            let took = began.elapsed().as_secs_f64() * 1000.0;
+            if !self.app.state.feed.is_empty() {
+                return (out, crate::project::items_laid_out() - before, took);
+            }
+            assert!(started.elapsed() < Duration::from_secs(60), "the conversation is read");
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     /// One frame, 16 ms after the one before.
@@ -312,7 +333,7 @@ fn no_frame_of_a_slide_lays_out_the_whole_conversation() {
             assert!(laid_out * 5 < long, "open {open}, frame {i}: {laid_out} of {long} items laid out");
         }
         let slid = crate::project::conversation_height(&p.app);
-        p.app.feed_heights = Default::default();
+        p.app.feed_heights.forget();
         p.rest();
         let fresh = crate::project::conversation_height(&p.app);
         assert!((slid - fresh).abs() < 1.0, "open {open}: {slid} tall after the slide, {fresh} laid out afresh");
@@ -322,7 +343,7 @@ fn no_frame_of_a_slide_lays_out_the_whole_conversation() {
 }
 
 /// What is on screen is the same however it was gone to: with what is above it stepped over, and
-/// with all of it laid out, as on the first frame of a conversation. So what egui keeps by a
+/// with all of it laid out. So what egui keeps by a
 /// widget's id (a hover, a press begun) stays with it.
 #[test]
 fn stepping_over_what_is_out_of_view_changes_no_widget() {
@@ -331,7 +352,7 @@ fn stepping_over_what_is_out_of_view_changes_no_widget() {
         p.rest();
         let (_, few) = p.did(Vec::new());
         let stepped = p.clickable();
-        p.app.feed_heights = Default::default();
+        p.app.feed_heights.forget();
         let (_, all) = p.did(Vec::new());
         assert!(few * 3 < all, "{mode:?}: {few} laid out, then all {all}");
         assert_eq!(stepped, p.clickable(), "{mode:?}");
@@ -434,7 +455,7 @@ fn what_is_kept_follows_the_conversation() {
         assert_eq!(p.app.known.pending.len(), crate::needs_you::pending(feed).len(), "{case}: what waits");
         p.rest();
         let kept = crate::project::conversation_height(&p.app);
-        p.app.feed_heights = Default::default();
+        p.app.feed_heights.forget();
         p.rest();
         let fresh = crate::project::conversation_height(&p.app);
         assert!((kept - fresh).abs() < 1.0, "{case}: {kept} tall, laid out afresh {fresh}");
@@ -1002,7 +1023,7 @@ fn a_folded_run_of_work_is_measured_again_when_it_opens() {
             p.go_to(after);
             p.measured();
             let (tall, there) = (crate::project::conversation_height(&p.app), p.at(after).map(|r| r.top()));
-            p.app.feed_heights = Default::default();
+            p.app.feed_heights.forget();
             p.go_to(p.app.state.feed.len() - 1);
             p.measured();
             p.go_to(after);
@@ -1170,6 +1191,212 @@ fn a_screen_reader_scrolls_the_list_and_goes_to_a_message() {
     }
 }
 
+/// The first words of each message that `frame` shows in the conversation, and how far down they are
+/// in the window.
+fn shown(frame: &egui::FullOutput) -> Vec<(String, f32)> {
+    let texts = frame.shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Text(t) if s.clip_rect.y_range().contains(t.pos.y) => Some((t.galley.text(), t.pos.y)),
+        _ => None,
+    });
+    let messages = texts.filter(|(words, _)| words.starts_with("Answer ") || words.starts_with("Request "));
+    messages.map(|(words, y)| (words.split([':', ' ']).take(2).collect::<Vec<_>>().join(" "), y)).collect()
+}
+
+impl Page {
+    /// Where the conversation shows.
+    fn view(&self) -> Rect {
+        crate::keys::region_at(&self.app, crate::keys::Region::Feed).expect("the conversation is drawn")
+    }
+
+    /// Everything `to` times as large, in the same window: one step of the zoom, or of the text size.
+    fn zoom(&mut self, to: f32) {
+        self.ctx.set_zoom_factor(to);
+        self.size = Vec2::new(WIDE, 820.0) / to;
+    }
+}
+
+/// What changes how tall every message is, on one frame.
+type Change = fn(&mut Page);
+const CHANGES: [(&str, Change); 3] = [
+    ("larger", |p| p.zoom(1.1)),
+    ("smaller", |p| p.zoom(0.8)),
+    ("the other mode", |p| {
+        let mode = &mut p.app.settings.mode;
+        *mode = if *mode == Mode::Beginner { Mode::Experienced } else { Mode::Beginner };
+    }),
+];
+
+/// The frame a conversation is first drawn on, and each one after a zoom step or a change of mode,
+/// lays out no more of a long conversation than of a short one, with a screen reader or without:
+/// how tall the rest is is guessed, and measured some at a time.
+#[test]
+fn a_first_frame_and_a_zoom_step_lay_out_no_more_of_a_long_conversation() {
+    for mode in [Mode::Beginner, Mode::Experienced] {
+        for reader in [false, true] {
+            let did = [40, 4000].map(|n| {
+                let mut p = Page::opening(n, mode);
+                if reader {
+                    p.ctx.enable_accesskit();
+                }
+                let mut did = vec![("the first frame", p.first().1)];
+                p.measured();
+                for (case, change) in CHANGES {
+                    change(&mut p);
+                    // The frame it changes on, and the ones until it has kept still.
+                    did.push((case, p.did(Vec::new()).1));
+                    let after = (0..60).map(|_| p.did(Vec::new()).1).max();
+                    assert!(after.is_some_and(|most| most * 5 < 4000), "{mode:?}, {n} items, {case}: {after:?} laid out on one frame after");
+                    p.measured();
+                }
+                did
+            });
+            // Each of the 40 of the short one at most once.
+            for ((case, long), (_, short)) in did[1].iter().zip(&did[0]) {
+                assert!(*long <= 40, "{mode:?}, reader {reader}, {case}: {long} items laid out of a long conversation, {short} of a short one");
+            }
+        }
+    }
+}
+
+/// A conversation shows its end on the first frame it is drawn on, where that is once every height
+/// is measured, and on each frame until then; and its heights are then those laid out afresh.
+#[test]
+fn a_conversation_opens_at_its_end_and_stays_there() {
+    for mode in [Mode::Beginner, Mode::Experienced] {
+        let mut p = Page::opening(1500, mode);
+        // Nothing fades in, so all it shows is seen on that frame.
+        p.app.settings.reduce_motion = craft_anything_engine::settings::ReduceMotion::On;
+        let out = p.first().0;
+        // By how far each is over the view's end: the rest of the page takes a frame to get its size.
+        let over = |p: &Page, out: &egui::FullOutput| -> Vec<_> { shown(out).into_iter().map(|(words, y)| (words, p.view().bottom() - y)).collect() };
+        let mut frames = vec![over(&p, &out)];
+        for _ in 0..120 {
+            let out = p.frame(Vec::new());
+            frames.push(over(&p, &out));
+        }
+        p.measured();
+        let settled = crate::project::conversation_height(&p.app);
+        let out = p.frame(Vec::new());
+        let end = over(&p, &out);
+        assert!(end.len() > 1, "{mode:?}: messages are in view: {end:?}");
+        for (i, frame) in frames.iter().enumerate() {
+            assert_eq!(*frame, end, "{mode:?}, frame {i}, and with every height measured");
+        }
+        p.app.feed_heights.forget();
+        p.rest();
+        let fresh = crate::project::conversation_height(&p.app);
+        assert!((settled - fresh).abs() < 1.0, "{mode:?}: {settled} tall, laid out afresh {fresh}");
+    }
+}
+
+/// The message in view keeps its place through a zoom step and a change of mode, on the first frame
+/// after it and on each until every height is measured; at its end the conversation stays there.
+#[test]
+fn what_is_in_view_stays_through_a_zoom_step_and_a_change_of_mode() {
+    for mode in [Mode::Beginner, Mode::Experienced] {
+        for (case, change) in CHANGES {
+            let mut p = Page::new(1500, mode);
+            let item = p.message(700);
+            p.go_to(item);
+            p.measured();
+            // The first message in view, and how far under the view's top it is.
+            let under = |p: &mut Page| {
+                let out = p.frame(Vec::new());
+                shown(&out).into_iter().find(|(words, _)| words.starts_with("Request")).map(|(words, y)| (words, y - p.view().top()))
+            };
+            let (words, was) = under(&mut p).unwrap();
+            change(&mut p);
+            for i in 0..150 {
+                let now = under(&mut p);
+                assert!(
+                    now.as_ref().is_some_and(|(now, y)| *now == words && (y - was).abs() < 2.0),
+                    "{mode:?}, {case}, frame {i}: {now:?}, not {words} at {was}"
+                );
+            }
+        }
+        let mut p = Page::new(1500, mode);
+        // The last message in view, and how far over the view's end it is.
+        let over = |p: &mut Page| {
+            let out = p.frame(Vec::new());
+            shown(&out).pop().map(|(words, y)| (words, p.view().bottom() - y))
+        };
+        for (case, change) in CHANGES {
+            change(&mut p);
+            let frames: Vec<_> = (0..90).map(|_| over(&mut p)).collect();
+            p.measured();
+            let (words, end) = over(&mut p).unwrap();
+            for (i, now) in frames.iter().enumerate() {
+                assert!(
+                    now.as_ref().is_some_and(|(now, y)| *now == words && (y - end).abs() < 2.0),
+                    "{mode:?}, {case} at the end, frame {i}: {now:?}, not {words} at {end}"
+                );
+            }
+        }
+    }
+}
+
+/// Work the person is at in Advanced isn't shown in Simple: what is next to it is in view then.
+#[test]
+fn what_is_next_to_work_that_the_other_mode_hides_stays_in_view() {
+    let mut p = Page::new(600, Mode::Experienced);
+    // Runs of work open before it, which take less room in Simple.
+    let runs = |p: &Page| -> Vec<usize> {
+        let work: Vec<bool> = p.app.state.feed.iter().map(|i| matches!(i, FeedItem::Step { .. } | FeedItem::Work { .. })).collect();
+        (0..300).filter(|i| work[*i] && (*i == 0 || !work[*i - 1])).collect()
+    };
+    let runs = runs(&p);
+    runs.iter().for_each(|first| p.set_open(*first, true));
+    let work = runs[runs.len() - 1] + 2;
+    p.go_to(work);
+    p.measured();
+    let at = p.at(work).unwrap().center();
+    p.press(at);
+    p.measured();
+    p.app.settings.mode = Mode::Beginner;
+    for i in 0..150 {
+        p.frame(Vec::new());
+        let near = crate::project::drawn_items(&p.app).into_iter().any(|(item, r)| item.abs_diff(work) < 6 && p.view().intersects(r));
+        assert!(near, "frame {i}: nothing next to item {work} is in view");
+    }
+}
+
+/// Something gone to while most heights are still guessed, right after the conversation is first
+/// drawn or a zoom step, is where it is with every height known.
+#[test]
+fn a_jump_lands_where_it_should_while_heights_are_guessed() {
+    for mode in [Mode::Beginner, Mode::Experienced] {
+        for near in [30, 700] {
+            let there = |p: &mut Page, item: usize| {
+                p.measured();
+                p.at(item).map(|r| r.top())
+            };
+            let mut p = Page::new(1500, mode);
+            let item = p.message(near);
+            p.go_to(item);
+            let exact = there(&mut p, item).unwrap();
+            for frames in [0, 1, 3, 9] {
+                let mut p = Page::opening(1500, mode);
+                p.first();
+                (0..frames).for_each(|_| drop(p.frame(Vec::new())));
+                p.go_to(item);
+                let now = there(&mut p, item);
+                assert!(now.is_some_and(|y| (y - exact).abs() < 2.0), "{mode:?}, item {item}, {frames} frames after it opened: at {now:?}, not {exact}");
+                p.go_to(p.app.state.feed.len() - 1);
+                p.measured();
+                p.zoom(1.25);
+                (0..frames).for_each(|_| drop(p.frame(Vec::new())));
+                p.go_to(item);
+                let now = there(&mut p, item);
+                p.go_to(p.app.state.feed.len() - 1);
+                p.measured();
+                p.go_to(item);
+                let exact = there(&mut p, item).unwrap();
+                assert!(now.is_some_and(|y| (y - exact).abs() < 2.0), "{mode:?}, item {item}, {frames} frames after a zoom step: at {now:?}, not {exact}");
+            }
+        }
+    }
+}
+
 /// Prints how long frames take with a short and a long conversation, case by case.
 #[test]
 #[ignore = "a measurement: run it alone, with --nocapture"]
@@ -1188,6 +1415,35 @@ fn frame_times() {
                 }
             };
             show("open and settle (71 frames)", (opened, opened));
+            // The first frame with the conversation, five times over.
+            let open = |reader: bool| {
+                let mut took: Vec<f64> = (0..5)
+                    .map(|_| {
+                        let mut p = Page::opening(n, mode);
+                        if reader {
+                            p.ctx.enable_accesskit();
+                        }
+                        p.first().2
+                    })
+                    .collect();
+                took.sort_by(f64::total_cmp);
+                (took[2], took[4])
+            };
+            let zoom_step = |p: &mut Page, i: usize| {
+                if i.is_multiple_of(30) {
+                    p.zoom(if i.is_multiple_of(60) { 1.1 } else { 1.0 });
+                }
+                Vec::new()
+            };
+            show("open", open(false));
+            show("open, a screen reader attached", open(true));
+            // The worst is the frame of a step, the middle the ones that measure after it.
+            show("zoom step", p.time(120, zoom_step));
+            p.ctx.enable_accesskit();
+            show("zoom step, a screen reader attached", p.time(120, zoom_step));
+            p.ctx.disable_accesskit();
+            p.zoom(1.0);
+            p.rest();
             show("steady, overview", p.time(40, |_, _| Vec::new()));
             for tab in [SideTab::Checks, SideTab::Saved, SideTab::Outline] {
                 if tab == SideTab::Outline && mode == Mode::Beginner {
