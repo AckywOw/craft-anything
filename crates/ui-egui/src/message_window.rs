@@ -1,7 +1,8 @@
 //! Messages of a project's conversation in a window of their own (R2.14), so they stay in view while
 //! the conversation goes on: one message, with Copy, Show in the conversation and Star, or several, selected
 //! (`crate::selecting`) or saved as a selection (`crate::selections`), in the conversation's order
-//! with a line where others were left out between two. Several windows can be open; opening the
+//! with a line where others were left out between two, laid out as it lays them out
+//! (`feed_view::message`). Several windows can be open; opening the
 //! same thing again brings its window to the front.
 //!
 //! A window keeps no copy of the words: it shows the messages from the open project's conversation
@@ -17,7 +18,7 @@ use crate::i18n::{tr, trf};
 use crate::state::{Feed, FeedItem, Screen};
 use crate::theme::{self, ControlSize, Tokens};
 use crate::widgets::NamedScroll as _;
-use crate::{CraftApp, chat, feed_view, icons, message_actions, outline, selections, stars};
+use crate::{CraftApp, feed_view, icons, message_actions, outline, selections, stars};
 use craft_anything_ai::rebuild::feed::FeedId;
 use craft_anything_engine::workspace::Workspace;
 use craft_anything_engine::workspace::selections::Selection;
@@ -330,7 +331,8 @@ fn window(app: &CraftApp, ctx: &egui::Context, w: &mut MessageWindow, shown: &Sh
             ui.add_space(theme::space::SM);
             let name = tr(if matches!(shown, Shown::Many(..)) { "Messages" } else { "Message" });
             egui::ScrollArea::vertical().named(name).id_salt("message").auto_shrink([false, false]).show(ui, |ui| match shown {
-                Shown::One(m, _) => words(ui, m, app.beginner()),
+                // What can be done with it is in the window's head, in view however long it is.
+                Shown::One(m, _) => message(ui, w.part("words"), m, 0, app.beginner(), |_, _| {}),
                 Shown::Many(_, said, gone) => list(ui, w, said, *gone, app.beginner(), &mut pressed),
                 Shown::Nothing(why) => {
                     ui.add(egui::Label::new(RichText::new(why).color(t.text_dim)).wrap());
@@ -341,27 +343,30 @@ fn window(app: &CraftApp, ctx: &egui::Context, w: &mut MessageWindow, shown: &Sh
     })
 }
 
-fn words(ui: &mut Ui, m: &Said<'_>, glossary: bool) {
-    if matches!(m.item, FeedItem::User(_)) {
-        ui.add(egui::Label::new(RichText::new(&*m.words).color(Tokens::get(ui.ctx()).text)).wrap());
-    } else {
-        chat::rich_text(ui, &m.words, glossary);
-    }
-}
+/// The room between the buttons beside a message, as between the actions of one in the conversation.
+const GAP: f32 = theme::space::XXS;
 
-/// Who said a message and when, cut short to `most` points.
-fn speaker(ui: &mut Ui, m: &Said<'_>, most: f32) {
-    let t = Tokens::get(ui.ctx());
-    icons::show(ui, m.who.icon, theme::icon::MD, m.who.tint);
-    let mut job = egui::text::LayoutJob::default();
-    job.append(&m.who.name, 0.0, egui::TextFormat { font_id: theme::medium(theme::LABEL), color: t.text, ..Default::default() });
-    if let Some(at) = m.at_ms {
-        let font_id = egui::FontId::proportional(theme::CAPTION);
-        job.append(&crate::make::ago(at), theme::space::SM, egui::TextFormat { font_id, color: t.text_dim, ..Default::default() });
-    }
-    job.wrap = egui::text::TextWrapping::truncate_at_width((most - theme::icon::MD - 2.0 * theme::space::XS).max(1.0));
-    let name = ui.fonts_mut(|f| f.layout_job(job));
-    ui.add(egui::Label::new(name).selectable(false));
+/// A message as the conversation shows it (the person's in a bubble on the right, the builder's on
+/// the page), whole, under who said it and when. `draw` is given where each of its `buttons` small
+/// buttons goes.
+fn message(ui: &mut Ui, id: Id, m: &Said<'_>, buttons: usize, glossary: bool, draw: impl FnOnce(&mut Ui, &[Rect])) {
+    let side = ControlSize::Small.height();
+    let when = m.at_ms.map(crate::make::ago);
+    let look = feed_view::Look {
+        id,
+        builder: &m.who.name,
+        named: true,
+        when: when.as_deref(),
+        actions: (buttons as f32 * (side + GAP) - GAP).max(0.0),
+        beside: message_actions::beside(ui.available_width()),
+        whole: true,
+        glossary,
+        page: Tokens::get(ui.ctx()).canvas,
+    };
+    feed_view::message(ui, m.item, &look, |ui, around| {
+        let places: Vec<Rect> = (0..buttons).map(|i| Rect::from_min_size(around.at + vec2(i as f32 * (side + GAP), 0.0), Vec2::splat(side))).collect();
+        draw(ui, &places);
+    });
 }
 
 /// A row `buttons` small buttons wide at its end, with what `lead` draws before them. Returns
@@ -379,7 +384,7 @@ fn row_with_buttons(ui: &mut Ui, buttons: usize, lead: impl FnOnce(&mut Ui, f32)
     .inner
 }
 
-/// Who said it and when, or the selection's name, and at the other end Copy, for one message Show
+/// A selection's name and how many messages it has, and at the other end Copy, for one message Show
 /// in the conversation and Star, and, inside the app's window, Close. Show stays, off with the
 /// reason, while its one message can't be shown.
 fn head(ui: &mut Ui, w: &MessageWindow, shown: &Shown<'_>, pressed: &mut Pressed) {
@@ -390,7 +395,6 @@ fn head(ui: &mut Ui, w: &MessageWindow, shown: &Shown<'_>, pressed: &mut Pressed
     };
     let buttons = shown.buttons() + usize::from(off.is_some());
     let places = row_with_buttons(ui, buttons + usize::from(w.embedded), |ui, most| match shown {
-        Shown::One(m, _) => speaker(ui, m, most),
         Shown::Many(name, said, _) => {
             let mut job = egui::text::LayoutJob::default();
             job.append(name, 0.0, egui::TextFormat { font_id: theme::semibold(theme::BODY), color: t.text, ..Default::default() });
@@ -400,7 +404,8 @@ fn head(ui: &mut Ui, w: &MessageWindow, shown: &Shown<'_>, pressed: &mut Pressed
             let name = ui.fonts_mut(|f| f.layout_job(job));
             ui.add(egui::Label::new(name).selectable(false));
         }
-        Shown::Nothing(_) => {}
+        // Who said the one message is over it.
+        Shown::One(..) | Shown::Nothing(_) => {}
     });
     let copy = w.part("copy the words");
     match (shown, places.as_slice()) {
@@ -431,8 +436,8 @@ fn head(ui: &mut Ui, w: &MessageWindow, shown: &Shown<'_>, pressed: &mut Pressed
     }
 }
 
-/// A selection's messages, each under who said it and when, with Copy and Show in the
-/// conversation, and a line between two where messages were left out.
+/// A selection's messages as the conversation shows them, each under who said it and when, with Copy
+/// and Show in the conversation, and a line between two where messages were left out.
 fn list(ui: &mut Ui, w: &mut MessageWindow, said: &[Said<'_>], gone: usize, glossary: bool, pressed: &mut Pressed) {
     let t = Tokens::get(ui.ctx());
     if gone > 0 {
@@ -461,17 +466,16 @@ fn list(ui: &mut Ui, w: &mut MessageWindow, said: &[Said<'_>], gone: usize, glos
             continue;
         }
         let drawn = ui.push_id(("message", n), |ui| {
-            let places = row_with_buttons(ui, 2, |ui, most| speaker(ui, m, most));
-            if let [copy, show, ..] = places.as_slice() {
-                let id = w.part("message").with(n);
+            let id = w.part("message").with(n);
+            message(ui, id, m, 2, glossary, |ui, places| {
+                let [copy, show] = places else { return };
                 if icons::button_at(ui, *copy, id.with("copy its words"), icons::Meaning::Copy.icon(), "Copy the message").clicked() {
                     ui.ctx().copy_text(m.words.to_string());
                 }
                 if outline::show_button(ui, *show, id.with("show"), None) {
                     pressed.go_to = Some(m.id.clone());
                 }
-            }
-            words(ui, m, glossary);
+            });
         });
         w.heights.insert(n, (key, m.words.len(), drawn.response.rect.height()));
     }

@@ -3,7 +3,9 @@
 //!
 //! It starts with a message's Select button (`crate::message_actions`) or with "Select messages",
 //! and a column of checkboxes then slides in on the conversation's left, one for every saved message,
-//! level with its first line ([`Column`]). The conversation gives it the room: its left edge moves,
+//! level with its first line ([`Column`]). A click anywhere on a message does what its checkbox does,
+//! but for the controls on it (Show more, its actions), which keep their own; a drag over its words
+//! still selects them (`crate::project::row_pointer`). The conversation gives it the room: its left edge moves,
 //! its right edge doesn't. What can be done with the ones ticked is in the bar over the page, in
 //! place of the project's own (`crate::project_bar`): it stays in view, and covers neither the
 //! conversation nor what is under it. Esc, Cancel, the command again, another project or page, and a conversation read again
@@ -135,11 +137,13 @@ fn last_message(app: &CraftApp, root: &Path) -> Option<FeedId> {
 }
 
 /// Put the keyboard on the message it was last in, or back on what had it, or, with `anywhere`, in
-/// the conversation.
+/// the prompt box. Not on the conversation as a whole, whose ring is a frame around the page.
 fn give_back(app: &CraftApp, ctx: &egui::Context, s: &Selecting, anywhere: bool) {
     let message = last_message(app, &s.root).map(|id| message_actions::select_id(&s.root, &id));
-    if let Some(to) = message.or(s.from).or_else(|| anywhere.then(crate::keys::feed_id)) {
+    if let Some(to) = message.or(s.from) {
         ctx.memory_mut(|m| m.request_focus(to));
+    } else if anywhere {
+        crate::project::focus_prompt(ctx);
     }
 }
 
@@ -204,23 +208,13 @@ pub(crate) fn toggle(app: &mut CraftApp, ctx: &egui::Context) {
 /// change them. Ticks that aren't saved aren't replaced: it says to save or cancel them first.
 pub(crate) fn show_saved(app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace, id: u32) {
     // Read again: what is changed, and saved over, is the selection as it is now.
-    app.selections.forget(&ws.root);
-    if let Err(why) = selections::of(app, &ws.root) {
-        return app.toast(format!("{} {why}", tr("Selections couldn't be read:")), true);
-    }
-    let Some(selection) = selections::find(app, &ws.root, id) else {
-        return app.toast(tr("This selection was removed."), true);
-    };
-    let here = numbers(&app.state.feed, &selection.messages.iter().copied().collect());
-    let first = app.state.feed.entries().find(|e| e.id.number() == here.first().copied()).map(|e| e.id);
-    let Some(first) = first.filter(|_| !here.is_empty()) else {
-        let why = if crate::project::reading_conversation(app, &ws.root) { still_reading() } else { tr("Its messages are no longer in the conversation.") };
-        return app.toast(why, true);
-    };
+    let Some((_, here, first)) = selections::in_conversation(app, ws, id) else { return };
     let here = here.into_iter().collect();
     if unsaved(app, &here) {
         return app.toast(tr("Save or cancel the messages you're selecting first."), true);
     }
+    // They are ticked now, which has its own highlight.
+    selections::forget_located(app);
     begin(app, ctx, ws.root.clone(), here, Some(id));
     if let Some(s) = &mut app.selecting {
         s.at_once = true;
@@ -228,7 +222,7 @@ pub(crate) fn show_saved(app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace
     crate::outline::go_to(app, &ws.root, first);
 }
 
-fn still_reading() -> String {
+pub(crate) fn still_reading() -> String {
     tr("The conversation is still being read. Try again in a moment.")
 }
 
@@ -273,7 +267,7 @@ pub(crate) fn pressed(app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace, i
 }
 
 /// The numbers of `wanted` that are messages of `feed`, in its order.
-fn numbers(feed: &Feed, wanted: &HashSet<u64>) -> Vec<u64> {
+pub(crate) fn numbers(feed: &Feed, wanted: &HashSet<u64>) -> Vec<u64> {
     feed.entries().filter(|e| message_actions::is_kept(e.item, &e.id)).filter_map(|e| e.id.number()).filter(|n| wanted.contains(n)).collect()
 }
 

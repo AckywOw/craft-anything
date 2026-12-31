@@ -7,10 +7,11 @@
 
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Meaning};
-use crate::state::{Feed, Modal, SideTab};
+use crate::state::{Feed, Modal, Screen, SideTab};
 use crate::theme::{self, ControlSize, Tokens};
 use crate::tooltip::{Hover as _, Tip};
 use crate::{CraftApp, feed_view, message_actions, selecting, widgets};
+use craft_anything_ai::rebuild::feed::FeedId;
 use craft_anything_engine::evidence::ToolError;
 use craft_anything_engine::tools::selection_tools::{EDIT_TOOL, REMOVE_TOOL, SAVE_TOOL};
 use craft_anything_engine::workspace::Workspace;
@@ -33,6 +34,16 @@ pub struct Selections {
     /// Where the keyboard goes once the dialog about a selection is gone, however it is closed: the
     /// row's button that opened it, or what `remove_modal` says instead ([`give_back`]).
     back: Option<Id>,
+    /// The messages of a selection shown in the conversation, highlighted there ([`locate`]).
+    located: Option<Located>,
+}
+
+/// The messages of `root`'s conversation that are highlighted, by number.
+struct Located {
+    root: PathBuf,
+    messages: HashSet<u64>,
+    /// Off, they are only fading out.
+    on: bool,
 }
 
 /// A change on its way.
@@ -98,6 +109,72 @@ pub(crate) fn as_text(feed: &Feed, wanted: &HashSet<u64>, builder: &str) -> Stri
     said.collect::<Vec<_>>().join("\n\n")
 }
 
+// ---- shown in the conversation --------------------------------------------------------------------
+
+/// Saved selection `id` as it is now, read again, with the numbers of its messages that are in the
+/// conversation, in its order, and the first of them. When there are none, says why.
+pub(crate) fn in_conversation(app: &mut CraftApp, ws: &Workspace, id: u32) -> Option<(Selection, Vec<u64>, FeedId)> {
+    app.selections.forget(&ws.root);
+    if let Err(why) = of(app, &ws.root) {
+        app.toast(format!("{} {why}", tr("Selections couldn't be read:")), true);
+        return None;
+    }
+    let Some(selection) = find(app, &ws.root, id) else {
+        app.toast(tr("This selection was removed."), true);
+        return None;
+    };
+    let here = selecting::numbers(&app.state.feed, &selection.messages.iter().copied().collect());
+    let first = here.first().and_then(|n| app.state.feed.entries().find(|e| e.id.number() == Some(*n))).map(|e| e.id);
+    let Some(first) = first else {
+        let reading = crate::project::reading_conversation(app, &ws.root);
+        app.toast(if reading { selecting::still_reading() } else { tr("Its messages are no longer in the conversation.") }, true);
+        return None;
+    };
+    Some((selection, here, first))
+}
+
+fn located_id(root: &Path) -> Id {
+    Id::unique(("located-messages", root))
+}
+
+/// Brings saved selection `id`'s messages into view, the first with the keyboard, and highlights
+/// all of them, until a click in the conversation or Esc, or another page. Nothing is ticked, and
+/// what is ticked stays.
+fn locate(app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace, id: u32) {
+    let Some((selection, here, first)) = in_conversation(app, ws, id) else { return };
+    // The highlight is nowhere near the keyboard for all but the first, and only colour for the eye.
+    let what = messages_words(here.len());
+    crate::keys::say(app, trf("Showing {what} from {name}", &[("what", &what), ("name", &selection.name)]));
+    crate::motion::put(ctx, located_id(&ws.root), false);
+    app.selections.located = Some(Located { root: ws.root.clone(), messages: here.into_iter().collect(), on: true });
+    crate::outline::go_to(app, &ws.root, first);
+}
+
+/// The messages highlighted in `root`'s conversation, and how far in the highlight is, from 0 to 1.
+/// Asked on every frame that draws it.
+pub(crate) fn located(app: &mut CraftApp, ctx: &egui::Context, root: &Path) -> (HashSet<u64>, f32) {
+    let Some(l) = app.selections.located.as_ref().filter(|l| l.root == root) else { return Default::default() };
+    let shown = crate::motion::ease(ctx, located_id(root), l.on, crate::motion::Motion::Hover);
+    if shown <= 0.0 && !l.on {
+        app.selections.located = None;
+        return Default::default();
+    }
+    (l.messages.clone(), shown)
+}
+
+/// The highlight of the messages shown goes. Whether there was one.
+pub(crate) fn forget_located(app: &mut CraftApp) -> bool {
+    app.selections.located.as_mut().is_some_and(|l| std::mem::take(&mut l.on))
+}
+
+/// The highlight is gone once its conversation isn't the page's. Called on every frame.
+pub(crate) fn follow_page(app: &mut CraftApp) {
+    let shown = app.workspace.as_ref().filter(|_| app.state.screen == Screen::Project).map(|w| &w.root);
+    if app.selections.located.as_ref().is_some_and(|l| Some(&l.root) != shown) {
+        app.selections.located = None;
+    }
+}
+
 // ---- the Saved tab ------------------------------------------------------------------------------
 
 /// The side panel's Saved tab: the starred messages, then the saved selections, read again each
@@ -131,13 +208,15 @@ fn row_id(root: &Path, id: u32) -> Id {
 /// What was pressed among the selections.
 enum Pressed {
     Open,
-    Show,
+    Locate,
+    Change,
     Rename,
     Remove,
 }
 
-/// The saved selections, the newest first: choosing one opens it in a window of its own; its three
-/// buttons tick its messages in the conversation, rename it and remove it.
+/// The saved selections, the newest first: choosing one opens it in a window of its own; its
+/// buttons show its messages in the conversation, tick them there to change which it has, rename it
+/// and remove it.
 fn list(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
     let t = Tokens::get(ui.ctx());
     let saved = match of(app, &ws.root) {
@@ -180,7 +259,8 @@ fn list(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
     let Some((s, p)) = pressed else { return };
     let (dialog, button) = match p {
         Pressed::Open => return crate::message_window::open_saved(app, ui.ctx(), s.id),
-        Pressed::Show => return selecting::show_saved(app, ui.ctx(), ws, s.id),
+        Pressed::Locate => return locate(app, ui.ctx(), ws, s.id),
+        Pressed::Change => return selecting::show_saved(app, ui.ctx(), ws, s.id),
         Pressed::Rename => {
             app.state.rename_input.clone_from(&s.name);
             (Modal::SelectionRename(ws.root.clone(), s.id), "rename")
@@ -191,7 +271,7 @@ fn list(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
     app.state.modal = Some(dialog);
 }
 
-/// One row: its name with the three buttons, then how many messages, when it was saved, and who
+/// One row: its name with the four buttons, then how many messages, when it was saved, and who
 /// saved it when that was an AI. `left`: how many of its messages are still in the conversation.
 fn row(ui: &mut Ui, id: Id, s: &Selection, left: usize, t: &Tokens) -> Option<Pressed> {
     let side = ControlSize::Small.height();
@@ -221,7 +301,7 @@ fn row(ui: &mut Ui, id: Id, s: &Selection, left: usize, t: &Tokens) -> Option<Pr
     let top = Rect::from_min_size(rect.min + Vec2::splat(pad), vec2(inner, side));
     let button = |i: usize| Rect::from_min_size(pos2(top.right() - side - i as f32 * (side + gap), top.top()), Vec2::splat(side));
     let mut name = egui::text::LayoutJob::simple_singleline(s.name.clone(), theme::medium(theme::SMALL), t.text);
-    name.wrap = egui::text::TextWrapping::truncate_at_width((button(2).left() - theme::space::XS - top.left()).max(1.0));
+    name.wrap = egui::text::TextWrapping::truncate_at_width((button(3).left() - theme::space::XS - top.left()).max(1.0));
     let name = ui.fonts_mut(|f| f.layout_job(name));
     let cut = name.elided;
     ui.painter().galley(pos2(top.left(), top.center().y - name.size().y / 2.0), name, t.text);
@@ -230,24 +310,23 @@ fn row(ui: &mut Ui, id: Id, s: &Selection, left: usize, t: &Tokens) -> Option<Pr
     let does = tr("Open in its own window");
     let tip = if cut { Tip::titled(s.name.as_str()).note(does) } else { Tip::titled(does) };
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).tip(tip);
-    let (show_id, icon) = (id.with("show"), Meaning::InPlace.icon());
-    let show = if left > 0 {
-        icons::button_at(ui, button(2), show_id, icon, "Show in the conversation, to change it").clicked()
-    } else {
-        icons::off_button_at(
-            ui,
-            button(2),
-            show_id,
-            icon,
-            &tr("Show in the conversation, to change it"),
-            &tr("Its messages are no longer in the conversation."),
-        );
+    let (locate_name, change_name) = (tr("Show these messages in the conversation"), tr("Select its messages again, to change the selection"));
+    // With none of its messages left they are off, and say why.
+    let mut to_messages = |at: usize, part: &str, icon: Meaning, name: &str| {
+        if left > 0 {
+            return icons::button_at(ui, button(at), id.with(part), icon.icon(), name).clicked();
+        }
+        icons::off_button_at(ui, button(at), id.with(part), icon.icon(), name, &tr("Its messages are no longer in the conversation."));
         false
     };
+    let locate = to_messages(3, "locate", Meaning::InPlace, &locate_name);
+    let change = to_messages(2, "change", Meaning::Select, &change_name);
     let rename = icons::button_at(ui, button(1), id.with("rename"), "pencil", "Rename this selection…");
     let remove = icons::button_at(ui, button(0), id.with("remove"), Meaning::Delete.icon(), "Remove this selection…");
-    if show {
-        Some(Pressed::Show)
+    if locate {
+        Some(Pressed::Locate)
+    } else if change {
+        Some(Pressed::Change)
     } else if rename.clicked() {
         Some(Pressed::Rename)
     } else if remove.clicked() {

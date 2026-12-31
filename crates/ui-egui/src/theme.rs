@@ -121,6 +121,11 @@ pub struct Tokens {
     pub accent_ink: Color32,
     /// Indigo wash for soft highlights.
     pub accent_soft: Color32,
+    /// The mark of what was asked to be found again (a saved selection's messages), which stands
+    /// out from its wash and from the page, and that wash: a warm yellow, so neither is taken for
+    /// what is ticked or matches a search.
+    pub located: Color32,
+    pub located_soft: Color32,
     /// Text drawn on an `accent` fill.
     pub on_accent: Color32,
     pub separator: Color32,
@@ -205,6 +210,8 @@ struct Palette {
     icon: Color32,
     accent_ink: Color32,
     accent_soft: Color32,
+    located: Color32,
+    located_soft: Color32,
     separator: Color32,
     divider: Color32,
     shadow: Color32,
@@ -238,6 +245,8 @@ impl Tokens {
                 icon: Color32::from_rgb(0xa8, 0xa8, 0xa6),
                 accent_ink: Color32::from_rgb(0x74, 0xaa, 0xff),
                 accent_soft: Color32::from_rgba_unmultiplied(0x2d, 0x81, 0xff, 44),
+                located: Color32::from_rgb(0xf2, 0xcc, 0x4d),
+                located_soft: Color32::from_rgba_unmultiplied(0xff, 0xd2, 0x3c, 32),
                 separator: Color32::from_rgb(0x2c, 0x2d, 0x2f),
                 divider: Color32::from_rgb(0x7a, 0x7a, 0x7a),
                 shadow: Color32::from_black_alpha(120),
@@ -274,6 +283,8 @@ impl Tokens {
                 icon: Color32::from_rgb(0x4f, 0x4f, 0x52),
                 accent_ink: BRAND,
                 accent_soft: Color32::from_rgba_unmultiplied(0x2d, 0x81, 0xff, 28),
+                located: Color32::from_rgb(0x94, 0x6e, 0x00),
+                located_soft: Color32::from_rgba_unmultiplied(0xff, 0xc8, 0x00, 80),
                 separator: Color32::from_rgb(0xdb, 0xda, 0xd8),
                 divider: Color32::from_rgb(0x80, 0x7f, 0x7f),
                 shadow: Color32::from_black_alpha(20),
@@ -319,6 +330,8 @@ impl Tokens {
             accent_hover: Color32::from_rgb(0x2d, 0x81, 0xff),
             accent_ink: p.accent_ink,
             accent_soft: p.accent_soft,
+            located: p.located,
+            located_soft: p.located_soft,
             on_accent: Color32::WHITE,
             separator: p.separator,
             divider: p.divider,
@@ -1420,6 +1433,27 @@ mod tests {
                     assert!(contrast(fg, bg) >= 4.5, "{k:?} {ink} on a match (shown {shown}, ticked {tick}): {:.2}", contrast(fg, bg));
                 }
             }
+            // A message pointed at while selecting, ticked, located, or any of these together, with a
+            // find match in it or not: what is said reads, in the person's bubble too. The bar of a
+            // located one can be seen there and on the page, and its wash is told from the others'.
+            let states = (0..8).map(|n| (n & 1 > 0, n & 2 > 0, n & 4 > 0));
+            for ((hover, ticked, located), found) in states.flat_map(|s| [None, Some(false), Some(true)].map(|found| (s, found))) {
+                let case = format!("{k:?}, hovered {hover}, ticked {ticked}, located {located}, a match (shown) {found:?}");
+                let part = |on: bool| f32::from(u8::from(on));
+                let washes = crate::project::row_washes(&t, part(hover), part(ticked), part(located), found.is_some());
+                let row = washes.into_iter().fold(t.canvas, |bg, wash| over(wash, bg));
+                let bg = found.map_or(row, |shown| over(crate::project::match_fill(&t, shown, ticked || located), row));
+                for (ink, fg) in [("text", t.text), ("text_dim", t.text_dim), ("accent_ink", t.accent_ink)] {
+                    assert!(contrast(fg, bg) >= 4.5, "{case}: {ink} {:.2}", contrast(fg, bg));
+                }
+                assert!(contrast(t.text, over(t.accent_soft, bg)) >= 4.5, "{case}: text in a bubble");
+                if located {
+                    assert!(contrast(t.located, bg) >= 3.0 && contrast(t.located, t.canvas) >= 3.0, "{case}: its bar {:.2}", contrast(t.located, bg));
+                }
+            }
+            let located = over(t.located_soft, t.canvas);
+            assert!(contrast(t.text_faint, located) >= 4.5, "{k:?} text_faint on a located message: {:.2}", contrast(t.text_faint, located));
+            assert!(located.r() > located.b() && ticked.b() > ticked.r(), "{k:?}: a located message is warm, {located:?}, a ticked one isn't, {ticked:?}");
             // Main buttons are ink-filled with the canvas colour as their label; a button that
             // deletes is filled in the danger colour, with the same label.
             assert!(contrast(t.canvas, t.text) >= 4.5, "{k:?} main buttons");

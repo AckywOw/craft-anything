@@ -10983,6 +10983,9 @@ mod outline_and_stars {
     }
 
     const SHOW: &str = "Show in the conversation";
+    /// A saved selection's button that shows its messages, and the one that ticks them again.
+    const LOCATE: &str = "Show these messages in the conversation";
+    const CHANGE: &str = "Select its messages again, to change the selection";
 
     /// The keyboard is on the first message, which is in view and under no window.
     fn at_the_first_message(h: &Harness<'static, CraftApp>, case: &str) {
@@ -11067,11 +11070,13 @@ mod outline_and_stars {
             assert_eq!(all.len(), 1, "one button starts with {starts}");
             all[0].is_disabled()
         };
-        assert!(!off(&h, "Show in the conversation, to change it") && !h.get_by_role_and_label(Role::Button, SHOW).accesskit_node().is_disabled());
+        assert!(!off(&h, CHANGE) && !h.get_by_role_and_label(Role::Button, SHOW).accesskit_node().is_disabled());
         h.state_mut().state.feed.clear();
         h.run_steps(2);
         assert!(off(&h, "Show in the conversation: This message is no longer in the conversation."));
-        assert!(off(&h, "Show in the conversation, to change it: Its messages are no longer in the conversation."));
+        for name in [LOCATE, CHANGE] {
+            assert!(off(&h, &format!("{name}: Its messages are no longer in the conversation.")));
+        }
         h.state_mut().open_workspace(other);
         h.run_steps(SETTLE);
         assert!(off(&h, "Show in the conversation: Notes isn't open."));
@@ -11599,7 +11604,281 @@ mod outline_and_stars {
         assert_eq!(words, [first, "4 messages not in this selection".into(), second]);
     }
 
-    /// "Show in the conversation" ticks exactly a selection's messages and brings the first into
+    /// Presses and lets go of the pointer at `pos`, once it has been there a frame.
+    fn press_at(h: &mut Harness<'static, CraftApp>, pos: egui::Pos2, modifiers: Modifiers) {
+        h.event(Event::ModifiersChanged(modifiers));
+        h.event(Event::PointerMoved(pos));
+        h.run_steps(2);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers });
+            h.run_steps(1);
+        }
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(SETTLE);
+    }
+
+    /// Turns the wheel over the conversation by `by` points; more than 0 goes up.
+    fn scroll(h: &mut Harness<'static, CraftApp>, by: f32) {
+        let feed = h.get_by_role_and_label(Role::Group, "Conversation").rect();
+        h.event(Event::PointerMoved(feed.center()));
+        h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, by),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(SETTLE);
+    }
+
+    /// Whether some text is selected in the conversation.
+    fn text_selected(h: &Harness<'static, CraftApp>) -> bool {
+        h.ctx.plugin_opt::<egui::text_selection::LabelSelectionState>().is_some_and(|p| p.lock().has_selection())
+    }
+
+    /// While messages are selected a click anywhere on one does what its checkbox does: on its
+    /// words, in its bubble, on who said it, in the empty room beside it. With Shift it ticks the
+    /// messages between, and selects no text. Before selecting starts, a click ticks nothing.
+    #[test]
+    fn a_click_anywhere_on_a_message_ticks_it_as_its_checkbox_does() {
+        let (_d, ws) = project();
+        let mut h = open(&ws, Mode::Beginner, ROOMY);
+        let (request, reply) = (format!("Request {}", PAIRS - 1), format!("Reply {}.", PAIRS - 1));
+        let at = message(&h, &reply).center();
+        press_at(&mut h, at, Modifiers::NONE);
+        assert_eq!(ticked(&h), None, "not selecting: a click is only a click");
+        select(&mut h, &reply);
+        let words = message(&h, &request);
+        let bubble = bubble(&mut h, &request);
+        let left = message(&h, &reply).left();
+        let who = h.query_all_by_role_and_label(Role::Image, "Person").map(|n| n.rect()).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+        let places = [
+            ("its words", &request, words.center()),
+            ("the edge of its bubble", &request, bubble.left_center() + egui::vec2(4.0, 0.0)),
+            ("the empty room left of its bubble", &request, egui::pos2(left + 60.0, words.center().y)),
+            ("who said it", &request, who.center()),
+            ("the builder's words", &reply, message(&h, &reply).center()),
+            ("the empty room right of the builder's words", &reply, egui::pos2(words.center().x - 200.0, message(&h, &reply).center().y)),
+        ];
+        for (place, which, at) in places {
+            let before = checked(&h, which);
+            press_at(&mut h, at, Modifiers::NONE);
+            assert_eq!(checked(&h, which), !before, "{place}, at {at:?}: ticks or unticks it");
+            press_at(&mut h, at, Modifiers::NONE);
+            assert_eq!(checked(&h, which), before, "{place}: and back");
+        }
+        // From the last one clicked to this one, by its words.
+        let [last, from] = [message(&h, &reply), message(&h, &format!("Reply {}.", PAIRS - 3))].map(|r| r.center());
+        press_at(&mut h, last, Modifiers::NONE);
+        press_at(&mut h, last, Modifiers::NONE);
+        press_at(&mut h, from, Modifiers::SHIFT);
+        assert_eq!(ticked(&h).map(|t| t.len()), Some(5), "the messages between are ticked");
+        assert!(!text_selected(&h), "and no text is selected across them");
+    }
+
+    /// Selecting messages leaves what is on a message as it was: a drag over its words selects them,
+    /// its own buttons do what they do, and neither ticks it. The pointer shows where a click
+    /// ticks: a hand and a tint across the row, and neither over a button.
+    #[test]
+    fn what_is_on_a_message_keeps_its_own_click_while_selecting() {
+        let (_d, ws) = project();
+        let mut f = feed::load_for_write(&ws);
+        let long: String = (0..40).map(|i| format!("Line {i} of it.\n\n")).collect();
+        f.push(FeedItem::Agent { text: long, streaming: false });
+        f.push(FeedItem::User(UserItem::Text("Try again".into())));
+        feed::save(&ws.root, &mut f).unwrap();
+        let mut h = open(&ws, Mode::Beginner, ROOMY);
+        select(&mut h, "Try again");
+        let one = ticked(&h);
+        assert_eq!(one.as_ref().map(Vec::len), Some(1));
+
+        let copy = action(&h, "Try again", "Copy the message").rect().center();
+        press_at(&mut h, copy, Modifiers::NONE);
+        assert_eq!(ticked(&h), one, "Copy only copies");
+        assert_ne!(h.output().platform_output.cursor_icon, egui::CursorIcon::Text);
+        let more = h.get_by_role_and_label(Role::Button, "Show more").rect().center();
+        press_at(&mut h, more, Modifiers::NONE);
+        assert_eq!(ticked(&h), one, "Show more only shows more");
+        assert!(h.query_by_role_and_label(Role::Button, "Show less").is_some(), "and does show more");
+
+        bubble(&mut h, "Try again");
+        // How many fills lie across its row: the page's, a ticked message's, and the pointer's.
+        let fills = |h: &Harness<'static, CraftApp>| {
+            let said = message(h, "Try again");
+            let across = |r: &egui::epaint::RectShape| r.fill.a() > 0 && r.rect.contains_rect(said) && r.rect.width() > said.width() * 3.0;
+            h.output().shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if across(r))).count()
+        };
+        h.hover_at(egui::pos2(2.0, 2.0));
+        h.run_steps(SETTLE);
+        let apart = fills(&h);
+        let words = message(&h, "Try again");
+        h.hover_at(words.center());
+        h.run_steps(SETTLE);
+        assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::PointingHand, "a click ticks it");
+        assert!(fills(&h) > apart, "and its row shows it");
+        h.hover_at(egui::pos2(2.0, 2.0));
+        h.run_steps(SETTLE);
+        assert_eq!(fills(&h), apart, "only under the pointer");
+
+        let ends = [words.left_center() + egui::vec2(2.0, 0.0), words.right_center() - egui::vec2(2.0, 0.0)];
+        h.hover_at(ends[0]);
+        h.run_steps(1);
+        h.event(Event::PointerButton { pos: ends[0], button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+        h.event(Event::PointerMoved(ends[0].lerp(ends[1], 0.5)));
+        h.run_steps(1);
+        h.event(Event::PointerMoved(ends[1]));
+        h.run_steps(1);
+        h.event(Event::PointerButton { pos: ends[1], button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(SETTLE);
+        assert_eq!(ticked(&h), one, "a drag over the words isn't a click");
+        assert!(text_selected(&h), "it selects them");
+    }
+
+    /// The rows with the wash and the bar of a located message, top to bottom: the wash across the
+    /// row, and whether a bar is on its left edge.
+    fn located(h: &Harness<'static, CraftApp>) -> Vec<(egui::Rect, bool)> {
+        let t = craft_anything_ui_egui::theme::Tokens::get(&h.ctx);
+        let filled = |colour: egui::Color32| {
+            let rect = move |s: &egui::epaint::ClippedShape| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == colour => Some(r.rect),
+                _ => None,
+            };
+            h.output().shapes.iter().filter_map(rect).collect::<Vec<_>>()
+        };
+        let bars = filled(t.located);
+        let mut rows: Vec<_> =
+            filled(t.located_soft).into_iter().map(|r| (r, bars.iter().any(|b| r.contains_rect(*b) && b.right() < r.left() + r.width() * 0.05))).collect();
+        rows.sort_by(|a, b| a.0.top().total_cmp(&b.0.top()));
+        rows
+    }
+
+    /// A saved selection's Show brings its messages into view, the first with the keyboard, and
+    /// highlights them and no others, ticking nothing. It is said, the highlight stays while the
+    /// conversation is scrolled, and a click there or Esc ends it, still on the project's page.
+    #[test]
+    fn showing_a_saved_selection_highlights_its_messages_and_ticks_nothing() {
+        let (_d, ws) = project();
+        let picked = ["Make a notes app", "Request 0"];
+        selections::save(&ws, "Beginnings", &picked.map(|w| number(&ws, w)), AddedBy::Person).unwrap();
+        let mut h = open(&ws, Mode::Beginner, ROOMY);
+        saved_tab(&mut h);
+        assert_eq!(located(&h), [], "nothing is highlighted before");
+        for end in ["a click", "Esc"] {
+            click(&mut h, LOCATE);
+            assert_eq!(ticked(&h), None, "{end}: nothing is ticked");
+            let checkbox = |n: &egui_kittest::kittest::AccessKitNode<'_>| n.role() == Role::CheckBox && n.label().is_some_and(|l| l.starts_with("Select: "));
+            assert!(h.query_by(checkbox).is_none(), "{end}: messages aren't being selected");
+            at_the_first_message(&h, end);
+            let rows = located(&h);
+            assert_eq!(rows.len(), picked.len(), "{end}: each of its messages, and no other: {rows:?}");
+            for (words, (row, bar)) in picked.iter().zip(&rows) {
+                assert!(row.contains_rect(message(&h, words)), "{end}: {words} is highlighted, at {row:?}");
+                assert!(bar, "{end}: not by colour alone");
+            }
+            let said = |n: &egui_kittest::kittest::AccessKitNode<'_>| {
+                n.live() == egui::accesskit::Live::Polite && n.label().or_else(|| n.value()).as_deref() == Some("Showing 2 messages from Beginnings")
+            };
+            assert!(h.query_by(said).is_some(), "{end}: it is said");
+            scroll(&mut h, -30.0);
+            assert!(!located(&h).is_empty(), "{end}: it stays while the conversation is scrolled");
+            match end {
+                "Esc" => press(&mut h, Key::Escape),
+                _ => {
+                    let at = message(&h, "Request 0").center();
+                    press_at(&mut h, at, Modifiers::NONE);
+                }
+            }
+            assert_eq!(located(&h), [], "{end} ends it");
+            assert_eq!(h.state().state.screen, Screen::Project, "{end}: and nothing else");
+        }
+    }
+
+    /// Shown while other messages are being selected, a saved selection's are highlighted and the
+    /// ticks stay. One that is both has the wash of a ticked message and the bar of a located one.
+    #[test]
+    fn showing_a_saved_selection_leaves_the_ticks_alone() {
+        let (_d, ws) = project();
+        selections::save(&ws, "Beginnings", &["Make a notes app", "Request 0"].map(|w| number(&ws, w)), AddedBy::Person).unwrap();
+        let mut h = open(&ws, Mode::Beginner, ROOMY);
+        saved_tab(&mut h);
+        select(&mut h, &format!("Reply {}.", PAIRS - 1));
+        scroll(&mut h, 5000.0);
+        tick(&h, "Request 0").click();
+        h.run_steps(SETTLE);
+        let before = ticked(&h);
+        assert_eq!(before.as_ref().map(Vec::len), Some(2));
+        click(&mut h, LOCATE);
+        assert_eq!(ticked(&h), before);
+        let rows = located(&h);
+        assert!(rows.len() == 1 && rows[0].0.contains_rect(message(&h, "Make a notes app")), "one wash only on the one that is both: {rows:?}");
+        let both = message(&h, "Request 0");
+        let bar = craft_anything_ui_egui::theme::Tokens::get(&h.ctx).located;
+        let marked = h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == bar && r.rect.y_range().contains(both.center().y)));
+        assert!(marked, "and it still has the bar");
+    }
+
+    /// A window lays its messages out as the conversation does: the person's in the same bubble at
+    /// the right, the builder's on the page from the left, several messages or one.
+    #[test]
+    fn a_message_window_lays_messages_out_as_the_conversation_does() {
+        use craft_anything_ui_egui::message_window;
+        let (_d, ws) = project();
+        let (request, reply) = (format!("Request {}", PAIRS - 1), format!("Reply {}.", PAIRS - 1));
+        selections::save(&ws, "Both", &[number(&ws, &request), number(&ws, &reply)], AddedBy::Person).unwrap();
+        for several in [true, false] {
+            let mut h = open(&ws, Mode::Beginner, ROOMY);
+            saved_tab(&mut h);
+            // Out of the conversation's view, so what is painted is the window's.
+            scroll(&mut h, 5000.0);
+            let feed_width = h.get_by_role_and_label(Role::Group, "Conversation").rect().width();
+            let place = |h: &Harness<'static, CraftApp>, words: &str| {
+                let found = h.output().shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == words => Some(t.galley.rect.translate(t.pos.to_vec2())),
+                    _ => None,
+                });
+                found.filter(|r| r.is_positive())
+            };
+            let bubble_of = |h: &Harness<'static, CraftApp>, words: egui::Rect| {
+                // A window's frame comes with its shadow.
+                let parts = h.output().shapes.iter().flat_map(|s| if let egui::Shape::Vec(all) = &s.shape { &all[..] } else { std::slice::from_ref(&s.shape) });
+                let bubbles = parts.filter_map(|s| match s {
+                    egui::Shape::Rect(r) if r.rect.contains_rect(words) && r.fill.a() > 0 => Some((r.rect, r.fill)),
+                    _ => None,
+                });
+                bubbles.min_by(|a, b| a.0.area().total_cmp(&b.0.area())).expect("something is behind the words")
+            };
+            // The first request's bubble, in the conversation.
+            let (_, blue) = bubble_of(&h, place(&h, "Make a notes app").expect("the conversation's first message"));
+            if several {
+                h.get_by(|n| n.role() == Role::ListItem && n.label().is_some_and(|l| l.starts_with("Both"))).focus();
+                h.run_steps(2);
+                press(&mut h, Key::Enter);
+            } else {
+                let id = h.state().state.feed.entries().find(|e| e.id.number() == Some(number(&ws, &request))).map(|e| e.id).unwrap();
+                let ctx = h.ctx.clone();
+                message_window::open(h.state_mut(), &ctx, &id);
+                h.run_steps(SETTLE);
+            }
+            let mine = place(&h, &request).expect("the person's message is in the window");
+            let page = bubble_of(&h, mine.union(h.get_by_label("Close this window").rect())).0;
+            assert!(page.width() < feed_width, "several {several}: {page:?} is the window, not what is under it");
+            let (bubble, fill) = bubble_of(&h, mine);
+            assert_eq!(fill, blue, "several {several}: the conversation's bubble");
+            assert!(bubble.width() < page.width() / 2.0 && bubble.left() > page.center().x, "several {several}: {bubble:?} is at the right of {page:?}");
+            if several {
+                let builders = place(&h, &reply).expect("the builder's message is in the window");
+                assert!(builders.left() < page.left() + page.width() * 0.1, "{builders:?} starts at the left of {page:?}");
+                assert_ne!(bubble_of(&h, builders).1, blue, "and has no bubble");
+                // Each message's own buttons, clear of its words.
+                let buttons: Vec<_> = h.query_all_by_role_and_label(Role::Button, SHOW).map(|n| n.rect()).filter(|r| page.contains_rect(*r)).collect();
+                assert_eq!(buttons.len(), 2, "one for each message: {buttons:?}");
+                assert!(buttons.iter().all(|r| !r.intersects(bubble) && !r.intersects(builders)), "{buttons:?}, {bubble:?}, {builders:?}");
+            }
+        }
+    }
+
+    /// "Select its messages again" ticks exactly a selection's messages and brings the first into
     /// view; saving then changes that selection, and "Save as new" keeps it and adds one.
     #[test]
     fn a_saved_selection_is_ticked_again_changed_and_saved_over_or_beside() {
@@ -11608,13 +11887,13 @@ mod outline_and_stars {
         selections::save(&ws, "Beginnings", &picked, AddedBy::Person).unwrap();
         let mut h = open(&ws, Mode::Beginner, ROOMY);
         saved_tab(&mut h);
-        click(&mut h, "Show in the conversation, to change it");
+        click(&mut h, CHANGE);
         assert_eq!(ticked(&h).as_ref(), Some(&picked), "exactly its messages");
         let feed = h.get_by_role_and_label(Role::Group, "Conversation").rect();
         assert!(feed.contains_rect(message(&h, "Make a notes app")), "the first is in view");
         for (button, kept, all) in [("Update", 3, 1), ("Save as new", 2, 2)] {
             if ticked(&h).is_none() {
-                click(&mut h, "Show in the conversation, to change it");
+                click(&mut h, CHANGE);
             }
             tick(&h, "Starting with the list.").click();
             h.run_steps(SETTLE);
@@ -11637,7 +11916,7 @@ mod outline_and_stars {
         let was = selections::save(&ws, "Before", &[number(&ws, "Make a notes app")], AddedBy::Person).unwrap();
         let mut h = open(&ws, Mode::Beginner, ROOMY);
         saved_tab(&mut h);
-        click(&mut h, "Show in the conversation, to change it");
+        click(&mut h, CHANGE);
         click(&mut h, "Rename this selection…");
         h.state_mut().state.rename_input = "After".into();
         h.run_steps(2);
@@ -11666,7 +11945,6 @@ mod outline_and_stars {
     /// to save or cancel them. Once they are gone, or when none was changed, it does.
     #[test]
     fn showing_a_selection_keeps_ticks_that_are_not_saved() {
-        const SHOW: &str = "Show in the conversation, to change it";
         let (_d, ws) = project();
         let (a, b) = (number(&ws, "Make a notes app"), number(&ws, "Starting with the list."));
         selections::save(&ws, "Alpha", &[a], AddedBy::Person).unwrap();
@@ -11674,7 +11952,7 @@ mod outline_and_stars {
         let mut h = open(&ws, Mode::Beginner, ROOMY);
         saved_tab(&mut h);
         let show = |h: &mut Harness<'static, CraftApp>, name: &str| {
-            row_button(h, name, SHOW).click();
+            row_button(h, name, CHANGE).click();
             h.run_steps(SETTLE);
         };
         let last = format!("Reply {}.", PAIRS - 1);
@@ -11712,7 +11990,7 @@ mod outline_and_stars {
         row_starting(&h, "Outside, 1 message");
         assert!(h.query_by_label_contains("No starred messages yet.").is_none(), "the star shows too");
         selections::edit(&ws, saved.id, None, Some(&[a, b]), AddedBy::Agent).unwrap();
-        click(&mut h, "Show in the conversation, to change it");
+        click(&mut h, CHANGE);
         assert_eq!(ticked(&h), Some(vec![a, b]), "as it is now, not as it was listed");
     }
 
@@ -11750,6 +12028,32 @@ mod outline_and_stars {
         assert!(wait(&mut h, |app| app.selecting.is_none()), "saved");
         h.run_steps(SETTLE);
         assert!(action(&h, &reply, "Select this message").is_focused(), "to the message it was last in");
+    }
+
+    /// Saved with the pointer alone, nothing had the keyboard to give it back to: it goes to the
+    /// prompt box, not to the conversation as a whole, whose focus ring is a frame around the page.
+    #[test]
+    fn a_save_with_the_pointer_leaves_no_frame_around_the_conversation() {
+        let (_d, ws) = project();
+        for size in [ROOMY, egui::vec2(760.0, 520.0)] {
+            let mut h = open(&ws, Mode::Beginner, size);
+            select(&mut h, &format!("Reply {}.", PAIRS - 1));
+            click(&mut h, "Save selection…");
+            click(&mut h, "Save");
+            assert!(wait(&mut h, |app| app.selecting.is_none()), "saved");
+            let feed = h.get_by_role_and_label(Role::Group, "Conversation").rect();
+            // Also while the checkboxes slide out.
+            for _ in 0..SETTLE {
+                h.step();
+                let framed = h.output().shapes.iter().any(|s| match &s.shape {
+                    egui::Shape::Rect(r) => !r.stroke.is_empty() && feed.expand(4.0).contains_rect(r.rect) && r.rect.width() > feed.width() * 0.8,
+                    _ => false,
+                });
+                assert!(!framed, "{size:?}: a frame around the conversation");
+            }
+            let now: Vec<_> = h.query_all_by(|n| n.is_focused()).map(|n| (n.accesskit_node().role(), n.accesskit_node().label().unwrap_or_default())).collect();
+            assert!(matches!(&now[..], [(_, name)] if name == "Ask for a change"), "{size:?}: the keyboard is in the prompt box, not {now:?}");
+        }
     }
 
     /// However a selection's Rename and Remove dialogs are closed, the keyboard goes back to the
