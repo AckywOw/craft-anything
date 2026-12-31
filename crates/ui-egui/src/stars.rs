@@ -33,6 +33,9 @@ pub struct Stars {
     /// Each project's starred item numbers as last read, with the changes on their way applied,
     /// or why they couldn't be read.
     read: HashMap<PathBuf, Result<Arc<HashSet<u64>>, String>>,
+    /// What there is when they couldn't be read: one, as what is made from the stars is kept while
+    /// they are the same.
+    none: Arc<HashSet<u64>>,
     /// Where the starred messages are in the conversation as it was then ([`show`]).
     rows: Option<(FeedStamp, Arc<HashSet<u64>>, Vec<usize>)>,
     /// Changes on their way, by job: the project, the item, and whether it is being starred.
@@ -63,7 +66,10 @@ pub fn of(app: &mut CraftApp, root: &Path) -> Arc<HashSet<u64>> {
         crate::frame_time_tests::count(crate::frame_time_tests::Work::Read);
         stars::read(root).map(|s| Arc::new(s.iter().map(|s| s.id).collect())).map_err(|e| e.for_people())
     };
-    app.stars.read.entry(root.to_path_buf()).or_insert_with(read).clone().unwrap_or_default()
+    match app.stars.read.entry(root.to_path_buf()).or_insert_with(read) {
+        Ok(stars) => stars.clone(),
+        Err(_) => app.stars.none.clone(),
+    }
 }
 
 /// Why `root`'s stars couldn't be read, if they couldn't.

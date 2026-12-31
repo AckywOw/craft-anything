@@ -119,8 +119,9 @@ fn update_plan(feed: &mut Feed, steps: Vec<PlanStep>) {
         feed.retain(|i| !matches!(i, FeedItem::Plan(_) | FeedItem::PlanDismissed));
         feed.push(FeedItem::Plan(steps));
     } else {
-        match feed.iter_mut().find_map(|i| if let FeedItem::Plan(p) = i { Some(p) } else { None }) {
-            Some(p) => *p = steps,
+        // Only the card counts as changed, not what is before it.
+        match feed.iter().position(|i| matches!(i, FeedItem::Plan(_))).and_then(|at| feed.get_mut(at)) {
+            Some(plan) => *plan = FeedItem::Plan(steps),
             None => feed.push(FeedItem::Plan(steps)),
         }
     }
@@ -724,6 +725,37 @@ mod tests {
             &tx,
         );
         assert!(matches!(visible_plan(log.items()), Some(p) if p.len() == 2 && p[1].status == PlanStatus::Doing));
+    }
+
+    /// What is made from the conversation is made again from the first item that changed: the
+    /// checklist and an answered question leave what is before them as it was.
+    #[test]
+    fn an_item_updated_in_place_leaves_the_ones_before_it_unchanged() {
+        let said = |n| vec![FeedItem::User(UserItem::Text("A snake game".into())); n];
+        let plan = |status: &str| {
+            let todos = json!({"todos": [{"content": "Add the snake", "activeForm": "Adding the snake", "status": status}]});
+            RunEvent::Agent(AgentEvent::ToolStarted { call_id: "t".into(), tool: "TodoWrite".into(), input: todos })
+        };
+        let mut feed = Feed::from(said(40));
+        apply(&mut feed, &plan("in_progress"));
+        feed.extend(said(5));
+        let (then, at) = (feed.stamp(), feed.iter().position(|i| matches!(i, FeedItem::Plan(_))).unwrap());
+        apply(&mut feed, &plan("completed"));
+        assert_ne!(feed.stamp(), then);
+        assert_eq!(feed.unchanged_since(then), at);
+
+        let request: craft_anything_engine::inbox::Request =
+            serde_json::from_value(json!({"id": "q", "kind": "question", "title": "Blue?", "created_ms": 1})).unwrap();
+        feed.push(FeedItem::Ask { request, answer: None, submission: None });
+        let at = feed.len() - 1;
+        feed.extend(said(5));
+        let then = feed.stamp();
+        answered(&mut feed, "q", "Yes");
+        assert_eq!(feed.unchanged_since(then), at);
+        let then = feed.stamp();
+        submitted(&mut feed, "q", "Yes", "s1");
+        assert_eq!(feed.unchanged_since(then), at);
+        assert!(matches!(&feed[at], FeedItem::Ask { answer: Some(a), submission: Some(s), .. } if a == "Yes" && s == "s1"), "{feed:?}");
     }
 
     /// #504: a folded checklist doesn't come back by being updated; the next one a run writes is

@@ -692,11 +692,21 @@ pub fn dismiss_plan_saved(ws: &Workspace) -> Result<bool, ToolError> {
 
 /// Mark a question or approval answered, with the words shown for the answer.
 pub fn answered(feed: &mut Feed, id: &str, shown: &str) {
-    for item in feed.iter_mut() {
-        if let FeedItem::Ask { request, answer: a @ None, .. } = item
-            && request.id == id
+    each_ask(feed, id, |answer, _| {
+        if answer.is_none() {
+            *answer = Some(shown.to_string());
+        }
+    });
+}
+
+/// Changes the answer and the submission of each request `id`; every other item counts as
+/// unchanged ([`Feed::unchanged_since`]).
+fn each_ask(feed: &mut Feed, id: &str, change: impl Fn(&mut Option<String>, &mut Option<String>)) {
+    for i in 0..feed.len() {
+        if matches!(feed.get(i), Some(FeedItem::Ask { request, .. }) if request.id == id)
+            && let Some(FeedItem::Ask { answer, submission, .. }) = feed.get_mut(i)
         {
-            *a = Some(shown.to_string());
+            change(answer, submission);
         }
     }
 }
@@ -704,14 +714,10 @@ pub fn answered(feed: &mut Feed, id: &str, shown: &str) {
 /// Bind a saved reply to its exact submission, including retries with changed words. Only
 /// the inbox's persist-before-publish path should save this mutation.
 pub fn submitted(feed: &mut Feed, id: &str, shown: &str, submission: &str) {
-    for item in feed.iter_mut() {
-        if let FeedItem::Ask { request, answer, submission: recorded } = item
-            && request.id == id
-        {
-            *answer = Some(shown.into());
-            *recorded = Some(submission.into());
-        }
-    }
+    each_ask(feed, id, |answer, recorded| {
+        *answer = Some(shown.into());
+        *recorded = Some(submission.into());
+    });
 }
 
 /// The saved file: `{version, next_id, items: [{id, at_ms, item}]}`. Versions 1 to 6 were
