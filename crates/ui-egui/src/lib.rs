@@ -3379,6 +3379,9 @@ impl Drop for CraftApp {
 mod discard_tests;
 
 #[cfg(test)]
+mod measure_experiments;
+
+#[cfg(test)]
 mod pane_paint_tests;
 
 #[cfg(test)]
