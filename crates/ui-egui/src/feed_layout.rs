@@ -379,13 +379,20 @@ pub(crate) struct Keyboard {
     on: Option<egui::Id>,
     /// The last frame on which one of them may have moved it.
     moved: Option<u64>,
+    /// What is still to be brought into view, and how often that was asked for.
+    bring: Option<(egui::Id, u8)>,
+    /// Until when the last scroll for that eases, in the context's time.
+    until: f64,
 }
+
+/// How often at most what has the keyboard is brought into view: it can be taller than the view.
+const BROUGHT: u8 = 4;
 
 impl Keyboard {
     /// Once the list in `ui` is drawn: the place of what in it it was moved to; `keys`: whether a key
     /// pressed on this frame may move it. Egui moves it back, and with an arrow key, only once the
     /// frame is over.
-    pub fn moved_to(&mut self, ui: &egui::Ui, keys: bool) -> Option<egui::Rect> {
+    pub fn moved_to(&mut self, ui: &egui::Ui, keys: bool) -> Option<egui::Response> {
         let (ctx, frame) = (ui.ctx(), ui.ctx().cumulative_frame_nr());
         let reader = |e: &egui::Event| matches!(e, egui::Event::AccessKitActionRequest(asked) if asked.action == egui::accesskit::Action::Focus);
         if keys || ctx.input(|i| i.events.iter().any(reader)) {
@@ -396,7 +403,40 @@ impl Keyboard {
         let on = on.filter(|on| Some(*on) != was && self.moved.is_some_and(|moved| frame <= moved + 1))?;
         // What can be clicked outside the list's view is not in it, but beside it: a bar under it.
         let beside = |at: &egui::Response| at.interact_rect.is_positive() && !ui.clip_rect().expand(1.0).contains_rect(at.interact_rect);
-        ctx.read_response(on).filter(|at| at.layer_id == ui.layer_id() && !beside(at)).map(|at| at.rect)
+        ctx.read_response(on).filter(|at| at.layer_id == ui.layer_id() && !beside(at))
+    }
+
+    /// Scrolls the list in `ui` to what the keyboard moved to (`to`, else on an earlier frame), on
+    /// each frame until all of it is in `view`. `scrolls`: something else has the list on its way
+    /// somewhere, so where that will be isn't known yet; it is waited for.
+    pub fn bring_into_view(&mut self, ui: &egui::Ui, to: Option<egui::Id>, view: egui::Rect, scrolls: bool) {
+        let (ctx, now) = (ui.ctx(), ui.input(|i| i.time));
+        self.bring = to.map(|to| (to, 0)).or(self.bring);
+        let Some((id, asked)) = self.bring else { return };
+        let there = ctx.read_response(id).filter(|_| ctx.memory(|m| m.has_focus(id)));
+        let Some(at) = there else { return self.leave() };
+        // The next key goes on from a scroll of its own; else that is looked at once it is over.
+        if scrolls || (to.is_none() && self.eases(now)) {
+            return crate::motion::next_frame(ctx);
+        }
+        let in_view = at.rect.top() >= view.top() && at.rect.bottom() <= view.bottom();
+        if in_view || asked >= BROUGHT {
+            // Still on its way for a key before, it is looked at again after that.
+            return if self.eases(now) { crate::motion::next_frame(ctx) } else { self.leave() };
+        }
+        ui.scroll_to_rect(at.rect.expand2(egui::vec2(0.0, crate::theme::space::LG)), None);
+        (self.bring, self.until) = (Some((id, asked + 1)), now + crate::project::SCROLL_EASES);
+        crate::motion::next_frame(ctx);
+    }
+
+    /// Whether a scroll it asked for is on its way.
+    pub fn eases(&self, now: f64) -> bool {
+        now < self.until
+    }
+
+    /// The person, or something they chose, has the list go elsewhere.
+    pub fn leave(&mut self) {
+        (self.bring, self.until) = (None, 0.0);
     }
 }
 

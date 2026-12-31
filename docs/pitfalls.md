@@ -2213,3 +2213,7 @@ are measured again, forget those of what isn't laid out.
 is measured out of view by a mark, which the last item doesn't have: it was laid out twice, and its
 run lost the keyboard. Keep what this frame laid out by its id, ask only that, and assert it
 (`Pass::laid_out`).
+**A scroll was asked for while another one was easing.** Egui places a scroll area's content before it
+moves the easing on, so where something will be isn't where it is on that frame, and the request
+landed off by it, with nothing to put it right. Keep what is to come into view until it is there,
+and ask once nothing else is easing (`feed_layout::Keyboard::bring_into_view`).

@@ -516,9 +516,11 @@ fn list(ui: &mut Ui, w: &mut MessageWindow, said: &[Said<'_>], gone: usize, glos
     let moved = w.keyboard.moved_to(ui, keys.is_some());
     let on = ui.memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id)).filter(|on| on.layer_id == ui.layer_id());
     w.keyboard_in = on.and_then(|on| places.iter().find(|(_, r)| r.y_range().contains(on.rect.center().y) && r.intersects(on.rect)).map(|(n, _)| *n));
-    if let Some(on) = moved.filter(|_| w.keyboard_in.is_some()) {
-        project::bring_into_view(ui, on, view);
+    if ui.input(|i| i.smooth_scroll_delta().y != 0.0 || i.pointer.any_pressed()) {
+        w.keyboard.leave();
     }
+    let moved = moved.filter(|_| w.keyboard_in.is_some()).map(|on| on.id);
+    w.keyboard.bring_into_view(ui, moved, view, false);
 }
 
 #[cfg(test)]

@@ -1070,6 +1070,51 @@ fn a_jump_right_after_a_key_lands_where_it_does_without() {
     assert_eq!(land(true), land(false));
 }
 
+/// A key that moves the keyboard while the conversation is on its way somewhere, however far it is:
+/// once all rests, what has the keyboard is in view.
+#[test]
+fn a_key_during_a_jump_ends_with_the_keyboard_in_view() {
+    let back = Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::SHIFT };
+    for (mode, pressed) in [(Mode::Beginner, key(egui::Key::Tab)), (Mode::Experienced, back)] {
+        let mut p = Page::new(400, mode);
+        let cases = ["a message", "a located selection", "Jump to latest", "the find bar's match"].into_iter().flat_map(|how| [0, 4, 8].map(|n| (how, n)));
+        for (how, frames) in cases {
+            let case = format!("{mode:?}, {how}, {frames} frames after");
+            p.go_to(p.message(60));
+            p.measured();
+            let ctx = p.ctx.clone();
+            match how {
+                "a message" => p.go_to(p.message(300)),
+                "a located selection" => {
+                    use craft_anything_engine::workspace::{follow_ups::AddedBy, selections};
+                    let messages = [p.message(200), p.message(300)].map(|i| p.app.state.feed.id(i).unwrap().number().unwrap());
+                    let saved = selections::save(&p.ws, "These", &messages, AddedBy::Person).unwrap();
+                    crate::selections::locate(&mut p.app, &ctx, &p.ws, saved.id);
+                }
+                "the find bar's match" => {
+                    crate::find::open(&mut p.app, &ctx);
+                    p.app.state.keys.find.as_mut().unwrap().query = "page 25 sort".into();
+                    p.frame(Vec::new());
+                    crate::find::step(p.app.state.keys.find.as_mut().unwrap(), true);
+                    // The keyboard is in the bar otherwise.
+                    let there = crate::project::item_anchor(p.root(), &p.app.state.feed.id(p.message(60)).unwrap());
+                    ctx.memory_mut(|m| m.request_focus(there));
+                }
+                _ => drop(ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("feed-jump", p.root())), true))),
+            }
+            (0..=frames).for_each(|_| drop(p.frame(Vec::new())));
+            p.frame(vec![pressed.clone()]);
+            p.rest();
+            let on = ctx.memory(|m| m.focused()).unwrap_or_else(|| panic!("{case}: something has the keyboard"));
+            let at = ctx.read_response(on).unwrap_or_else(|| panic!("{case}: it is drawn"));
+            assert!(at.interact_rect.height() > at.rect.height().min(40.0) - 1.0, "{case}: in view, not at {}", at.rect);
+            if p.app.state.keys.find.is_some() {
+                crate::find::close(&mut p.app, &ctx);
+            }
+        }
+    }
+}
+
 /// The keyboard given back to a message that went out of view meanwhile is on it, without all of the
 /// conversation being laid out to find it.
 #[test]

@@ -2006,8 +2006,10 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // The person scrolls, or takes hold of it: it isn't on its way to anything any more.
         if scroll_by != 0.0 || ui.input(|i| in_feed(i) && (i.smooth_scroll_delta().y != 0.0 || i.pointer.any_pressed())) {
             app.feed_anchor.aim = None;
+            app.feed_heights.last.keyboard.leave();
         }
         if jump {
+            app.feed_heights.last.keyboard.leave();
             app.feed_anchor.aim(Target::End, now);
         }
         let jump = app.feed_anchor.aim.as_ref().is_some_and(|aim| aim.at == Target::End);
@@ -2841,7 +2843,7 @@ enum Target {
 }
 
 /// How long a scroll by key or wheel can ease on, in seconds: egui's longest.
-const SCROLL_EASES: f64 = 0.3;
+pub(crate) const SCROLL_EASES: f64 = 0.3;
 
 /// For how long at least, in seconds, and for how many frames without a move the conversation is on
 /// its way to something ([`Aim`]); and for how long at most, should it never come to rest.
@@ -2888,6 +2890,14 @@ impl FeedAnchor {
         self.follow = false;
         if self.aim.as_ref().is_none_or(|aim| aim.at != at) {
             self.aim = Some(Aim { at, since: now, still: 0 });
+        }
+    }
+
+    /// A key moved the keyboard in the conversation, drawn scrolled to `offset`: it is on its way
+    /// to nothing else any more.
+    fn yields(&mut self, offset: f32) {
+        if self.aim.take().is_some_and(|aim| aim.at == Target::End) {
+            (self.scroll_to, self.easing) = (Some(offset), 0.0);
         }
     }
 
@@ -3297,12 +3307,19 @@ fn draw_items(
     if let Some((widget, id)) = note_focused_item(app, ctx, ws, items, &pass.drawn, layer, view) {
         heights.last.keyboard_in(widget, id);
     }
-    // What the outline or a jump goes to is brought to its own place in the view.
-    let sent = pass.went || app.feed_anchor.aim.is_some();
-    if let Some(on) = heights.last.keyboard.moved_to(ui, keys.is_some()).filter(|_| !sent)
-        && item_at(items, &pass.drawn, on.center()).is_some()
-    {
-        bring_into_view(ui, on, view);
+    // What a key or a screen reader moved the keyboard to comes into view, unless something chosen
+    // since goes elsewhere. While the conversation is on its way somewhere the key is the later
+    // wish: a scroll to a message, where the keyboard went too, runs out first, one to the end stops.
+    let keyboard = &mut heights.last.keyboard;
+    let to = keyboard.moved_to(ui, keys.is_some()).filter(|on| item_at(items, &pass.drawn, on.rect.center()).is_some()).map(|on| on.id);
+    if (pass.went && goto.is_some()) || (pass.revealed && !matched) {
+        keyboard.leave();
+    } else {
+        if to.is_some() {
+            app.feed_anchor.yields(view.top() - top);
+        }
+        let scrolls = app.feed_anchor.eases(now) && !keyboard.eases(now);
+        keyboard.bring_into_view(ui, to, view, scrolls);
     }
     let place = |id: &FeedId| pass.drawn.iter().find(|(drawn, _)| items.id(*drawn).as_ref() == Some(id)).map(|(_, r)| r.top() - top);
     let kept = app.feed_anchor.at.as_ref().and_then(|(id, _)| place(id));
@@ -3461,13 +3478,6 @@ pub(crate) fn fold_id(root: &Path, first: &FeedId) -> egui::Id {
 /// The list the messages of `root`'s conversation are in, for a screen reader.
 fn list_id(root: &Path) -> egui::Id {
     egui::Id::unique(("feed-list", root))
-}
-
-/// Brings what has the keyboard `on` into `view`, if it isn't all there.
-pub(crate) fn bring_into_view(ui: &Ui, on: egui::Rect, view: egui::Rect) {
-    if on.top() < view.top() || on.bottom() > view.bottom() {
-        ui.scroll_to_rect(on.expand2(Vec2::new(0.0, theme::space::LG)), None);
-    }
 }
 
 /// Tells a screen reader of a list `id` of messages, `count` in all. Only the ones in view, and those

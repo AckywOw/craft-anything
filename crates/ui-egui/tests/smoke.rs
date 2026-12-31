@@ -11425,7 +11425,10 @@ mod outline_and_stars {
             let mut boxes = std::collections::BTreeMap::new();
             page_feed(&mut h, Key::End);
             for _ in 0..200 {
-                boxes.extend(h.query_all_by(named).map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect())));
+                let here: Vec<_> = h.query_all_by(named).map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect())).collect();
+                let labels: std::collections::BTreeSet<_> = here.iter().map(|(label, _)| label).collect();
+                assert_eq!(labels.len(), here.len(), "{case}: no message has two: {here:?}");
+                boxes.extend(here);
                 if boxes.contains_key("Select: Make a notes app") {
                     break;
                 }
