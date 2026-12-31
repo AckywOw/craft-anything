@@ -1,6 +1,11 @@
 # egui-wgpu 0.37.0, patched for Craft Anything
 
-This is a copy of `egui-wgpu` 0.37.0 (from `storytold/egui` `399fc6e`, MIT OR Apache-2.0, see `LICENSE-*`) with one change, used through `[patch."https://github.com/storytold/egui.git"]` in the workspace `Cargo.toml`.
+This is a copy of `egui-wgpu` 0.37.0 (from `storytold/egui` `8906b7e`, MIT OR Apache-2.0, see `LICENSE-*`) with one change, used through `[patch."https://github.com/storytold/egui.git"]` in the workspace `Cargo.toml`.
+
+It moves with the `storytold/egui` rev in that `Cargo.toml`. To move it: copy `src/` of
+`crates/egui-wgpu` at the new rev over this one, carry its `Cargo.toml` changes into `Cargo.toml` and
+`Cargo.toml.orig`, make the change below again (each place says `Craft Anything:`), and compare with
+upstream: `git diff --no-index` of the two `src/` folders should show only the change below.
 
 ## The change
 
