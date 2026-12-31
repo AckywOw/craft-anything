@@ -2168,6 +2168,20 @@ of what is above the view, so the conversation moved and the page was drawn agai
 frame. Measure them apart from the page, and take the new heights and the new scroll offset together
 on the next frame (`project::measure_again`).
 
+**An explicit scroll offset ended every other scroll.** `ScrollArea::vertical_scroll_offset` drops the
+scroll that is easing and stops keeping to the end, so the offset that made up for new heights left a
+jump far from its target, and a reply coming in out of view. While something is on its way nothing
+else sets the offset, what it goes to is asked for again until it is there (`FeedAnchor::aim`), and
+the end is followed frame by frame. Drive every way to scroll, and new words at the end, on the frames
+right after a change and halfway through it.
+
+**A widget was laid out twice in one frame, once out of view.** The second, disabled one had the same
+id, so egui took the keyboard from the first. What is measured apart leaves out what is drawn already.
+
+**A test of a slide changed no width.** At 1280 points the conversation's column is as wide with a pane
+open as without, so the check of its heights after the slide compared a number with itself. Assert
+first that what the test changes did change.
+
 **A cost was paid for something the library didn't do.** The whole conversation was laid out to keep a
 text selection that is scrolled out of view, and egui drops that selection all the same: a label out
 of view never reaches its selection code. Test that a costly special case does what it is for.

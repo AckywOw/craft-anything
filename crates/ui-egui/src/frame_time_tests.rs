@@ -300,6 +300,10 @@ fn coming_back_to_the_window_reads_nothing_and_builds_nothing_again() {
 fn no_frame_of_a_slide_lays_out_the_whole_conversation() {
     let mut p = Page::new(1500, Mode::Experienced);
     let long = p.app.state.feed.len();
+    // Little enough that the pane takes some of the conversation's column.
+    p.widen(1150.0, 0);
+    p.measured();
+    let mut tall = vec![crate::project::conversation_height(&p.app)];
     for open in [false, true] {
         crate::panes::set_open(&mut p.app, crate::panes::Pane::Side, open);
         for i in 0..90 {
@@ -311,6 +315,8 @@ fn no_frame_of_a_slide_lays_out_the_whole_conversation() {
         p.rest();
         let fresh = crate::project::conversation_height(&p.app);
         assert!((slid - fresh).abs() < 1.0, "open {open}: {slid} tall after the slide, {fresh} laid out afresh");
+        assert!((slid - tall[tall.len() - 1]).abs() > 100.0, "open {open}: the slide wrapped messages anew: {slid} tall, {tall:?} before");
+        tall.push(slid);
     }
 }
 
@@ -431,6 +437,324 @@ fn what_is_kept_follows_the_conversation() {
         p.rest();
         let fresh = crate::project::conversation_height(&p.app);
         assert!((kept - fresh).abs() < 1.0, "{case}: {kept} tall, laid out afresh {fresh}");
+    }
+}
+
+/// Stars that can't be read are kept as that: the outline's rows go by them being the same.
+#[test]
+fn stars_that_cannot_be_read_are_the_same_ones_each_time() {
+    let mut p = Page::new(30, Mode::Experienced);
+    let root = p.root().to_path_buf();
+    std::fs::write(root.join(craft_anything_engine::workspace::stars::STARS_FILE), "{damaged").unwrap();
+    p.app.stars.forget(&root);
+    assert!(crate::stars::unreadable(&mut p.app, &root).is_some());
+    let first = crate::stars::of(&mut p.app, &root);
+    assert!(std::sync::Arc::ptr_eq(&first, &crate::stars::of(&mut p.app, &root)));
+}
+
+/// How wide the window is made, and back, so that its messages wrap anew: a side pane that opens
+/// in a wide window leaves the column as wide as it was.
+const WIDE: f32 = 1280.0;
+const NARROW: f32 = 700.0;
+
+fn key(key: egui::Key) -> Event {
+    Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+}
+
+/// The wheel turned over the conversation; `up` it.
+fn wheel(up: f32) -> Vec<Event> {
+    let (unit, phase, source) = (egui::MouseWheelUnit::Point, egui::TouchPhase::Move, egui::MouseWheelSource::Unknown);
+    vec![Event::PointerMoved(IN_FEED), Event::MouseWheel { unit, delta: Vec2::new(0.0, up), phase, source, modifiers: egui::Modifiers::NONE }]
+}
+
+impl Page {
+    /// Another width, and `frames` drawn since.
+    fn widen(&mut self, to: f32, frames: usize) {
+        self.size.x = to;
+        for _ in 0..frames {
+            self.frame(Vec::new());
+        }
+    }
+
+    /// Until every height is that of the width there is now, which takes a while.
+    fn measured(&mut self) {
+        self.rest();
+        for _ in 0..200 {
+            if !crate::project::measuring(&self.app) {
+                break;
+            }
+            self.frame(Vec::new());
+        }
+        assert!(!crate::project::measuring(&self.app), "all of it is measured in the end");
+        self.rest();
+    }
+
+    /// Until some of the conversation is measured at its new width, and most isn't.
+    fn half_measured(&mut self, to: f32) {
+        self.size.x = to;
+        for _ in 0..60 {
+            self.frame(Vec::new());
+            if crate::project::measuring(&self.app) {
+                self.frame(Vec::new());
+                assert!(crate::project::measuring(&self.app), "more than a frame's worth is left");
+                return;
+            }
+        }
+        panic!("the width changed nothing");
+    }
+
+    fn at(&self, item: usize) -> Option<Rect> {
+        crate::project::drawn_items(&self.app).into_iter().find(|(i, _)| *i == item).map(|(_, r)| r)
+    }
+
+    fn go_to(&mut self, item: usize) {
+        let (root, id) = (self.root().to_path_buf(), self.app.state.feed.id(item).unwrap());
+        crate::outline::go_to(&mut self.app, &root, id);
+    }
+
+    fn keyboard_in_the_conversation(&mut self) {
+        self.ctx.memory_mut(|m| m.request_focus(crate::keys::feed_id()));
+        self.frame(Vec::new());
+    }
+
+    /// The first message at `from` or after it.
+    fn message(&self, from: usize) -> usize {
+        from + self.app.state.feed.iter().skip(from).position(|i| matches!(i, FeedItem::User(_))).unwrap()
+    }
+}
+
+/// Something gone to right after the window changed width, or while the heights that gave are
+/// measured, is where it is once all is: the same place in the view, with the keyboard.
+#[test]
+fn a_jump_lands_where_it_should_while_heights_are_measured() {
+    type Jump = fn(&mut Page);
+    let jumps: [(&str, Mode, Jump); 6] = [
+        ("a message", Mode::Beginner, |p| p.go_to(p.message(400))),
+        ("a message near the start", Mode::Experienced, |p| p.go_to(p.message(30))),
+        ("a folded run of work", Mode::Experienced, |p| {
+            let work = p.app.state.feed.iter().skip(500).position(|i| matches!(i, FeedItem::Work { .. })).unwrap();
+            p.go_to(500 + work);
+        }),
+        ("the find bar's next match", Mode::Beginner, |p| crate::find::step(p.app.state.keys.find.as_mut().unwrap(), true)),
+        ("the find bar's previous match", Mode::Experienced, |p| crate::find::step(p.app.state.keys.find.as_mut().unwrap(), false)),
+        ("a located selection", Mode::Beginner, |p| {
+            use craft_anything_engine::workspace::{follow_ups::AddedBy, selections};
+            let messages = [p.message(200), p.message(300)].map(|i| p.app.state.feed.id(i).unwrap().number().unwrap());
+            let saved = selections::save(&p.ws, "These", &messages, AddedBy::Person).unwrap();
+            crate::selections::locate(&mut p.app, &p.ctx, &p.ws, saved.id);
+        }),
+    ];
+    for (case, mode, jump) in jumps {
+        let mut p = Page::new(900, mode);
+        if case.contains("find bar") {
+            p.find("page 8");
+        }
+        let target = |p: &Page| {
+            let find = p.app.state.keys.find.as_ref();
+            // What it went to: the find bar's match, or the item with the keyboard.
+            find.map(|f| f.hits[f.current]).or_else(|| p.app.outline.focused.as_ref().and_then(|(_, id)| p.app.state.feed.position(id)))
+        };
+        let from = p.app.state.keys.find.as_ref().map(|f| f.current);
+        for width in [NARROW, WIDE] {
+            p.widen(width, 0);
+            p.measured();
+            p.app.state.keys.find.iter_mut().for_each(|f| f.current = from.unwrap());
+            jump(&mut p);
+            p.measured();
+            let item = target(&p).unwrap_or_else(|| panic!("{case}: something has the keyboard"));
+            let there = p.at(item).unwrap_or_else(|| panic!("{case}: it is in view"));
+            for frames in [0, 4, 9, 14] {
+                // Back where it was, at the other width.
+                p.widen(WIDE + NARROW - width, 0);
+                p.app.state.keys.find.iter_mut().for_each(|f| f.current = from.unwrap());
+                p.go_to(p.app.state.feed.len() - 1);
+                p.measured();
+                p.widen(width, frames);
+                jump(&mut p);
+                p.measured();
+                assert_eq!(target(&p), Some(item), "{case}, {width} wide, {frames} frames after");
+                let now = p.at(item).map(|r| r.top());
+                assert!(now.is_some_and(|y| (y - there.top()).abs() < 2.0), "{case}, {width} wide, {frames} frames after: at {now:?}, not {}", there.top());
+            }
+        }
+    }
+}
+
+/// The same as messages start being selected: the column of checkboxes makes them narrower in a
+/// window of any width.
+#[test]
+fn a_jump_lands_where_it_should_as_messages_start_being_selected() {
+    let mut p = Page::new(900, Mode::Beginner);
+    let item = p.message(400);
+    let ticked = |p: &mut Page| {
+        let mut selecting = crate::selecting::Selecting::default();
+        selecting.root = p.root().to_path_buf();
+        selecting.ticked = [1].into();
+        p.app.selecting = Some(selecting);
+    };
+    ticked(&mut p);
+    p.measured();
+    p.go_to(item);
+    p.measured();
+    let there = p.at(item).unwrap().top();
+    for frames in [0, 6, 12, 20, 30] {
+        p.app.selecting = None;
+        p.go_to(p.app.state.feed.len() - 1);
+        p.measured();
+        ticked(&mut p);
+        (0..frames).for_each(|_| drop(p.frame(Vec::new())));
+        p.go_to(item);
+        p.measured();
+        let now = p.at(item).map(|r| r.top());
+        assert!(now.is_some_and(|y| (y - there).abs() < 2.0), "{frames} frames after: at {now:?}, not {there}");
+    }
+}
+
+/// The keys that scroll the conversation, and "Jump to latest", go as far as they do otherwise.
+#[test]
+fn scrolling_goes_all_the_way_while_heights_are_measured() {
+    let mut p = Page::new(900, Mode::Beginner);
+    let last = p.app.state.feed.len() - 1;
+    let middle = p.message(400);
+    for (n, frames) in [0, 4, 9, 14].into_iter().enumerate() {
+        let width = if n % 2 == 0 { NARROW } else { WIDE };
+        for how in ["Jump to latest", "End", "Home", "Page Up", "Page Down"] {
+            p.widen(WIDE + NARROW - width, 0);
+            p.go_to(middle);
+            p.measured();
+            p.keyboard_in_the_conversation();
+            p.widen(width, frames);
+            let case = format!("{how}, {width} wide, {frames} frames after");
+            let before = crate::project::drawn_items(&p.app);
+            let pressed = match how {
+                "Jump to latest" => {
+                    let jump = egui::Id::unique(("feed-jump", p.root()));
+                    p.ctx.data_mut(|d| d.insert_temp(jump, true));
+                    Vec::new()
+                }
+                "End" => vec![key(egui::Key::End)],
+                "Home" => vec![key(egui::Key::Home)],
+                "Page Up" => vec![key(egui::Key::PageUp)],
+                _ => vec![key(egui::Key::PageDown)],
+            };
+            p.frame(pressed);
+            p.measured();
+            match how {
+                "Jump to latest" | "End" => {
+                    assert!(p.app.feed_anchor.ended(), "{case}: at its end");
+                    assert!(p.at(last).is_some(), "{case}: the last message is drawn");
+                }
+                "Home" => assert_eq!(p.app.outline.top.as_ref().map(|(_, i)| *i), Some(0), "{case}"),
+                _ => {
+                    let up = how == "Page Up";
+                    // A page keeps a little of what was in view.
+                    let both = before.iter().filter(|(i, r)| r.bottom() > 150.0 && r.top() < 500.0 && *i != last).filter_map(|(i, r)| Some((*r, p.at(*i)?)));
+                    let moved: Vec<f32> = both.map(|(was, now)| now.center().y - was.center().y).collect();
+                    assert!(!moved.is_empty(), "{case}: some of what was in view is still drawn");
+                    assert!(moved.iter().all(|by| if up { *by > 100.0 } else { *by < -100.0 }), "{case}: moved by {moved:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A reply coming in is followed through a change of width and all the frames it takes to measure
+/// the conversation again.
+#[test]
+fn a_reply_is_followed_while_heights_are_measured() {
+    for mode in [Mode::Beginner, Mode::Experienced] {
+        let mut p = Page::new(1500, mode);
+        p.app.state.feed.push(FeedItem::Agent { text: "Working on it.".into(), streaming: true });
+        p.measured();
+        for width in [NARROW, WIDE] {
+            p.size.x = width;
+            let mut measured = 0;
+            for i in 0..120 {
+                if let Some(FeedItem::Agent { text, .. }) = p.app.state.feed.last_mut() {
+                    text.push_str(" More words come in.");
+                }
+                p.frame(Vec::new());
+                measured += usize::from(crate::project::measuring(&p.app));
+                let last = p.at(p.app.state.feed.len() - 1).expect("the reply is drawn");
+                assert!(last.bottom() < p.size.y, "{mode:?}, {width} wide, frame {i}: the reply ends {} down", last.bottom());
+            }
+            assert!(measured > 5, "{mode:?}: heights were measured for {measured} frames");
+            (0..5).for_each(|_| drop(p.frame(Vec::new())));
+            assert!(p.app.feed_anchor.ended(), "{mode:?}, {width} wide: at its end");
+        }
+        // Not once the person scrolls up, though more comes in and is measured.
+        p.half_measured(NARROW);
+        for i in 0..60 {
+            if let Some(FeedItem::Agent { text, .. }) = p.app.state.feed.last_mut() {
+                text.push_str(" More words come in.");
+            }
+            p.frame(if i == 0 { wheel(400.0) } else { Vec::new() });
+        }
+        assert!(!p.app.feed_anchor.ended(), "{mode:?}: it stays where the person scrolled it");
+    }
+}
+
+/// A key that may move the keyboard to any message has all of them laid out at once, also halfway
+/// through measuring them: what is in view stays where it is.
+#[test]
+fn a_key_moves_nothing_while_heights_are_measured() {
+    let mut p = Page::new(1500, Mode::Beginner);
+    for (n, pressed) in [egui::Key::Tab, egui::Key::ArrowLeft, egui::Key::ArrowDown].into_iter().enumerate() {
+        let width = if n % 2 == 0 { NARROW } else { WIDE };
+        p.go_to(p.message(700));
+        p.measured();
+        p.ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
+        p.frame(Vec::new());
+        p.half_measured(width);
+        let top = p.app.outline.top.clone().unwrap().1;
+        let was = p.at(top).unwrap().top();
+        let (_, laid_out) = p.did(vec![key(pressed)]);
+        assert!(laid_out * 3 > p.app.state.feed.len(), "{pressed:?}: {laid_out} laid out");
+        for i in 0..30 {
+            let now = p.at(top).map(|r| r.top());
+            assert!(now.is_some_and(|y| (y - was).abs() < 2.0), "{pressed:?}, frame {i}: at {now:?}, not {was}");
+            p.frame(Vec::new());
+        }
+    }
+}
+
+/// The arrow keys move the cursor in the prompt box, not the keyboard to a message.
+#[test]
+fn an_arrow_key_in_the_prompt_box_does_not_lay_out_the_conversation() {
+    let mut p = Page::new(1500, Mode::Beginner);
+    let long = p.app.state.feed.len();
+    crate::project::focus_prompt(&p.ctx);
+    p.rest();
+    assert!(p.ctx.text_edit_focused(), "the keyboard is in the prompt box");
+    for pressed in [egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown] {
+        let (_, laid_out) = p.did(vec![key(pressed)]);
+        assert!(laid_out * 5 < long, "{pressed:?}: {laid_out} of {long} items laid out");
+    }
+}
+
+/// What is measured out of view takes nothing from what is in view: the keyboard stays on a run of
+/// work's line, and the line where it is drawn.
+#[test]
+fn a_run_of_work_keeps_the_keyboard_while_heights_are_measured() {
+    let mut p = Page::new(1500, Mode::Experienced);
+    p.go_to(p.message(700));
+    p.measured();
+    let lines = |p: &Page| -> Vec<egui::Id> {
+        let drawn = crate::project::drawn_items(&p.app).into_iter().filter(|(_, r)| r.top() > 150.0 && r.bottom() < 500.0);
+        let folds = drawn.filter_map(|(i, _)| Some(egui::Id::unique(("feed-work", p.root(), &p.app.state.feed.id(i)?))));
+        folds.filter(|id| p.ctx.read_response(*id).is_some()).collect()
+    };
+    let line = *lines(&p).first().expect("a run of work in view");
+    p.ctx.memory_mut(|m| m.request_focus(line));
+    p.frame(Vec::new());
+    for width in [NARROW, WIDE] {
+        p.half_measured(width);
+        for i in 0..80 {
+            assert_eq!(p.ctx.memory(|m| m.focused()), Some(line), "{width} wide, frame {i}: the line keeps the keyboard");
+            let at = p.ctx.read_response(line).expect("it is drawn");
+            assert!(at.enabled() && at.rect.bottom() < p.size.y, "{width} wide, frame {i}: it takes clicks where it is drawn, at {}", at.rect);
+            p.frame(Vec::new());
+        }
     }
 }
 

@@ -147,7 +147,7 @@ fn located_id(root: &Path) -> Id {
 /// Brings saved selection `id`'s messages into view, the first with the keyboard, and highlights
 /// all of them, until a click in the conversation or Esc, or another page. Nothing is ticked, and
 /// what is ticked stays.
-fn locate(app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace, id: u32) {
+pub(crate) fn locate(app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace, id: u32) {
     let Some((selection, here, first)) = in_conversation(app, ws, id) else { return };
     // The highlight is nowhere near the keyboard for all but the first, and only colour for the eye.
     let what = messages_words(here.len());

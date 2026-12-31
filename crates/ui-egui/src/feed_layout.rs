@@ -266,6 +266,11 @@ impl Spot {
         Spot { id, at }
     }
 
+    #[cfg(test)]
+    pub fn at(&self) -> usize {
+        self.at
+    }
+
     fn find(&self, feed: &Feed) -> Option<usize> {
         if feed.id(self.at).as_ref() == Some(&self.id) { Some(self.at) } else { feed.position(&self.id) }
     }
