@@ -43,7 +43,7 @@ pub enum Tone {
 
 impl Tone {
     /// The colour of its words, and the wash behind them.
-    fn colours(self, t: &Tokens) -> (Color32, Color32) {
+    pub(crate) fn colours(self, t: &Tokens) -> (Color32, Color32) {
         match self {
             Tone::Plain => (t.text_dim, t.raised),
             Tone::Good => (t.success, t.success_soft),

@@ -699,3 +699,9 @@ What is asked
 New conversation for this project
 The builder hasn't worked on this project yet, so its first turn starts a new conversation anyway.
 Question {i} of {n}: {q}
+now: {choice}
+{kind}: Default is {choice} now
+Auto mode is on: on Default, what can be undone goes ahead and the rest is refused without asking you. You can turn it off in Settings.
+Auto mode is off: on Default, the builder asks you first, except to read the web. You can turn it on in Settings.
+Refused by default now
+Asked about by default now

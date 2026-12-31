@@ -2250,6 +2250,58 @@ fn the_project_row_under_the_prompt_box_stays_reachable_at_200_percent() {
     }
 }
 
+/// A kind left on Default says what that gives it now, on its row and to a screen reader, and says
+/// something else once Auto mode is switched; a kind with a choice of its own doesn't. In a usual
+/// window it is beside the choice; in the smallest at 200% the menu still fits the window.
+#[test]
+fn a_kind_on_default_says_what_it_gets_now() {
+    use craft_anything_engine::workspace::{ACTION_KINDS, ActionKind, Approval, TargetRef, Workspace};
+    use egui::accesskit::Role;
+    for (size, zoom) in [(egui::vec2(1280.0, 820.0), 1.0), (egui::vec2(760.0, 520.0), 2.0)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut ws = Workspace::create(d.path(), "Notes", "A notes app", TargetRef::None).unwrap();
+        ws.manifest.approvals.insert(ActionKind::Web, Approval::Refuse);
+        let mut h = harness_sized(size, move || {
+            let mut a = demo::app(demo::engine(Mode::Beginner, true));
+            a.workspace = Some(ws);
+            a.state.screen = Screen::Project;
+            a
+        });
+        h.ctx.set_zoom_factor(zoom);
+        h.run_steps(6);
+        h.get_by_label("Send").scroll_to_me();
+        h.run_steps(3);
+        if let Some(options) = h.query_by_role_and_label(Role::Button, "Options") {
+            options.click();
+            h.run_steps(2);
+        }
+        h.get_by_label("Approvals: 1 changed").click();
+        h.run_steps(3);
+        for auto_mode in [true, false] {
+            h.state_mut().settings.auto_mode = auto_mode;
+            h.run_steps(3);
+            let case = format!("Auto mode {auto_mode}, {size:?} at {zoom}x");
+            for (approval, word) in [(Approval::Allow, "Allow"), (Approval::Ask, "Ask"), (Approval::Refuse, "Refuse")] {
+                let given = ACTION_KINDS.iter().filter(|r| r.kind != ActionKind::Web && r.kind.default_in(auto_mode) == approval).count();
+                assert_eq!(h.query_all_by_label(&format!("now: {word}")).count(), given, "{word}, {case}");
+                let heard = h.query_all_by(|n| {
+                    n.label().as_deref() == Some("Default") && n.data().description().is_some_and(|d| d.contains(&format!("Default is {word} now")))
+                });
+                assert_eq!(heard.count(), given, "{word} is heard, {case}");
+            }
+            let mode = if auto_mode { "Auto mode is on:" } else { "Auto mode is off:" };
+            assert_eq!(h.query_all_by_label_contains(mode).count(), 1, "{case}");
+            let row = h.get_by_label("Deleting outside the project").rect();
+            let mark = h.query_all_by_label_contains("now: ").map(|n| n.rect()).find(|m| m.y_range().intersects(row.y_range()));
+            assert!(mark.is_some_and(|m| m.left() > row.right()), "its mark is on its row, {case}");
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size / zoom);
+            for n in h.query_all_by_label("Refuse").chain(h.query_all_by_label_contains("now: ")) {
+                assert!(n.rect().left() >= window.left() && n.rect().right() <= window.right(), "{:?} runs past the window, {case}", n.rect());
+            }
+        }
+    }
+}
+
 #[test]
 fn approvals_are_chosen_from_the_prompt_box_and_its_menu() {
     use craft_anything_engine::workspace::{ActionKind, Approval, TargetRef, Workspace};

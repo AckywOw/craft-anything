@@ -20,6 +20,8 @@ use std::collections::BTreeMap;
 /// The open project's choices as they are now, and what was picked this frame.
 pub(crate) struct ProjectOptions {
     pub approvals: BTreeMap<ActionKind, Approval>,
+    /// Whether Auto mode is on, which decides what a kind left on Default gets.
+    pub auto_mode: bool,
     pub just_ask: bool,
     pub questions: Questions,
     pub picked: Picked,
@@ -66,7 +68,7 @@ impl ProjectOptions {
     /// Approvals, then the two switches with a hairline between them.
     fn whole(&mut self, ui: &mut Ui) {
         let name = approvals::menu_name(&self.approvals);
-        let tip = approvals::tip(&self.approvals);
+        let tip = approvals::tip(&self.approvals, self.auto_mode);
         let button = self.marked_button(ui, Meaning::Approval, &name, tip, egui::Popup::is_id_open(ui.ctx(), approvals::menu_id()));
         self.approvals_menu(&button, button.clicked());
         self.sending_icons(ui);
@@ -94,7 +96,7 @@ impl ProjectOptions {
             ui.set_max_width(widest);
             // Approvals has a menu of its own: it opens in this one's place, from the same button.
             let label = approvals::menu_name(&self.approvals);
-            let approvals = widgets::ghost(ui, Some(Meaning::Approval.icon()), &label).tip(approvals::tip(&self.approvals));
+            let approvals = widgets::ghost(ui, Some(Meaning::Approval.icon()), &label).tip(approvals::tip(&self.approvals, self.auto_mode));
             to_approvals = approvals.clicked();
             ui.add_space(theme::space::SM);
             if let Some(i) = widgets::segmented_fit(ui, &["Change it", "Just ask"], usize::from(self.just_ask), ControlSize::Small) {
@@ -130,7 +132,7 @@ impl ProjectOptions {
     }
 
     fn approvals_menu(&mut self, anchor: &egui::Response, toggle: bool) {
-        if let Some(p) = approvals::menu(anchor, &self.approvals, toggle) {
+        if let Some(p) = approvals::menu(anchor, &self.approvals, self.auto_mode, toggle) {
             self.picked.approval = Some(p);
         }
     }

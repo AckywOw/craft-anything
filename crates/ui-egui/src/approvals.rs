@@ -1,9 +1,9 @@
 //! What the builder may do without asking, per kind of action, in the open project
 //! (`project_approvals_set`): a menu in the prompt box's bottom row, and `/approvals <kind> <choice>`
-//! typed in it. A kind left on Default follows Auto mode.
+//! typed in it. A kind left on Default follows Auto mode, and the menu says what that gives it now.
 
 use crate::i18n::{tr, trf};
-use crate::icons::Meaning;
+use crate::icons::{self, Meaning};
 use crate::slash::{self, Command, Typed};
 use crate::theme::{self, Tokens};
 use crate::tooltip::{Mark, Tip, Tone};
@@ -153,7 +153,7 @@ pub(crate) fn state(chosen: &BTreeMap<ActionKind, Approval>) -> Mark {
     }
 }
 
-/// A choice off Default as its colour, its icon and its word.
+/// A choice as its colour, its icon and its word.
 fn choice_mark(choice: Approval) -> Mark {
     let (tone, icon) = match choice {
         Approval::Allow => (Tone::Good, Meaning::Passed),
@@ -163,11 +163,37 @@ fn choice_mark(choice: Approval) -> Mark {
     Mark::new(tone, Some(icon.icon()), tr(choice_label(Some(choice))))
 }
 
-/// The menu's tooltip: how many kinds are off Default, what it is for, each of those kinds with
-/// its choice, and how to change one.
-pub(crate) fn tip(chosen: &BTreeMap<ActionKind, Approval>) -> Tip {
+/// What a kind left on Default gets now, as its colour, its icon and its words: "now: Refuse".
+fn default_mark(kind: ActionKind, auto_mode: bool) -> Mark {
+    let mark = choice_mark(kind.default_in(auto_mode));
+    Mark { words: trf("now: {choice}", &[("choice", &mark.words)]), ..mark }
+}
+
+/// What Default means now, with Auto mode on or off.
+fn default_note(auto_mode: bool) -> String {
+    if auto_mode {
+        tr("Auto mode is on: on Default, what can be undone goes ahead and the rest is refused without asking you. You can turn it off in Settings.")
+    } else {
+        tr("Auto mode is off: on Default, the builder asks you first, except to read the web. You can turn it on in Settings.")
+    }
+}
+
+/// The menu's tooltip: how many kinds are off Default, what it is for, the kinds on Default that
+/// are refused or asked about now, each kind off Default with its choice, and how to change one.
+pub(crate) fn tip(chosen: &BTreeMap<ActionKind, Approval>, auto_mode: bool) -> Tip {
     let now = state(chosen);
-    let tip = Tip::titled(tr("Approvals")).state(now.tone, now.icon, now.words).body(&menu_tip());
+    let mut tip = Tip::titled(tr("Approvals")).state(now.tone, now.icon, now.words).body(&menu_tip());
+    let on_default = |gets: Approval| {
+        let kinds = ACTION_KINDS.iter().map(|row| row.kind).filter(|k| !chosen.contains_key(k) && k.default_in(auto_mode) == gets);
+        kinds.map(|k| tr(label(k))).collect::<Vec<_>>().join(", ")
+    };
+    let (refused, asked) = (on_default(Approval::Refuse), on_default(Approval::Ask));
+    if !refused.is_empty() {
+        tip = tip.part(tr("Refused by default now"), refused);
+    }
+    if !asked.is_empty() {
+        tip = tip.part(tr("Asked about by default now"), asked);
+    }
     // In the menu's order.
     let changed = ACTION_KINDS.iter().filter_map(|row| chosen.get(&row.kind).map(|c| (row.kind, *c)));
     changed
@@ -178,37 +204,95 @@ pub(crate) fn tip(chosen: &BTreeMap<ActionKind, Approval>) -> Tip {
 /// In the prompt box's bottom row: a menu with one row per kind of action and what it gets in this
 /// project, under `anchor` while it's open. `toggle` opens or closes it; it otherwise stays as it
 /// is. Returns the kind and the choice picked in it.
-pub(crate) fn menu(anchor: &egui::Response, chosen: &BTreeMap<ActionKind, Approval>, toggle: bool) -> Option<(ActionKind, Option<Approval>)> {
-    let t = Tokens::get(&anchor.ctx);
-    let names: Vec<&str> = CHOICES.iter().map(|(n, _)| *n).collect();
+pub(crate) fn menu(anchor: &egui::Response, chosen: &BTreeMap<ActionKind, Approval>, auto_mode: bool, toggle: bool) -> Option<(ActionKind, Option<Approval>)> {
     let mut picked = None;
     let popup = egui::Popup::from_response(anchor).id(menu_id()).open_memory(toggle.then_some(egui::SetOpenCommand::Toggle));
     popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         // A form, not a list of menu rows: it gets a form's room from the popup's edge.
-        egui::Frame::new().inner_margin(theme::pad::TIGHT).show(ui, |ui| menu_rows(ui, chosen, &names, &mut picked, &t));
+        egui::Frame::new().inner_margin(theme::pad::TIGHT).show(ui, |ui| {
+            // Never past the window, with the popup's own edges: a low one scrolls.
+            let room = ui.ctx().content_rect().size() - egui::Vec2::splat(theme::space::XXL + theme::space::SM);
+            egui::ScrollArea::vertical().max_height(room.y).show(ui, |ui| picked = menu_rows(ui, chosen, auto_mode, room.x - theme::SCROLL_ROOM));
+        });
     });
     picked
 }
 
-/// The menu's rows: each kind of action with its choice, then what Default means.
-fn menu_rows(ui: &mut egui::Ui, chosen: &BTreeMap<ActionKind, Approval>, names: &[&str], picked: &mut Option<(ActionKind, Option<Approval>)>, t: &Tokens) {
-    egui::Grid::new("approvals").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-        for row in ACTION_KINDS {
-            ui.label(RichText::new(tr(label(row.kind))).size(theme::SMALL));
-            let now = chosen.get(&row.kind).copied();
-            let sel = CHOICES.iter().position(|(_, c)| *c == now).unwrap_or(0);
-            // Keep the row's controls keyed to its action.
-            ui.push_id(row.name, |ui| {
-                if let Some(c) = widgets::segmented(ui, names, sel, theme::ControlSize::Small).and_then(|i| CHOICES.get(i)) {
-                    *picked = Some((row.kind, c.1));
-                }
-            });
-            ui.end_row();
+/// The menu's rows, at most `room` wide: each kind of action with its choice and, on Default, what
+/// that gives now; then what Default means. With no room for all three side by side, the kind and
+/// what Default gives are over the choice. Returns what was picked.
+fn menu_rows(ui: &mut egui::Ui, chosen: &BTreeMap<ActionKind, Approval>, auto_mode: bool, room: f32) -> Option<(ActionKind, Option<Approval>)> {
+    let t = Tokens::get(ui.ctx());
+    let names: Vec<&str> = CHOICES.iter().map(|(n, _)| *n).collect();
+    let gap = egui::vec2(theme::space::MD, theme::space::XS + theme::space::XXS);
+    let wide = |ui: &egui::Ui, words: &str| widgets::label_galley(ui, words, theme::SMALL, t.text).size().x;
+    let kinds = ACTION_KINDS.iter().map(|r| wide(ui, &tr(label(r.kind)))).fold(0.0, f32::max);
+    // Room for every mark, so the menu keeps its width as choices change.
+    let marks = ACTION_KINDS.iter().flat_map(|r| [true, false].map(|auto| wide(ui, &default_mark(r.kind, auto).words))).fold(0.0, f32::max);
+    let marks = marks + theme::icon::SM + theme::space::XS;
+    let switch = widgets::segmented_width(ui, &names, theme::ControlSize::Small);
+    let side_by_side = kinds + switch + marks + 2.0 * gap.x <= room;
+    let width = if side_by_side { kinds + switch + marks + 2.0 * gap.x } else { switch.max(kinds + marks + gap.x).min(room) };
+    ui.set_width(width);
+    let mut picked = None;
+    let kind_label = |ui: &mut egui::Ui, kind: ActionKind| ui.label(RichText::new(tr(label(kind))).size(theme::SMALL));
+    // What Default gives a row that is on it; a row with a choice of its own shows that already.
+    let default_gives = |ui: &mut egui::Ui, kind: ActionKind| {
+        if !chosen.contains_key(&kind) {
+            mark_shown(ui, &default_mark(kind, auto_mode), &t);
         }
-    });
+    };
+    let mut choose = |ui: &mut egui::Ui, kind: ActionKind, name: &str| {
+        let now = chosen.get(&kind).copied();
+        let sel = CHOICES.iter().position(|(_, c)| *c == now).unwrap_or(0);
+        let gets = kind.default_in(auto_mode);
+        let about = match now {
+            None => trf("{kind}: Default is {choice} now", &[("kind", &tr(label(kind))), ("choice", &tr(choice_label(Some(gets))))]),
+            Some(_) => trf("{who}: {what}", &[("who", &tr(label(kind))), ("what", &tr(choice_label(now)))]),
+        };
+        // Keep the row's controls keyed to its action.
+        ui.push_id(name, |ui| {
+            if let Some(c) = widgets::segmented_about(ui, &names, sel, theme::ControlSize::Small, &about).and_then(|i| CHOICES.get(i)) {
+                picked = Some((kind, c.1));
+            }
+        });
+    };
+    if side_by_side {
+        egui::Grid::new("approvals").num_columns(3).spacing(gap).show(ui, |ui| {
+            for row in ACTION_KINDS {
+                kind_label(ui, row.kind);
+                choose(ui, row.kind, row.name);
+                default_gives(ui, row.kind);
+                ui.end_row();
+            }
+        });
+    } else {
+        for row in ACTION_KINDS {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = gap.x;
+                kind_label(ui, row.kind);
+                default_gives(ui, row.kind);
+            });
+            choose(ui, row.kind, row.name);
+            ui.add_space(theme::space::XS);
+        }
+    }
     ui.add_space(theme::space::XS);
-    let note = tr("Default follows Auto mode: with it on, what can be undone goes ahead and the rest is refused; with it off, the builder asks.");
-    ui.add(egui::Label::new(RichText::new(note).size(theme::SMALL).line_height(Some(theme::leading(theme::SMALL))).color(t.text_faint)).wrap());
+    let note = RichText::new(default_note(auto_mode)).size(theme::SMALL).line_height(Some(theme::leading(theme::SMALL))).color(t.text_faint);
+    ui.add(egui::Label::new(note).wrap());
+    picked
+}
+
+/// A mark in a row: its icon, then its words, in its colour.
+fn mark_shown(ui: &mut egui::Ui, mark: &Mark, t: &Tokens) {
+    let ink = mark.tone.colours(t).0;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::space::XS;
+        if let Some(icon) = mark.icon {
+            icons::show(ui, icon, theme::icon::SM, ink);
+        }
+        ui.label(RichText::new(&mark.words).size(theme::SMALL).color(ink));
+    });
 }
 
 #[cfg(test)]
@@ -238,6 +322,23 @@ mod tests {
     fn other_text_isnt_this_command() {
         for other in ["/btw may it push?", "push it to github", "/approve publish allow"] {
             assert_eq!(command_in(other), None, "{other}");
+        }
+    }
+
+    /// A kind the person chose for isn't listed under what Default does, and the rest are listed
+    /// under what it does with Auto mode as it is.
+    #[test]
+    fn the_tooltip_lists_what_default_refuses_and_asks_about() {
+        let chosen = BTreeMap::from([(ActionKind::Publish, Approval::Allow)]);
+        let line = |auto: bool, lead: &str| tip(&chosen, auto).details().lines().find(|l| l.starts_with(lead)).map(str::to_string);
+        for auto in [true, false] {
+            for (lead, gets) in [("Refused by default", Approval::Refuse), ("Asked about by default", Approval::Ask)] {
+                let line = line(auto, lead).unwrap_or_default();
+                for row in ACTION_KINDS {
+                    let listed = row.kind != ActionKind::Publish && row.kind.default_in(auto) == gets;
+                    assert_eq!(line.contains(label(row.kind)), listed, "Auto mode {auto}, {}: {line}", row.name);
+                }
+            }
         }
     }
 
