@@ -21,6 +21,9 @@ const TABS: [(SettingsTab, &str, &str); 7] = [
 ];
 
 fn harness(mode: Mode, size: egui::Vec2, zoom: f32, lang: &str) -> Harness<'static, CraftApp> {
+    // The app draws without the system's fonts until a thread has listed them. Here every character must have a glyph
+    // from the first frame, so wait for that list, which is made once per process.
+    craft_ui::fonts::system_font_provider("en").unwrap().fingerprint();
     let mut app = demo::app(demo::engine(mode, true));
     app.settings.language = lang.into();
     app.settings.projects_dir = Some("/samples/projects with a deliberately long name for wrapping".into());

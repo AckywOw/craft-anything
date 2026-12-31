@@ -7,6 +7,9 @@ use egui_kittest::kittest::Queryable;
 use std::path::Path;
 
 fn harness(mut settings: Settings, dir: &Path) -> Harness<'static, CraftApp> {
+    // The app draws without the system's fonts until a thread has listed them. Here every character must have a glyph
+    // from the first frame, so wait for that list, which is made once per process.
+    craft_ui::fonts::system_font_provider("en").unwrap().fingerprint();
     let dir = dir.to_path_buf();
     // Keep every engine path under the test directory, including after a saved-settings reload.
     settings.engines.store_dir = Some(dir.join("engines"));
