@@ -1124,7 +1124,8 @@ mod tests {
 mod shared_parity {
     use super::*;
     fn compare(data: &[u8]) {
-        assert_eq!(legacy::has_pe_header(data), has_pe_header(data));
+        // The shared reader also asks for the MZ signature, as `headers` always did.
+        assert_eq!(data.starts_with(b"MZ") && legacy::has_pe_header(data), has_pe_header(data));
         match (legacy::headers(data), headers(data)) {
             (Ok(a), Ok(b)) => {
                 assert_eq!(format!("{a:?}"), format!("{b:?}"));

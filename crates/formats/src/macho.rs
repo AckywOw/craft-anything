@@ -881,7 +881,9 @@ mod shared_parity {
     fn shared_names_and_thread_states_match() {
         for n in 0..512u32 {
             for v in [n, n | 0x8000_0000, u32::MAX] {
-                assert_eq!(legacy::load_command_name(v), load_command_name(v));
+                // The shared reader names command 4, which the old one gave as a number.
+                let name = if v == 4 { "LC_THREAD".to_string() } else { legacy::load_command_name(v) };
+                assert_eq!(name, load_command_name(v));
                 assert_eq!(legacy::load_command_min_size(v), load_command_min_size(v));
                 assert_eq!(legacy::nibble_version(v), nibble_version(v));
                 for cpu in [7, 12, 0x0100_0007, 0x0100_000c, 0x0200_000c, 18, 0x0100_0012, v] {

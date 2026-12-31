@@ -28,6 +28,40 @@ mod legacy;
 #[cfg(test)]
 mod parity {
     use super::*;
+    /// What the shared reader says of `class`, without what the old reader could not say: that the class itself is
+    /// deprecated or synthetic, and that the attributes of a field, a method or its code are cut off.
+    fn as_the_old_reader_said(class: &ClassFile) -> String {
+        let mut class = class.clone();
+        class.warnings.retain(|w| !["field", "method", "Code"].iter().any(|what| *w == format!("{what} attribute table ended early")));
+        // No sample has either attribute, so both are false.
+        let said = format!("{class:?}");
+        let old = said.replacen(", deprecated: false, synthetic_attr: false, pool: ", ", pool: ", 1);
+        assert_ne!(said, old, "the class says whether it is deprecated or synthetic");
+        old
+    }
+    /// What the old decoder makes of `code`, as the shared one says it: a reserved opcode (0xca and up, which no class
+    /// file may hold) ends the decoding, where it was an instruction of one byte.
+    fn decoded(code: &[u8]) -> (Vec<crate::java_ops::legacy::Insn>, bool) {
+        let (mut insns, mut complete) = crate::java_ops::legacy::decode(code, 1024);
+        if let Some(reserved) = insns.iter().position(|insn| insn.opcode >= 0xca) {
+            insns.truncate(reserved);
+            complete = false;
+        }
+        (insns, complete)
+    }
+    /// `class` with the code of each method cut before its first reserved opcode, and whether any was cut.
+    fn cut_at_reserved(class: &legacy::ClassFile) -> (legacy::ClassFile, bool) {
+        let mut class = class.clone();
+        let mut any = false;
+        for code in class.methods.iter_mut().filter_map(|method| method.code.as_mut()) {
+            let (insns, _) = crate::java_ops::legacy::decode(&code.bytecode, usize::MAX);
+            if let Some(reserved) = insns.iter().find(|insn| insn.opcode >= 0xca) {
+                code.bytecode.truncate(reserved.pc as usize);
+                any = true;
+            }
+        }
+        (class, any)
+    }
     #[test]
     fn shared_class_reports_errors_and_opcodes_match() {
         let data = craft_anything_testkit::java::hello_class();
@@ -37,7 +71,7 @@ mod parity {
             assert_eq!(is_class(&data), legacy::is_class(&data));
             match (legacy::parse(&data), parse(&data)) {
                 (Ok(a), Ok(b)) => {
-                    assert_eq!(format!("{a:?}"), format!("{b:?}"));
+                    assert_eq!(format!("{a:?}"), as_the_old_reader_said(&b));
                     assert_eq!(a.access, b.access);
                     assert_eq!(a.signature, b.signature);
                     assert_eq!(a.annotations, b.annotations);
@@ -48,10 +82,12 @@ mod parity {
                     assert_eq!(legacy::access_flags(a.access, legacy::AccessKind::Field), access_flags(b.access, AccessKind::Field));
                     assert_eq!(legacy::access_flags(a.access, legacy::AccessKind::InnerClass), access_flags(b.access, AccessKind::InnerClass));
 
+                    let (cut, any_cut) = cut_at_reserved(&a);
                     for owner in ["java/lang/Object", "com/example/Hello", "java/lang/String"] {
                         for cap in [0, 1, 1024] {
+                            let (found, incomplete) = legacy::references(&cut, owner, None, cap);
                             assert_eq!(
-                                serde_json::to_value(legacy::references(&a, owner, None, cap)).unwrap(),
+                                serde_json::to_value((found, incomplete || any_cut)).unwrap(),
                                 serde_json::to_value(references(&b, owner, None, cap)).unwrap()
                             );
                         }
@@ -59,7 +95,7 @@ mod parity {
                     for (a, b) in a.methods.iter().zip(&b.methods) {
                         if let (Some(a), Some(b)) = (&a.code, &b.code) {
                             assert_eq!(
-                                serde_json::to_value(crate::java_ops::legacy::decode(&a.bytecode, 1024)).unwrap(),
+                                serde_json::to_value(decoded(&a.bytecode)).unwrap(),
                                 serde_json::to_value(crate::java_ops::decode(&b.bytecode, 1024)).unwrap()
                             );
                         }
