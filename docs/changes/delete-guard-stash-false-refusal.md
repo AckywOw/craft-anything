@@ -6,4 +6,4 @@ something is refused, the notice says whether Auto mode or this project's approv
 Why: such commands were refused though they delete nothing outside, and the notice gave no reason.
 How to change it back: it has no switch of its own; to be asked about every command that isn't a usual
 build command, use Approvals or type `/approvals commands ask`.
-PR: #
+PR: #3466
