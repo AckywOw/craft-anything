@@ -1,0 +1,568 @@
+//! What a frame of the project page costs does not grow with the conversation. The tests count work
+//! (what is laid out, built again or read) and never time it; [`frame_times`] prints the times, run
+//! by hand:
+//!
+//! ```sh
+//! cargo test -p craft-anything-ui-egui --lib frame_times -- --ignored --nocapture
+//! ```
+
+use crate::CraftApp;
+use crate::state::{Feed, FeedItem, SideTab, UserItem};
+use craft_anything_ai::rebuild::Step;
+use craft_anything_engine::Mode;
+use craft_anything_engine::inbox::{Request, RequestKind};
+use craft_anything_engine::workspace::{CheckResult, Claim, TargetRef, Workspace};
+use egui::{Context, Event, Pos2, Rect, Vec2};
+use std::cell::Cell;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// Work that must not be done again for a conversation that didn't change, or for more of it than is
+/// on screen.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Work {
+    /// A part of the feed worked out (`feed_layout::Places::update`).
+    Part,
+    /// A part of the feed gone through to draw it.
+    Walk,
+    /// The whole conversation looked through for something.
+    Look,
+    /// An item looked at for the outline's rows.
+    Row,
+    /// An item searched by the find bar.
+    Search,
+    /// A project's small record read from disk.
+    Read,
+}
+
+thread_local! {
+    static DONE: Cell<[usize; 6]> = const { Cell::new([0; 6]) };
+}
+
+/// Counts one of `work`, done on this thread.
+pub(crate) fn count(work: Work) {
+    DONE.with(|done| {
+        let mut n = done.get();
+        n[work as usize] += 1;
+        done.set(n);
+    });
+}
+
+/// A conversation of about `n` items of every kind, in the shares a long build has them.
+fn conversation(n: usize) -> Feed {
+    let mut feed = Feed::new();
+    let mut i = 0;
+    while feed.len() < n {
+        i += 1;
+        feed.push(FeedItem::User(UserItem::Text(format!("Request {i}: make the list on page {i} sort by date, and keep the header in view."))));
+        for part in 0..3 {
+            feed.push(FeedItem::Step { step: Step::Build, text: format!("Building part {part} of request {i}") });
+            for _ in 0..3 {
+                feed.push(FeedItem::Work { tools: vec![("write_file".into(), Some(true)), ("run_command".into(), Some(part != 1))], notes: Vec::new() });
+            }
+            let code = "```rust\nfn sort(items: &mut Vec<Item>) {\n    items.sort_by_key(|i| i.date);\n}\n```";
+            let words = "The list now sorts by **date**, newest first. ".repeat(part + 1);
+            feed.push(FeedItem::Agent {
+                text: format!("Answer {i}.{part}. {words}\n\n- The `header` stays\n- So does the *filter*\n\n{code}"),
+                streaming: false,
+            });
+        }
+        if i % 4 == 0 {
+            let mut check = CheckResult::new(CheckResult::BUILD, i as u32, true, "It builds and starts.");
+            check.claims = (0..4).map(|c| Claim::new(format!("Requirement {c} holds"), c != 3, "It doesn't yet.")).collect();
+            feed.push(FeedItem::Check(check));
+        }
+        if i % 6 == 0 {
+            feed.push(FeedItem::Error { message: format!("npm run build failed in round {i}"), remediation: Some("Run npm install.".into()), log: None });
+        }
+        if i % 5 == 0 {
+            let request = Request {
+                id: format!("q{i}"),
+                kind: RequestKind::Question,
+                title: format!("Should page {i} have a footer?"),
+                detail: "The original has one on some pages.".into(),
+                choices: vec!["Yes".into(), "No".into()],
+                allow_text: true,
+                action: None,
+                created_ms: i as u64,
+            };
+            feed.push(FeedItem::Ask { request, answer: Some("Yes".into()), submission: None });
+        }
+    }
+    feed
+}
+
+/// The project page with a conversation of about `n` items, drawn frame by frame.
+struct Page {
+    _dir: tempfile::TempDir,
+    ctx: Context,
+    app: CraftApp,
+    ws: Workspace,
+    time: f64,
+    size: Vec2,
+}
+
+/// The middle of the conversation, clear of the panes.
+const IN_FEED: Pos2 = egui::pos2(640.0, 300.0);
+
+impl Page {
+    fn new(n: usize, mode: Mode) -> Page {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(dir.path(), "Game", "Make a game", TargetRef::None).unwrap();
+        let mut feed = craft_anything_engine::feed::load_for_write(&ws);
+        feed.clear();
+        feed.append(conversation(n));
+        craft_anything_engine::feed::save(&ws.root, &mut feed).unwrap();
+        let mut app = crate::demo::app(crate::demo::engine(mode, true));
+        app.settings.projects_dir = Some(dir.path().to_path_buf());
+        app.settings.project_folders.clear();
+        app.open_workspace(ws.clone());
+        let ctx = Context::default();
+        CraftApp::setup_context(&ctx);
+        let mut page = Page { _dir: dir, ctx, app, ws, time: 0.0, size: Vec2::new(1280.0, 820.0) };
+        page.wait();
+        page.rest();
+        page
+    }
+
+    /// One frame, 16 ms after the one before.
+    fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
+        self.time += 0.016;
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, self.size));
+        let raw = egui::RawInput { screen_rect, time: Some(self.time), events, ..Default::default() };
+        let app = &mut self.app;
+        let mut out = self.ctx.run_ui(raw, |ui| app.show(ui));
+        out.textures_delta.clear();
+        out
+    }
+
+    /// Until the reads behind the page are done.
+    fn wait(&mut self) {
+        let started = Instant::now();
+        loop {
+            self.frame(Vec::new());
+            if self.app.jobs.running().next().is_none() {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(60), "the reads finish");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.frame(Vec::new());
+    }
+
+    /// Until nothing moves.
+    fn rest(&mut self) {
+        for _ in 0..70 {
+            self.frame(Vec::new());
+        }
+    }
+
+    fn root(&self) -> &Path {
+        &self.ws.root
+    }
+
+    fn press(&mut self, at: Pos2) {
+        for pressed in [true, false] {
+            let button = Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            self.frame(vec![Event::PointerMoved(at), button]);
+        }
+    }
+
+    /// The middle and the worst of the next frames, in milliseconds.
+    fn time(&mut self, frames: usize, mut before: impl FnMut(&mut Page, usize) -> Vec<Event>) -> (f64, f64) {
+        let mut took: Vec<f64> = (0..frames)
+            .map(|i| {
+                let events = before(self, i);
+                let started = Instant::now();
+                self.frame(events);
+                started.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        took.sort_by(f64::total_cmp);
+        (took[took.len() / 2], took[took.len() - 1])
+    }
+}
+
+/// What a frame did, for each kind of [`Work`], and how many items it laid out.
+type Did = ([usize; 6], usize);
+
+impl Page {
+    fn did(&mut self, events: Vec<Event>) -> Did {
+        let (work, laid_out) = (DONE.with(Cell::get), crate::project::items_laid_out());
+        self.frame(events);
+        let now = DONE.with(Cell::get);
+        (std::array::from_fn(|i| now[i] - work[i]), crate::project::items_laid_out() - laid_out)
+    }
+
+    /// The widgets that take clicks in the conversation's part of the window, and where.
+    fn clickable(&self) -> Vec<(egui::Id, Rect)> {
+        self.ctx.viewport(|v| {
+            let all = v.prev_pass.widgets.layers().flat_map(|(_, widgets)| widgets);
+            let mut all: Vec<_> = all.filter(|w| w.sense.senses_click() && w.interact_rect.is_positive()).map(|w| (w.id, w.interact_rect)).collect();
+            all.sort_by_key(|(id, _)| id.value());
+            all
+        })
+    }
+
+    /// A place on the words of a message in view.
+    fn words(&mut self) -> Pos2 {
+        let out = self.frame(Vec::new());
+        let words = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with("Answer ") => Some(t.pos + egui::vec2(20.0, 8.0)).filter(|at| s.clip_rect.contains(*at)),
+            _ => None,
+        });
+        words.expect("a message in view")
+    }
+
+    fn find(&mut self, query: &str) {
+        let ctx = self.ctx.clone();
+        crate::find::open(&mut self.app, &ctx);
+        self.app.state.keys.find.as_mut().unwrap().query = query.into();
+        self.rest();
+    }
+
+    /// Selects messages, with the first ones ticked.
+    fn select(&mut self) {
+        let mut selecting = crate::selecting::Selecting::default();
+        selecting.root = self.root().to_path_buf();
+        selecting.ticked = self.app.state.feed.entries().filter_map(|e| e.id.number()).take(40).collect();
+        self.app.selecting = Some(selecting);
+        self.rest();
+    }
+}
+
+/// While nothing changed, a frame looks nothing up in the conversation, reads nothing, and goes
+/// through and lays out no more of a long conversation than of a short one: whatever is open
+/// beside it, with the keyboard on the page, and with text selected in it.
+#[test]
+fn a_frame_costs_what_is_on_screen_however_long_the_conversation_is() {
+    for mode in [Mode::Beginner, Mode::Experienced] {
+        let mut most = 0;
+        for n in [60, 1500] {
+            let mut p = Page::new(n, mode);
+            // As much as a short conversation has.
+            if most == 0 {
+                most = p.app.state.feed.len();
+            }
+            let still = |p: &mut Page, case: &str| {
+                let ([part, walk, look, row, search, read], laid_out) = p.did(Vec::new());
+                assert_eq!([part, look, row, search, read], [0; 5], "{mode:?}, {n} items, {case}: parts, looks, outline rows, items searched, reads");
+                assert!(walk <= most && laid_out <= most, "{mode:?}, {n} items, {case}: {walk} parts gone through, {laid_out} items laid out");
+            };
+            for tab in [SideTab::Overview, SideTab::Checks, SideTab::Saved, SideTab::Outline] {
+                if tab != SideTab::Outline || mode == Mode::Experienced {
+                    p.app.state.side_tab = tab;
+                    p.rest();
+                    still(&mut p, &format!("{tab:?}"));
+                }
+            }
+            p.find("header");
+            still(&mut p, "finding");
+            let ctx = p.ctx.clone();
+            crate::find::close(&mut p.app, &ctx);
+            p.select();
+            still(&mut p, "selecting");
+            p.app.selecting = None;
+            p.rest();
+            ctx.memory_mut(|m| m.request_focus(crate::project_side::tab_focus_id(SideTab::Overview)));
+            p.rest();
+            assert!(ctx.memory(|m| m.focused()).is_some() || mode == Mode::Experienced, "the keyboard is on a tab of the side panel");
+            still(&mut p, "the keyboard beside the conversation");
+        }
+    }
+}
+
+/// The page back from another window: its files are read behind it, and the conversation isn't gone
+/// through again.
+#[test]
+fn coming_back_to_the_window_reads_nothing_and_builds_nothing_again() {
+    let mut p = Page::new(1500, Mode::Experienced);
+    p.app.headless = false;
+    let mut did = vec![p.did(vec![Event::WindowFocused(false), Event::WindowFocused(true)])];
+    assert!(p.app.jobs.running().next().is_some(), "what may have changed is read in the background");
+    let started = Instant::now();
+    while p.app.jobs.running().next().is_some() {
+        assert!(started.elapsed() < Duration::from_secs(60), "the reads finish");
+        std::thread::sleep(Duration::from_millis(2));
+        did.push(p.did(Vec::new()));
+    }
+    did.push(p.did(Vec::new()));
+    let long = p.app.state.feed.len();
+    for (i, ([part, walk, look, row, search, read], laid_out)) in did.into_iter().enumerate() {
+        assert_eq!([part, look, row, search, read], [0; 5], "frame {i}: parts, looks, outline rows, items searched, reads");
+        assert!(walk * 5 < long && laid_out * 5 < long, "frame {i}: {walk} parts gone through, {laid_out} of {long} items laid out");
+    }
+}
+
+/// A pane slides open and shut: no frame of it, nor the ones after it, lays out more than some of a
+/// long conversation, and once it is over all of it has the heights a fresh layout gives it.
+#[test]
+fn no_frame_of_a_slide_lays_out_the_whole_conversation() {
+    let mut p = Page::new(1500, Mode::Experienced);
+    let long = p.app.state.feed.len();
+    for open in [false, true] {
+        crate::panes::set_open(&mut p.app, crate::panes::Pane::Side, open);
+        for i in 0..90 {
+            let (_, laid_out) = p.did(Vec::new());
+            assert!(laid_out * 5 < long, "open {open}, frame {i}: {laid_out} of {long} items laid out");
+        }
+        let slid = crate::project::conversation_height(&p.app);
+        p.app.feed_heights = Default::default();
+        p.rest();
+        let fresh = crate::project::conversation_height(&p.app);
+        assert!((slid - fresh).abs() < 1.0, "open {open}: {slid} tall after the slide, {fresh} laid out afresh");
+    }
+}
+
+/// What is on screen is the same however it was gone to: with what is above it stepped over, and
+/// with all of it laid out, as on a frame that may move the keyboard. So what egui keeps by a
+/// widget's id (a hover, a press begun) stays with it.
+#[test]
+fn stepping_over_what_is_out_of_view_changes_no_widget() {
+    for mode in [Mode::Beginner, Mode::Experienced] {
+        let mut p = Page::new(300, mode);
+        p.rest();
+        let (_, few) = p.did(Vec::new());
+        let stepped = p.clickable();
+        let arrow = Event::Key { key: egui::Key::ArrowLeft, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let (_, all) = p.did(vec![arrow]);
+        assert!(few * 3 < all, "{mode:?}: {few} laid out, then all {all}");
+        assert_eq!(stepped, p.clickable(), "{mode:?}");
+    }
+}
+
+/// Text selected in a message, as a click on its words leaves it too, lays out no more than is in
+/// view, however it is scrolled.
+#[test]
+fn text_selected_in_a_message_does_not_lay_out_the_conversation() {
+    let mut p = Page::new(1500, Mode::Beginner);
+    let long = p.app.state.feed.len();
+    let selected = |p: &Page| p.ctx.plugin_opt::<egui::text_selection::LabelSelectionState>().is_some_and(|s| s.lock().has_selection());
+    let at = p.words();
+    let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    p.frame(vec![Event::PointerMoved(at)]);
+    p.frame(vec![button(at, true)]);
+    let end = at + egui::vec2(60.0, 0.0);
+    p.frame(vec![Event::PointerMoved(end)]);
+    p.frame(vec![button(end, false)]);
+    for i in 0..12 {
+        assert!(selected(&p) || i > 2, "the drag selects");
+        let (unit, phase, source) = (egui::MouseWheelUnit::Point, egui::TouchPhase::Move, egui::MouseWheelSource::Unknown);
+        // Little enough at first to keep it in view.
+        let delta = egui::vec2(0.0, if i < 3 { 4.0 } else { 900.0 });
+        let (_, laid_out) = p.did(vec![Event::MouseWheel { unit, delta, phase, source, modifiers: egui::Modifiers::NONE }]);
+        assert!(laid_out * 5 < long, "frame {i}: {laid_out} of {long} items laid out");
+    }
+}
+
+/// The message the keyboard is in keeps it when it is scrolled out of view, and is all that is laid
+/// out for it.
+#[test]
+fn the_message_with_the_keyboard_keeps_it_out_of_view() {
+    let mut p = Page::new(1500, Mode::Beginner);
+    let long = p.app.state.feed.len();
+    // Back from the prompt box, into the last message in view that takes the keyboard.
+    let back = Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::SHIFT };
+    for _ in 0..60 {
+        if p.app.outline.focused.is_some() {
+            break;
+        }
+        p.frame(vec![back.clone()]);
+        p.frame(Vec::new());
+    }
+    assert!(p.app.outline.focused.is_some(), "the keyboard is in a message");
+    p.rest();
+    let had = p.ctx.memory(|m| m.focused()).expect("the keyboard is in the conversation");
+    for i in 0..30 {
+        let (unit, phase, source) = (egui::MouseWheelUnit::Point, egui::TouchPhase::Move, egui::MouseWheelSource::Unknown);
+        let wheel = Event::MouseWheel { unit, delta: egui::vec2(0.0, 900.0), phase, source, modifiers: egui::Modifiers::NONE };
+        let (_, laid_out) = p.did(vec![Event::PointerMoved(IN_FEED), wheel]);
+        assert!(laid_out * 5 < long, "frame {i}: {laid_out} of {long} items laid out");
+    }
+    let at = p.ctx.read_response(had).expect("still drawn").rect;
+    assert!(at.top() > p.size.y, "out of view");
+    assert_eq!(p.ctx.memory(|m| m.focused()), Some(had), "it keeps the keyboard");
+}
+
+/// However the conversation changes, what is kept of it (the find bar's matches, what waits, the
+/// heights) is what the conversation as it is gives. The outline's rows have a test of their own.
+#[test]
+fn what_is_kept_follows_the_conversation() {
+    let mut p = Page::new(300, Mode::Experienced);
+    p.app.state.side_tab = SideTab::Outline;
+    p.find("header");
+    type Change = fn(&mut Feed);
+    let request = |id: &str| Request {
+        id: id.into(),
+        kind: RequestKind::Question,
+        title: "Which header?".into(),
+        detail: String::new(),
+        choices: Vec::new(),
+        allow_text: true,
+        action: None,
+        created_ms: 1,
+    };
+    p.app.state.feed.push(FeedItem::Ask { request: request("waits"), answer: None, submission: None });
+    let changes: [(&str, Change); 6] = [
+        ("a new item", |f| f.push(FeedItem::User(UserItem::Text("Another header, with many words. ".repeat(20))))),
+        ("an item edited", |f| *f.get_mut(100).unwrap() = FeedItem::User(UserItem::Text("One header more. ".repeat(60)))),
+        ("an item taken out", |f| drop(f.remove(40))),
+        ("an item put in", |f| f.insert(10, FeedItem::User(UserItem::Text("A header first".into())))),
+        ("a question answered", |f| {
+            for item in f.iter_mut() {
+                if let FeedItem::Ask { answer, .. } = item {
+                    *answer = Some("Yes".into());
+                }
+            }
+        }),
+        ("another conversation", |f| *f = conversation(80)),
+    ];
+    for (case, change) in changes {
+        change(&mut p.app.state.feed);
+        // As soon as it is drawn.
+        p.frame(Vec::new());
+        let feed = &p.app.state.feed;
+        let find = p.app.state.keys.find.as_ref().unwrap();
+        assert_eq!(find.hits, crate::find::hits(feed, "header", true), "{case}: the matches");
+        assert_eq!(p.app.known.pending.len(), crate::needs_you::pending(feed).len(), "{case}: what waits");
+        p.rest();
+        let kept = crate::project::conversation_height(&p.app);
+        p.app.feed_heights = Default::default();
+        p.rest();
+        let fresh = crate::project::conversation_height(&p.app);
+        assert!((kept - fresh).abs() < 1.0, "{case}: {kept} tall, laid out afresh {fresh}");
+    }
+}
+
+/// Prints how long frames take with a short and a long conversation, case by case.
+#[test]
+#[ignore = "a measurement: run it alone, with --nocapture"]
+fn frame_times() {
+    let only = std::env::var("FRAME_TIMES").unwrap_or_default();
+    println!("{:<34} {:>7} {:>10} {:>10}", "case", "items", "median ms", "worst ms");
+    for (name, mode) in [("simple", Mode::Beginner), ("advanced", Mode::Experienced)] {
+        for n in [50, 4500] {
+            let started = Instant::now();
+            let mut p = Page::new(n, mode);
+            let opened = started.elapsed().as_secs_f64() * 1000.0;
+            let items = p.app.state.feed.len();
+            let show = |case: &str, (median, worst): (f64, f64)| {
+                if case.contains(&only) {
+                    println!("{:<34} {items:>7} {median:>10.2} {worst:>10.2}", format!("{name}: {case}"));
+                }
+            };
+            show("open and settle (71 frames)", (opened, opened));
+            show("steady, overview", p.time(40, |_, _| Vec::new()));
+            for tab in [SideTab::Checks, SideTab::Saved, SideTab::Outline] {
+                if tab == SideTab::Outline && mode == Mode::Beginner {
+                    continue;
+                }
+                p.app.state.side_tab = tab;
+                p.rest();
+                show(&format!("steady, {tab:?} tab"), p.time(40, |_, _| Vec::new()));
+            }
+            p.app.state.side_tab = SideTab::Overview;
+            p.rest();
+            p.app.headless = false;
+            show(
+                "window focused again",
+                p.time(12, |p, i| {
+                    if i > 0 {
+                        p.wait();
+                    }
+                    vec![Event::WindowFocused(false), Event::WindowFocused(true)]
+                }),
+            );
+            p.app.headless = true;
+            p.rest();
+            show(
+                "side panel sliding",
+                p.time(40, |p, i| {
+                    if i % 20 == 0 {
+                        let open = i % 40 != 0;
+                        crate::panes::set_open(&mut p.app, crate::panes::Pane::Side, open);
+                    }
+                    Vec::new()
+                }),
+            );
+            p.rest();
+            show(
+                "window resized",
+                p.time(20, |p, i| {
+                    p.size.x = 1280.0 - 4.0 * i as f32;
+                    Vec::new()
+                }),
+            );
+            show("after the resize", p.time(20, |_, _| Vec::new()));
+            p.size.x = 1280.0;
+            p.rest();
+            show(
+                "wheel scrolling",
+                p.time(30, |_, _| {
+                    let delta = Vec2::new(0.0, 60.0);
+                    let (unit, phase, source) = (egui::MouseWheelUnit::Point, egui::TouchPhase::Move, egui::MouseWheelSource::Unknown);
+                    vec![Event::PointerMoved(IN_FEED), Event::MouseWheel { unit, delta, phase, source, modifiers: egui::Modifiers::NONE }]
+                }),
+            );
+            p.rest();
+            p.press(IN_FEED);
+            p.rest();
+            show("after a click in the feed", p.time(20, |_, _| Vec::new()));
+            let words = p.words();
+            p.press(words);
+            p.frame(Vec::new());
+            show("after a click on words", p.time(20, |_, _| Vec::new()));
+            p.press(egui::pos2(640.0, 5.0));
+            p.rest();
+            let ctx = p.ctx.clone();
+            crate::find::open(&mut p.app, &ctx);
+            p.app.state.keys.find.as_mut().unwrap().query = "header".into();
+            p.rest();
+            show("find bar open", p.time(20, |_, _| Vec::new()));
+            crate::find::close(&mut p.app, &ctx);
+            let mut selecting = crate::selecting::Selecting::default();
+            selecting.root = p.root().to_path_buf();
+            selecting.ticked = p.app.state.feed.entries().filter_map(|e| e.id.number()).take(400).collect();
+            p.app.selecting = Some(selecting);
+            p.rest();
+            show("selecting", p.time(20, |_, _| Vec::new()));
+            p.app.selecting = None;
+            p.rest();
+            ctx.memory_mut(|m| m.request_focus(crate::project_side::tab_focus_id(SideTab::Overview)));
+            p.rest();
+            show("the keyboard on a side tab", p.time(10, |_, _| Vec::new()));
+            ctx.memory_mut(|m| m.stop_text_input());
+            if let Some(id) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+            }
+            p.app.state.feed.push(FeedItem::Agent { text: "Working on it.".into(), streaming: true });
+            p.rest();
+            let mut more = |p: &mut Page, _: usize| {
+                if let Some(FeedItem::Agent { text, .. }) = p.app.state.feed.last_mut() {
+                    text.push_str(" More words.");
+                }
+                Vec::new()
+            };
+            show("a reply coming in", p.time(20, &mut more));
+            if mode == Mode::Experienced {
+                p.app.state.side_tab = SideTab::Outline;
+                p.rest();
+                show("the same, Outline tab", p.time(20, &mut more));
+                p.app.state.side_tab = SideTab::Overview;
+            }
+            // As many checks as a build of `n` items had.
+            let check = |round: usize| CheckResult::new(CheckResult::BUILD, round as u32 + 1, !round.is_multiple_of(3), "It builds and starts.");
+            if let Some(ws) = p.app.workspace.as_mut() {
+                ws.manifest.checks = (0..n / 45).map(check).collect();
+            }
+            for tab in [SideTab::Overview, SideTab::Checks] {
+                p.app.state.side_tab = tab;
+                p.rest();
+                show(&format!("{} checks, {tab:?} tab", n / 45), p.time(20, |_, _| Vec::new()));
+            }
+            ctx.enable_accesskit();
+            p.frame(Vec::new());
+            show("a screen reader attached", p.time(10, |_, _| Vec::new()));
+        }
+    }
+}
