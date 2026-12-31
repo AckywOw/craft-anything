@@ -2204,3 +2204,12 @@ be clicked there isn't in the list (`feed_layout::Keyboard::moved_to`).
 place on either side and the two ends, an arrow key only what is within three widths of the
 conversation (`Places::reach`). Compare the walk with one where everything is laid out; egui picks
 between equally near buttons at random, so compare the row and not the button.
+
+**A kept height outlived what decided it.** A folded run of work has no items to lay out, so theirs
+kept the heights of the old width, and a jump past the run, once open, landed far off. When heights
+are measured again, forget those of what isn't laid out.
+
+**A rule about laying things out once had an exception per case.** What was drawn was told from what
+is measured out of view by a mark, which the last item doesn't have: it was laid out twice, and its
+run lost the keyboard. Keep what this frame laid out by its id, ask only that, and assert it
+(`Pass::laid_out`).

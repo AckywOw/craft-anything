@@ -964,6 +964,92 @@ fn the_keyboard_walks_through_all_of_a_long_conversation() {
     }
 }
 
+impl Page {
+    /// Whether the line of the run of work that starts at item `first` is open, for its keyboard.
+    fn fold(&self, first: usize) -> egui::Id {
+        crate::project::fold_id(self.root(), &self.app.state.feed.id(first).unwrap())
+    }
+
+    /// Opens or folds that run of work, gone to first as a click on its line is made in view.
+    fn set_open(&mut self, first: usize, open: bool) {
+        self.go_to(first);
+        self.rest();
+        let fold = self.fold(first);
+        self.ctx.data_mut(|d| d.insert_temp(fold, open));
+        self.rest();
+    }
+}
+
+/// A run of work folded while the conversation gets another width has the heights of that width when
+/// it is opened again: what comes after it is where a fresh layout has it, and a jump goes there.
+#[test]
+fn a_folded_run_of_work_is_measured_again_when_it_opens() {
+    for mode in [Mode::Beginner, Mode::Experienced] {
+        for width in [NARROW, WIDE] {
+            let mut p = Page::new(60, mode);
+            p.widen(WIDE + NARROW - width, 0);
+            let first = p.message(20) + 1;
+            for i in 0..80 {
+                p.app.state.feed.insert(first, FeedItem::Step { step: Step::Build, text: format!("Step {i}: {}", "many words ".repeat(20)) });
+            }
+            let after = p.message(first);
+            p.set_open(first, true);
+            p.measured();
+            p.set_open(first, false);
+            p.widen(width, 0);
+            p.measured();
+            p.set_open(first, true);
+            p.go_to(after);
+            p.measured();
+            let (tall, there) = (crate::project::conversation_height(&p.app), p.at(after).map(|r| r.top()));
+            p.app.feed_heights = Default::default();
+            p.go_to(p.app.state.feed.len() - 1);
+            p.measured();
+            p.go_to(after);
+            p.measured();
+            let (fresh, exact) = (crate::project::conversation_height(&p.app), p.at(after).unwrap().top());
+            assert!(there.is_some_and(|y| (y - exact).abs() < 2.0), "{mode:?}, {width} wide: the message is at {there:?}, not {exact}");
+            assert!((tall - fresh).abs() < 1.0, "{mode:?}, {width} wide: {tall} tall, laid out afresh {fresh}");
+        }
+    }
+}
+
+/// Nothing in the conversation is laid out twice in a frame, seen or not: egui says so of an id used
+/// twice. Also not the run of work the conversation ends with, open, whose line keeps the keyboard.
+#[test]
+fn nothing_is_laid_out_twice_in_a_frame() {
+    for mode in [Mode::Beginner, Mode::Experienced] {
+        let mut p = Page::new(400, mode);
+        let first = p.app.state.feed.len();
+        for i in 0..4 {
+            p.app.state.feed.push(FeedItem::Step { step: Step::Build, text: format!("Step {i}: {}", "many words ".repeat(12)) });
+            // Simple mode shows only the steps.
+            if mode == Mode::Experienced {
+                p.app.state.feed.push(FeedItem::Work { tools: vec![("write_file".into(), Some(true))], notes: vec!["A note. ".repeat(20)] });
+            }
+        }
+        p.set_open(first, true);
+        let line = p.fold(first);
+        p.ctx.memory_mut(|m| m.request_focus(line));
+        p.frame(Vec::new());
+        for width in [NARROW, WIDE] {
+            p.size.x = width;
+            let mut measured = 0;
+            for i in 0..80 {
+                let out = p.frame(Vec::new());
+                measured += usize::from(crate::project::measuring(&p.app));
+                let twice = out.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().contains("use of") => Some(t.galley.text().to_owned()),
+                    _ => None,
+                });
+                assert_eq!(twice, None, "{mode:?}, {width} wide, frame {i}");
+                assert_eq!(p.ctx.memory(|m| m.focused()), Some(line), "{mode:?}, {width} wide, frame {i}: the line keeps the keyboard");
+            }
+            assert!(measured > 1, "{mode:?}: heights were measured for {measured} frames");
+        }
+    }
+}
+
 /// A message gone to right after a key moved the keyboard lands where it does otherwise, also one
 /// taller than the view.
 #[test]
