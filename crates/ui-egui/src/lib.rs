@@ -3128,6 +3128,7 @@ impl CraftApp {
     fn shortcuts(&mut self, ctx: &egui::Context) {
         panes::follow_page(self, ctx);
         selecting::follow_page(self, ctx);
+        selections::follow_page(self);
         keys::dispatch(self, ctx);
         // After the dispatcher: a two-step shortcut's Esc is its own.
         let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -3160,6 +3161,8 @@ impl CraftApp {
             } else if selecting::on(self) && !self.text_was_focused {
                 // Selecting messages stops; from the prompt box, only the box is left.
                 selecting::close(self, ctx);
+            } else if !self.text_was_focused && selections::forget_located(self) {
+                // The highlight of a saved selection's messages goes; the screen stays.
             } else if !matches!(self.state.screen, Screen::Home | Screen::Workbench) && !self.text_was_focused {
                 // Back to Home, unless Esc was meant for a text field. egui has already let go of
                 // the field's focus this frame, so ask the last one; the field keeps its text,

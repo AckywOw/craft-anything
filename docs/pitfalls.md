@@ -1639,6 +1639,12 @@ frame around it, so with that frame made transparent "Needs you" faded into the 
 dark band across the choices. Put the fill on the `Ui` with `ui_stack_info`, and look at a render
 where the content overflows.
 
+**The keyboard given back to a whole pane.** Saving a selection with the pointer alone left nothing
+to give the keyboard back to, so it went to the whole conversation, whose focus ring drew a frame
+around the middle of the window. The tests used keys, which always left a control to go back to.
+When a dialog closes, the last resort is a control (`project::focus_prompt`), not a region, and a
+test closes the dialog with the pointer alone too.
+
 ## Agent tooling
 
 **A tool that loosens what the person allows took any caller's word.** `project_approvals_set`

@@ -66,6 +66,11 @@ pub(crate) fn row_id(root: &Path, id: &FeedId) -> Id {
     Id::unique(("feed-prose", root, id)).with("actions")
 }
 
+/// Whether `id` is one of the actions under `row` ([`row_id`]).
+pub(crate) fn is_one(row: Id, id: Id) -> bool {
+    ROW.iter().any(|action| row.with(action) == id)
+}
+
 /// The id of a message's Select button, and of its checkbox while messages are being selected, so
 /// the keyboard stays with the message as one goes and the other comes.
 pub(crate) fn select_id(root: &Path, id: &FeedId) -> Id {

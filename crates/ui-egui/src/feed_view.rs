@@ -256,9 +256,10 @@ pub fn mark(who: Speaker<'_>, t: &Tokens) -> Mark {
 /// A small mark and a name over a message, on the side the message sits: the person's on the
 /// trailing edge, the builder's on the leading one. The mark is a picture whose name says what
 /// the speaker is (a person, the builder), so it is told apart by its shape and its words, not
-/// only its colour. `keep`: room kept free at the row's other end for the message's actions, which
-/// also makes it as tall as they are (0 for none). Returns where the mark and the name are.
-pub fn speaker(ui: &mut Ui, who: Speaker<'_>, keep: f32) -> Rect {
+/// only its colour. `when`: when it was said, after the name, where that is shown. `keep`: room
+/// kept free at the row's other end for the message's actions, which also makes it as tall as they
+/// are (0 for none). Returns where the mark and the name are.
+pub fn speaker(ui: &mut Ui, who: Speaker<'_>, when: Option<&str>, keep: f32) -> Rect {
     let t = Tokens::get(ui.ctx());
     let Mark { icon, name, role, tint } = mark(who, &t);
     let layout = match who {
@@ -275,11 +276,94 @@ pub fn speaker(ui: &mut Ui, who: Speaker<'_>, keep: f32) -> Rect {
         let (rect, mark) = ui.allocate_exact_size(Vec2::splat(theme::icon::MD), Sense::hover());
         icons::paint(ui, rect, icon, theme::icon::MD, tint);
         mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &role));
-        let most = (ui.available_width() - keep).max(1.0);
+        // Whole, whatever is left for the name.
+        let when = when.map(|when| widgets::label_galley(ui, when, theme::CAPTION, t.text_dim));
+        let kept = when.as_ref().map_or(0.0, |when| when.size().x + theme::space::SM);
+        let most = (ui.available_width() - keep - kept).max(1.0);
         let name = crate::tooltip::CutLabel::new(RichText::new(name).font(font).color(t.text_dim)).most(most).selectable(false);
-        rect.union(ui.add(name).rect)
+        let mut at = rect.union(ui.add(name).rect);
+        if let Some(when) = when {
+            ui.add_space(theme::space::SM - theme::space::XS);
+            at = at.union(ui.add(egui::Label::new(when).selectable(false)).rect);
+        }
+        at
     })
     .inner
+}
+
+/// How a message is laid out, in the conversation or in a window of its own.
+pub struct Look<'a> {
+    /// Under it what is kept of how the message is shown (cut or whole).
+    pub id: egui::Id,
+    /// The builder's name.
+    pub builder: &'a str,
+    /// The builder is named over it; the person always is.
+    pub named: bool,
+    /// When it was said, beside the speaker's name, where that is shown.
+    pub when: Option<&'a str>,
+    /// How wide the message's actions are (0 for none), and whether they go beside it or, in a
+    /// narrow column, on the line over it.
+    pub actions: f32,
+    pub beside: bool,
+    /// A long one of the builder's isn't cut.
+    pub whole: bool,
+    pub glossary: bool,
+    /// The colour behind it, which a cut message fades into.
+    pub page: Color32,
+}
+
+/// Where a message was drawn, for what goes beside it.
+pub struct Around<'a> {
+    /// The message itself.
+    pub over: Rect,
+    /// The top left of its actions.
+    pub at: egui::Pos2,
+    /// The middle of its first line.
+    pub line: f32,
+    pub words: &'a str,
+}
+
+/// The person's message in its bubble on the right, or the builder's on the page, under who said
+/// it; nothing for an item nobody said. `around` draws what goes beside it. True while its height
+/// is changing (folding or unfolding), so it isn't the one to remember.
+pub fn message(ui: &mut Ui, item: &FeedItem, look: &Look<'_>, around: impl FnOnce(&mut Ui, Around<'_>)) -> bool {
+    use craft_anything_engine::workspace::rounds;
+    let body = ui.text_style_height(&egui::TextStyle::Body);
+    let half = ControlSize::Small.height() / 2.0;
+    let room = if look.actions > 0.0 { look.actions + theme::space::SM } else { 0.0 };
+    match item {
+        FeedItem::User(text) => {
+            let name = speaker(ui, Speaker::You, look.when, if look.beside { 0.0 } else { room });
+            let (over, first) = chat::user_bubble_beside(ui, text.text(), false, if look.beside { look.actions } else { 0.0 });
+            let at = if look.beside { first } else { egui::pos2(name.left() - room, name.center().y - half) };
+            // What goes beside a bubble starts a point over its words.
+            around(ui, Around { over, at, line: first.y + 1.0 + body / 2.0, words: text.text() });
+            false
+        }
+        FeedItem::Agent { text, streaming } => {
+            // The line over the message that its actions are on, in a narrow column.
+            let line = if look.named {
+                let name = speaker(ui, Speaker::Builder(look.builder), look.when, if look.beside { 0.0 } else { room });
+                (!look.beside).then(|| name.center().y)
+            } else if look.beside {
+                None
+            } else {
+                let (_, line) = ui.allocate_space(Vec2::new(ui.available_width(), ControlSize::Small.height()));
+                Some(line.center().y)
+            };
+            // Without the builder's change list (R2.14), even half written as it streams.
+            let words = if *streaming { rounds::shown_streaming(text) } else { rounds::shown_reply(text) };
+            let words = words.trim();
+            let place = Place { beside: if look.beside { room } else { 0.0 }, page: look.page, whole: look.whole };
+            prose(ui, look.id, words, *streaming, look.glossary, place, |ui, over| {
+                let at = egui::pos2(over.right() - look.actions, line.map_or(over.top(), |y| y - half));
+                // A paragraph's first line stands at the foot of a row as tall as a control.
+                around(ui, Around { over, at, line: over.top() + ControlSize::Small.height() - body / 2.0, words });
+            })
+            .moving
+        }
+        _ => false,
+    }
 }
 
 /// What a builder's message is laid on.
@@ -288,6 +372,8 @@ pub struct Place {
     pub beside: f32,
     /// The colour behind it, which a cut message fades into.
     pub page: Color32,
+    /// It isn't cut however long it is, and has no "Show more".
+    pub whole: bool,
 }
 
 /// How a builder's message came out this frame.
@@ -303,7 +389,8 @@ pub struct Prose {
 /// message still arriving is never cut. `actions` draws the message's actions, given where the
 /// words are shown.
 pub fn prose(ui: &mut Ui, id: egui::Id, text: &str, streaming: bool, glossary: bool, place: Place, actions: impl FnOnce(&mut Ui, Rect)) -> Prose {
-    let Place { beside, page } = place;
+    let Place { beside, page, whole } = place;
+    let cuts = !streaming && !whole;
     let ctx = ui.ctx().clone();
     let width = ui.available_width();
     let content = (width - GUTTER - beside).max(1.0);
@@ -316,7 +403,7 @@ pub fn prose(ui: &mut Ui, id: egui::Id, text: &str, streaming: bool, glossary: b
     // The whole message's height as it was last laid out: where an unfolding one stops growing.
     let full_id = id.with("full");
     let before = ui.data(|d| d.get_temp::<f32>(full_id));
-    let cut = (!streaming && openness < 1.0).then_some(match before {
+    let cut = (cuts && openness < 1.0).then_some(match before {
         Some(full) if full > limit => limit + (full - limit) * openness,
         _ => limit,
     });
@@ -332,7 +419,7 @@ pub fn prose(ui: &mut Ui, id: egui::Id, text: &str, streaming: bool, glossary: b
     }
     let full = body.min_rect().height();
     ui.data_mut(|d| d.insert_temp(full_id, full));
-    let long = !streaming && full > limit + 0.5;
+    let long = cuts && full > limit + 0.5;
     let shown = match cut {
         Some(cut) if long => cut.min(full),
         _ => full,

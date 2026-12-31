@@ -647,7 +647,9 @@ Copy this message
 Message copied.
 Open this message in its own window
 Show in the conversation
-Show in the conversation, to change it
+Show these messages in the conversation
+Select its messages again, to change the selection
+Showing {what} from {name}
 Message
 Move the keyboard to a message first (Tab goes through its buttons).
 That works on a finished message only: move the keyboard to one of yours or the builder's.

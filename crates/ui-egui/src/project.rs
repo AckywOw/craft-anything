@@ -2080,6 +2080,10 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
             // What was painted out of view takes clicks there until a frame without it.
             crate::motion::next_frame(ui.ctx());
         }
+        // A click in the conversation is done with what was located there; scrolling isn't.
+        if ui.rect_contains_pointer(view) && ui.input(|i| i.pointer.primary_clicked()) {
+            crate::selections::forget_located(app);
+        }
         crate::widgets::focus_ring(ui, &feed_pane, view.shrink(1.0));
         crate::keys::region(app, crate::keys::Region::Feed, view);
         let below = feed_area.inner.content_size.y - offset - view.height();
@@ -2968,7 +2972,8 @@ fn draw_items(
         checks,
         beside: message_actions::beside(full),
         left: ui.cursor().min.x,
-        clip_top: view.top(),
+        located: crate::selections::located(app, ctx, &ws.root),
+        view,
         top: None,
         drawn: Vec::new(),
         pressed: None,
@@ -3122,12 +3127,15 @@ struct Pass<'a> {
     /// The column of checkboxes on the left (`crate::selecting`), and where the messages start.
     checks: &'a crate::selecting::Column,
     left: f32,
+    /// The numbers of the messages a saved selection's Show brought here, and how far in their
+    /// highlight is (`crate::selections`).
+    located: (std::collections::HashSet<u64>, f32),
+    /// What of the feed is in view.
+    view: egui::Rect,
     /// A message's actions are beside it, not over it: by the conversation's usual width, so they
     /// don't change places as the checkboxes come.
     beside: bool,
-    /// The top of the feed's view, and the first item that reaches below it: the outline's
-    /// current row.
-    clip_top: f32,
+    /// The first item that reaches below the top of the view: the outline's current row.
     top: Option<usize>,
     /// The items drawn this frame, where they are.
     drawn: Vec<(usize, egui::Rect)>,
@@ -3177,7 +3185,7 @@ impl Pass<'_> {
     /// isn't counted).
     fn mark_top(&mut self, ui: &Ui, i: usize, y0: f32) {
         let y1 = ui.cursor().min.y - chat::MESSAGE_GAP;
-        if self.top.is_none() && y1 > y0 && y1 > self.clip_top + theme::ControlSize::Small.height() {
+        if self.top.is_none() && y1 > y0 && y1 > self.view.top() + theme::ControlSize::Small.height() {
             self.top = Some(i);
         }
     }
@@ -3229,7 +3237,7 @@ impl Pass<'_> {
             let drawn = ui.push_id(("feed run", &first), |ui| {
                 ui.multiply_opacity(shown);
                 if named {
-                    feed_view::speaker(ui, feed_view::Speaker::Builder(builder), 0.0);
+                    feed_view::speaker(ui, feed_view::Speaker::Builder(builder), None, 0.0);
                 }
                 feed_view::work_row(ui, fold, &feed_view::parts(&summary), open)
             });
@@ -3334,14 +3342,19 @@ impl Pass<'_> {
         let ticked = check && id.number().is_some_and(|n| self.checks.ticked.contains(&n));
         let (checks, left) = (self.checks, self.left);
         let mut toggled = false;
-        let body = ui.text_style_height(&egui::TextStyle::Body);
-        // Behind the whole row of a ticked message: the highlight, as far in as its checkbox. A cut
-        // message fades into it, not into the page.
-        let tint = if ticked { self.t.accent_soft.gamma_multiply(self.checks.open) } else { egui::Color32::TRANSPARENT };
-        let highlight = ticked.then(|| ui.painter().add(egui::Shape::Noop));
-        let page = self.t.canvas.blend(tint);
+        // Behind its whole row: that a click there ticks it, while messages are being selected, and
+        // the highlight of a ticked one, as far in as its checkbox, or of a located one. A cut
+        // message fades into them, not into the page.
+        let located = if star.is_some() && id.number().is_some_and(|n| self.located.0.contains(&n)) { self.located.1 } else { 0.0 };
+        let hover_id = actions_id.with("row-hover");
+        let pointed = check && selecting && ui.data(|d| d.get_temp::<bool>(hover_id)).unwrap_or(false);
+        let hover = if check { crate::motion::ease(ui.ctx(), hover_id, pointed, crate::motion::Motion::Hover) } else { 0.0 };
+        let found = self.found.binary_search(&i).is_ok();
+        let washes = row_washes(&self.t, hover, if ticked { self.checks.open } else { 0.0 }, located, found);
+        let under = washes.map(|wash| (wash != egui::Color32::TRANSPARENT).then(|| (ui.painter().add(egui::Shape::Noop), wash)));
+        let page = washes.into_iter().fold(self.t.canvas, egui::Color32::blend);
         // Behind the item: a mark on one holding a find match, stronger on the match shown.
-        let backdrop = self.found.binary_search(&i).is_ok().then(|| ui.painter().add(egui::Shape::Noop));
+        let backdrop = found.then(|| ui.painter().add(egui::Shape::Noop));
         #[cfg(test)]
         ITEMS_LAID_OUT.with(|n| n.set(n.get() + 1));
         let t = self.t;
@@ -3360,51 +3373,25 @@ impl Pass<'_> {
                 }
             };
             match item {
-                FeedItem::User(text) => {
-                    let room = message_actions::width() + theme::space::SM;
-                    let (over, line, at) = if beside {
-                        feed_view::speaker(ui, feed_view::Speaker::You, 0.0);
-                        let (bubble, at) = chat::user_bubble_beside(ui, text.text(), false, message_actions::width());
-                        (bubble, at.y, at)
-                    } else {
-                        let name = feed_view::speaker(ui, feed_view::Speaker::You, room);
-                        let (bubble, at) = chat::user_bubble_beside(ui, text.text(), false, 0.0);
-                        (bubble, at.y, egui::pos2(name.left() - room, name.center().y - theme::ControlSize::Small.height() / 2.0))
+                FeedItem::User(_) | FeedItem::Agent { .. } => {
+                    let look = feed_view::Look {
+                        id: prose,
+                        builder: &self.builder,
+                        named,
+                        when: None,
+                        actions: message_actions::width(),
+                        beside,
+                        whole: false,
+                        glossary: !advanced,
+                        page,
                     };
-                    // What goes beside a bubble starts a point over its words.
-                    checkbox(ui, line + 1.0 + body / 2.0, text.text());
-                    action = message_actions::row(ui, actions_id, over, at, star, selecting);
+                    moving = feed_view::message(ui, item, &look, |ui, around| {
+                        checkbox(ui, around.line, around.words);
+                        action = message_actions::row(ui, actions_id, around.over, around.at, star, selecting);
+                    });
                 }
                 FeedItem::Step { text, .. } => chat::activity_row(ui, RichText::new(text).color(t.text_dim).size(theme::SMALL)),
                 FeedItem::Paused => chat::activity_row(ui, RichText::new(tr("Paused.")).color(t.text_dim).size(theme::SMALL)),
-                FeedItem::Agent { text, streaming } => {
-                    let room = message_actions::width() + theme::space::SM;
-                    // The line over the message that its actions are on, in a narrow column.
-                    let line = if named {
-                        let name = feed_view::speaker(ui, feed_view::Speaker::Builder(&self.builder), if beside { 0.0 } else { room });
-                        (!beside).then(|| name.center().y)
-                    } else if beside {
-                        None
-                    } else {
-                        let (_, line) = ui.allocate_space(Vec2::new(ui.available_width(), theme::ControlSize::Small.height()));
-                        Some(line.center().y)
-                    };
-                    // Without the builder's change list (R2.14), even half written as it streams.
-                    let words = if *streaming {
-                        craft_anything_engine::workspace::rounds::shown_streaming(text)
-                    } else {
-                        craft_anything_engine::workspace::rounds::shown_reply(text)
-                    };
-                    let place = feed_view::Place { beside: if beside { room } else { 0.0 }, page };
-                    let p = feed_view::prose(ui, prose, words.trim(), *streaming, !advanced, place, |ui, over| {
-                        let top = line.map_or(over.top(), |y| y - theme::ControlSize::Small.height() / 2.0);
-                        let at = egui::pos2(over.right() - message_actions::width(), top);
-                        // A paragraph's first line stands at the foot of a row as tall as a control.
-                        checkbox(ui, over.top() + theme::ControlSize::Small.height() - body / 2.0, words.trim());
-                        action = message_actions::row(ui, actions_id, over, at, star, selecting);
-                    });
-                    moving = p.moving;
-                }
                 // Tool-by-tool work is for Advanced mode; Simple mode shows the plain-words story.
                 FeedItem::Work { tools, notes } if advanced => work(ui, tools, notes, advanced, &t),
                 FeedItem::Work { .. } => {}
@@ -3470,11 +3457,41 @@ impl Pass<'_> {
         }
         let rect = drawn.response.rect;
         self.drawn.push((i, rect));
-        if let Some(idx) = highlight {
-            // The conversation's whole width, however narrow the message is; its checkbox, left of
-            // it, says that it is ticked. The gap to the next row stays clear.
-            let row = egui::Rect::from_x_y_ranges(left..=left + self.width, rect.y_range()).expand(theme::space::XS);
-            ui.painter().set(idx, egui::epaint::RectShape::filled(row, t.r_lg(), tint));
+        // The conversation's whole width, however narrow the message is; the checkbox left of a ticked
+        // one says that it is. The gap to the next row stays clear.
+        let row = egui::Rect::from_x_y_ranges(left..=left + self.width, rect.y_range()).expand(theme::space::XS);
+        for (idx, wash) in under.into_iter().flatten() {
+            ui.painter().set(idx, egui::epaint::RectShape::filled(row, t.r_lg(), wash));
+        }
+        if located > 0.0 {
+            // A bar inside its left edge, so a located message isn't told by a tint alone, nor lost
+            // where it is ticked too. Short of the row's round corners.
+            let bar = egui::Rect::from_min_size(row.left_top(), Vec2::new(LOCATED_BAR, row.height())).shrink2(Vec2::new(0.0, theme::space::SM));
+            ui.painter().rect_filled(bar, LOCATED_BAR / 2.0, t.located.gamma_multiply(located));
+        }
+        if check && selecting {
+            // The room its checkbox has beside it counts as the message too.
+            let reach = egui::Rect::from_min_max(row.min - Vec2::new(crate::selecting::Column::WIDTH, 0.0), row.max).intersect(self.view);
+            let (over, clicked) = row_pointer(ui, reach, actions_id);
+            if over {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if over != pointed {
+                // Shown on the next frame, under what is drawn there.
+                ui.data_mut(|d| d.insert_temp(hover_id, over));
+                crate::motion::next_frame(ui.ctx());
+            }
+            if clicked && !toggled {
+                toggled = true;
+                // A click on words puts egui's text cursor there: a later Shift+click would select
+                // the text from there to it. A second click still selects its word.
+                if ui
+                    .input(|i| !i.pointer.button_double_clicked(egui::PointerButton::Primary) && !i.pointer.button_triple_clicked(egui::PointerButton::Primary))
+                    && let Some(text) = ui.ctx().plugin_opt::<egui::text_selection::LabelSelectionState>()
+                {
+                    text.lock().clear_selection();
+                }
+            }
         }
         if toggled {
             self.pressed = Some((id.clone(), Pressed::Select { range: ui.input(|i| i.modifiers.shift) }));
@@ -3508,7 +3525,7 @@ impl Pass<'_> {
         }
         if let Some(idx) = backdrop {
             let rect = drawn.response.rect.expand2(Vec2::new(theme::space::XS, theme::space::XXS));
-            let fill = match_fill(&t, target, ticked);
+            let fill = match_fill(&t, target, ticked || located > 0.0);
             let shape: egui::Shape = if target {
                 egui::epaint::RectShape::new(rect, t.radius_sm, fill, egui::Stroke::new(1.5, t.accent_ink), egui::StrokeKind::Outside).into()
             } else {
@@ -3532,10 +3549,39 @@ impl Pass<'_> {
     }
 }
 
-/// What a message holding a find match is filled with; `shown`: the match the find bar is on. A
-/// ticked message has the wash already: with another over it, its quieter words wouldn't read.
-pub(crate) fn match_fill(t: &Tokens, shown: bool, ticked: bool) -> egui::Color32 {
-    match (ticked, shown) {
+/// How wide the bar on a located message is.
+const LOCATED_BAR: f32 = 3.0;
+
+/// What is under a message's whole row, one over the other: that it is `hover`ed while a press on it
+/// ticks it, and the wash of a `ticked` one or a `located` one, each as far in as said. Only one
+/// wash, or its quieter words wouldn't read: a message that is both has the bar of a located one.
+pub(crate) fn row_washes(t: &Tokens, hover: f32, ticked: f32, located: f32, found: bool) -> [egui::Color32; 2] {
+    let wash = if ticked > 0.0 { t.accent_soft.gamma_multiply(ticked) } else { t.located_soft.gamma_multiply(located) };
+    // Weaker under another wash (`found`: that of a find match), or the words on both wouldn't read.
+    let strength = if ticked > 0.0 || located > 0.0 || found { 0.03 } else { 0.07 };
+    [t.text.gamma_multiply(strength * hover), wash]
+}
+
+/// What the pointer does on a message's `row` while messages are being selected: whether it points
+/// at it, and whether it clicked it. Its words and the room around them count, also the words
+/// that can be selected by dragging over them; the controls on it (`actions`, and whatever takes
+/// the keyboard: Show more, the checkbox) keep their own click.
+fn row_pointer(ui: &Ui, row: egui::Rect, actions: egui::Id) -> (bool, bool) {
+    if !ui.rect_contains_pointer(row) || ui.input(|i| i.pointer.is_decidedly_dragging()) {
+        return (false, false);
+    }
+    let ctx = ui.ctx();
+    let control =
+        |id: egui::Id| message_actions::is_one(actions, id) || ctx.read_response(id).is_some_and(|r| r.sense.senses_click() && r.sense.is_focusable());
+    let (clicked, under) = ctx.interaction_snapshot(|s| (s.clicked, s.contains_pointer.iter().copied().collect::<Vec<_>>()));
+    (!under.into_iter().any(control), ui.input(|i| i.pointer.primary_clicked()) && !clicked.is_some_and(control))
+}
+
+/// What a message holding a find match is filled with; `shown`: the match the find bar is on. One
+/// with a wash across its row already (`washed`: ticked or located) gets no other: its quieter words
+/// wouldn't read.
+pub(crate) fn match_fill(t: &Tokens, shown: bool, washed: bool) -> egui::Color32 {
+    match (washed, shown) {
         (true, _) => egui::Color32::TRANSPARENT,
         (false, true) => t.accent_soft,
         (false, false) => t.accent_soft.gamma_multiply(0.45),
