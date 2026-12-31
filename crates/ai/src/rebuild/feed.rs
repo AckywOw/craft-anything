@@ -35,13 +35,13 @@ pub fn apply(feed: &mut Feed, e: &RunEvent) {
             }
         }
         RunEvent::Agent(AgentEvent::ToolFinished { tool, ok, .. }) => {
-            for item in feed.iter_mut().rev() {
-                if let FeedItem::Work { tools, .. } = item
-                    && let Some(slot) = tools.iter_mut().rev().find(|(t, done)| t == tool && done.is_none())
-                {
-                    slot.1 = Some(*ok);
-                    break;
-                }
+            // Looked for without taking any of them to change: each item given out counts as changed.
+            let open = |(t, done): &(String, Option<bool>)| t == tool && done.is_none();
+            let row = feed.iter().rposition(|i| matches!(i, FeedItem::Work { tools, .. } if tools.iter().any(open)));
+            if let Some(FeedItem::Work { tools, .. }) = row.and_then(|at| feed.get_mut(at))
+                && let Some(slot) = tools.iter_mut().rfind(|slot| open(slot))
+            {
+                slot.1 = Some(*ok);
             }
         }
         RunEvent::Agent(AgentEvent::Status { text }) => match feed.last_mut() {
@@ -76,11 +76,11 @@ pub fn apply(feed: &mut Feed, e: &RunEvent) {
             end_stream(feed);
             // #504: a run that ends with steps still open marks them stopped on the plan card,
             // instead of leaving them "Doing"; a later run's checklist updates the list again.
-            if let Some(FeedItem::Plan(steps)) = feed.iter_mut().rev().find(|i| matches!(i, FeedItem::Plan(_))) {
-                for step in steps {
-                    if step.status == PlanStatus::Doing {
-                        step.status = PlanStatus::Stopped;
-                    }
+            let plan = feed.iter().rposition(|i| matches!(i, FeedItem::Plan(_)));
+            let open = plan.filter(|at| matches!(&feed[*at], FeedItem::Plan(steps) if steps.iter().any(|s| s.status == PlanStatus::Doing)));
+            if let Some(FeedItem::Plan(steps)) = open.and_then(|at| feed.get_mut(at)) {
+                for step in steps.iter_mut().filter(|s| s.status == PlanStatus::Doing) {
+                    step.status = PlanStatus::Stopped;
                 }
             }
             // An agent error already explains itself; don't say it twice.
@@ -242,7 +242,8 @@ impl FeedLog {
                 let saved = load(&ws);
                 for entry in saved.entries() {
                     let FeedItem::Ask { request, submission: Some(_), .. } = entry.item else { continue };
-                    if let Some(local) = self.feed.iter_mut().find(|item| matches!(item, FeedItem::Ask { request: local, .. } if local.id == request.id)) {
+                    let row = self.feed.iter().position(|item| matches!(item, FeedItem::Ask { request: local, .. } if local.id == request.id));
+                    if let Some(local) = row.and_then(|at| self.feed.get_mut(at)) {
                         *local = entry.item.clone();
                     } else {
                         let end = self.feed.len();
@@ -289,6 +290,37 @@ impl FeedLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A change to one item leaves what is before it unchanged for whoever keeps something made from
+    /// the feed, and an event that changes nothing leaves all of it.
+    #[test]
+    fn an_event_changes_only_the_item_it_is_about() {
+        let work = |tool: &str, done| FeedItem::Work { tools: vec![(tool.into(), done)], notes: Vec::new() };
+        let step = |status| PlanStep { text: "a".into(), doing: "a".into(), status };
+        let mut feed: Feed = (0..50).map(|n| FeedItem::Step { step: Step::Build, text: n.to_string() }).collect();
+        feed.insert(5, FeedItem::Plan(vec![step(PlanStatus::Doing)]));
+        feed.push(work("Read", None));
+        feed.push(work("Read", Some(true)));
+        let read = feed.len() - 2;
+        let ends = |tool: &str| {
+            RunEvent::Agent(AgentEvent::ToolFinished { call_id: "c".into(), tool: tool.into(), ok: true, summary: String::new(), evidence_id: None })
+        };
+
+        let then = feed.stamp();
+        apply(&mut feed, &ends("TodoWrite"));
+        assert_eq!(feed.unchanged_since(then), feed.len(), "a checklist's call has no row of its own");
+        apply(&mut feed, &ends("Read"));
+        assert_eq!(feed[read], work("Read", Some(true)));
+        assert_eq!(feed.unchanged_since(then), read, "only the call's own row changed");
+
+        let then = feed.stamp();
+        apply(&mut feed, &RunEvent::Agent(AgentEvent::PlanUpdated { steps: vec![step(PlanStatus::Done)] }));
+        assert_eq!(feed.unchanged_since(then), 5, "the checklist");
+
+        let (then, end) = (feed.stamp(), feed.len());
+        apply(&mut feed, &RunEvent::Finished { ok: true, message: String::new(), paused: false });
+        assert!(feed.unchanged_since(then) >= end - 1, "no step was open: only the last row can have changed");
+    }
 
     /// A failed "always" notice is saved for the next read; the live run's snapshot is not
     /// refreshed, but its later event stays and the notice survives the next save.
