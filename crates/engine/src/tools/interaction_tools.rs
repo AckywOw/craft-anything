@@ -14,6 +14,7 @@
 //! person or answered with "decide yourself", as the project chooses (`Manifest::questions`), else the app (`Settings::questions`,
 //! which follows Auto mode until the person picks).
 
+use super::known_command::deletes_nothing_outside;
 use crate::inbox::{Inbox, InboxDir, RequestKind};
 use crate::tool::{Ctx, Effects, Requires, ToolOutput, ToolSpec, Toolset, parse_params, schema_of};
 use crate::workspace::{ActionKind, Approval, Questions, Workspace};
@@ -501,9 +502,9 @@ fn approve_with_from(approval: ApprovalRequest<'_>, cancelled: &dyn Fn() -> bool
     match outcome_from(ws.as_ref(), auto_mode, tool, input, from) {
         Outcome::Allow => Ok(Ok(())),
         Outcome::Refuse(why) => Ok(Err(why)),
-        Outcome::RefuseKind { why, kind } => {
+        Outcome::RefuseKind { why, kind, chosen } => {
             if let Some(inbox) = inbox {
-                crate::inbox::Activity::approval_refused(inbox.dir(), kind);
+                crate::inbox::Activity::approval_refused(inbox.dir(), kind, chosen);
             }
             Ok(Err(why))
         }
@@ -533,6 +534,8 @@ enum Outcome {
     RefuseKind {
         why: String,
         kind: ActionKind,
+        /// The project chose this; otherwise it is Auto mode's default.
+        chosen: bool,
     },
     /// A card for the person, and what "always for this project" on it keeps.
     Ask {
@@ -569,7 +572,7 @@ fn outcome_from(ws: Option<&Workspace>, auto_mode: bool, tool: &str, input: &Val
     }
     match approval {
         Approval::Allow => Outcome::Allow,
-        Approval::Refuse => Outcome::RefuseKind { why: refusal(kind, chosen.is_some()), kind },
+        Approval::Refuse => Outcome::RefuseKind { why: refusal(kind, chosen.is_some()), kind, chosen: chosen.is_some() },
         Approval::Ask => Outcome::Ask { title, remember: if remembers_actions(kind) { Remember::Action(action) } else { Remember::Kind(kind) } },
     }
 }
@@ -1740,7 +1743,9 @@ fn kinds_of_from(ws: Option<&Workspace>, tool: &str, input: &Value, from: Option
     // The agent's Bash is a POSIX shell on Windows too; a shell that may be either is read both ways.
     let escapes = cfg!(not(windows)) || matches!(CommandShell::of_tool(tool), Some(CommandShell::Posix | CommandShell::Unknown));
     let powershell = tool == "PowerShell";
-    if spells_a_delete(command, powershell) && deletes_outside(command, ws, from, escapes, powershell) {
+    // Only a command known to run in a POSIX shell can be read whole and found harmless.
+    let harmless = || CommandShell::of_tool(tool) == Some(CommandShell::Posix) && ws.is_some_and(|w| deletes_nothing_outside(command, &w.root, from));
+    if spells_a_delete(command, powershell) && deletes_outside(command, ws, from, escapes, powershell) && !harmless() {
         kinds.push(ActionKind::DeleteOutside);
     }
     if kinds.is_empty() {
@@ -1835,7 +1840,7 @@ fn names_records(c: &str, ws: Option<&Workspace>) -> bool {
 /// Programs that only read the files they're given and write nothing but their output, with no
 /// option that writes a file or starts another program (so not `sed`, `awk`, `sort`, `tee`, `xxd`,
 /// `rg` or `file`). `cd` only moves the shell.
-const READS_ONLY: &[&str] = &[
+pub(super) const READS_ONLY: &[&str] = &[
     "cat",
     "head",
     "tail",
@@ -2835,7 +2840,7 @@ fn cmd_glued_cd(command: &str) -> bool {
 
 /// Whether a Windows path has a component with a trailing dot or space: Windows drops those when
 /// it opens the path, so `cd ...` or `cd ".. "` can land somewhere other than the text says.
-fn windows_normalizes(path: &str) -> bool {
+pub(super) fn windows_normalizes(path: &str) -> bool {
     path.split(['/', '\\']).any(|part| !part.is_empty() && part != "." && part != ".." && (part.ends_with('.') || part.ends_with(' ')))
 }
 
@@ -3173,7 +3178,8 @@ fn deletes_outside(command: &str, ws: Option<&Workspace>, from: Option<&Path>, e
 /// Whether a command's delete operands reach outside, from the folder it will run in. Used again
 /// immediately before a build command runs.
 pub(crate) fn command_deletes_outside(command: &str, ws: &Workspace, from: &Path) -> bool {
-    deletes_outside(command, Some(ws), Some(from), CommandShell::for_build_commands() == CommandShell::Posix, false)
+    let posix = CommandShell::for_build_commands() == CommandShell::Posix;
+    deletes_outside(command, Some(ws), Some(from), posix, false) && !(posix && deletes_nothing_outside(command, &ws.root, Some(from)))
 }
 
 /// A shell word and whether any part of it was quoted, so a quoted `&&` stays an argument
@@ -4330,9 +4336,27 @@ mod tests {
         let lines = crate::inbox::activity(&inbox);
         assert_eq!(lines.len(), 1);
         assert!(lines[0].1.contains("/approvals publish ask"));
+        assert!(lines[0].1.contains("Auto mode refuses"), "says why: {}", lines[0].1);
         assert!(Inbox::new(&inbox).pending().is_empty());
         crate::inbox::clear_activity(&inbox);
         assert!(crate::inbox::activity(&inbox).is_empty());
+    }
+
+    #[test]
+    fn a_refusal_the_person_chose_is_not_blamed_on_auto_mode() {
+        let (_directory, mut workspace) = ws();
+        let inbox = workspace.inbox_dir();
+        workspace
+            .set_person(|m| {
+                m.approvals.insert(ActionKind::Publish, Approval::Refuse);
+            })
+            .unwrap();
+        let input = json!({"command": "git push origin main"});
+        for auto_mode in [true, false] {
+            assert!(approve_with(Some(Inbox::new(&inbox)), auto_mode, false, "Bash", &input, &|| false, &mut || {}).unwrap().is_err());
+            let (_, line) = crate::inbox::activity(&inbox).remove(0);
+            assert!(!line.contains("Auto mode") && line.contains("/approvals publish ask"), "{line}");
+        }
     }
 
     #[test]
@@ -5411,6 +5435,98 @@ mod tests {
             ("Bash", "cat craft.json | tee craft.json"),
         ] {
             assert!(kinds(tool, cmd).contains(&ActionKind::System), "{tool}: {cmd}");
+        }
+    }
+
+    /// A project in a folder with a space in its name, and the builder's command that compared two
+    /// dependency trees there by stashing its own work.
+    fn stash_compare() -> (tempfile::TempDir, Workspace, String) {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("Craft Anything/similar to others");
+        let w = Workspace::create_at(&root, "Similar", "x", TargetRef::None, None).unwrap();
+        std::fs::create_dir_all(root.join("app/.worktrees/facade")).unwrap();
+        std::fs::write(root.join("app/.worktrees/facade/.git"), "gitdir: ../../.git/worktrees/facade").unwrap();
+        let facade = root.join("app/.worktrees/facade").display().to_string().replace('\\', "/");
+        let command = format!("cd \"{facade}\" && ")
+            + r#"tree() { cargo tree --workspace -e normal,build --target all -f '{p} {f}' --prefix none 2>/dev/null | sed 's/ (\*)//; s/ (proc-macro)//' | grep -v "^anicraft" | sort -u; }; tree > ../../target/after.txt; git stash push -q -m "facade-compare-$$" && tree > ../../target/before.txt; S=$(git stash list --format='%H %gs' | grep "facade-compare-$$" | cut -d' ' -f1); git stash apply -q "$S" && git stash drop -q "$(git stash list --format='%gd %gs' | grep "facade-compare-$$" | cut -d' ' -f1)"; git diff --stat | tail -1; echo "before: $(cut -d' ' -f1-2 ../../target/before.txt | sort -u | wc -l) packages; after: $(cut -d' ' -f1-2 ../../target/after.txt | sort -u | wc -l)"; diff <(cut -d' ' -f1-2 ../../target/before.txt | sort -u) <(cut -d' ' -f1-2 ../../target/after.txt | sort -u); echo "-""#;
+        (d, w, command)
+    }
+
+    /// `S=$(git …)` beside the full path a command starts from was refused as a delete: an
+    /// expansion where a program goes may be any program. A command read whole, every program in it
+    /// known, is let through; the same command with one thing changed that isn't known is not.
+    #[test]
+    fn a_command_known_whole_is_no_delete_and_its_neighbours_still_are() {
+        let (_d, w, command) = stash_compare();
+        let kinds = |tool: &str, cmd: &str| kinds_of(Some(&w), tool, &json!({"command": cmd}));
+        assert_eq!(kinds("Bash", &command), vec![ActionKind::Commands]);
+        assert!(kinds("Shell", &command).contains(&ActionKind::DeleteOutside), "a shell that may be cmd");
+        let outside = std::env::temp_dir().parent().unwrap().display().to_string().replace('\\', "/");
+        let facade = w.app_dir().join(".worktrees/facade").display().to_string().replace('\\', "/");
+        let stashed = r#"git stash apply -q "$S""#;
+        let looked_up = "git stash list --format='%H %gs'";
+        for (from, to) in [
+            // What was looked up is handed to a delete, or run.
+            (stashed, r#"rm -rf "$S""#),
+            (stashed, r#""$S" -rf ~"#),
+            (stashed, r#"$S"#),
+            (stashed, r#"eval "$S""#),
+            (stashed, r#"bash -c "$S""#),
+            (stashed, r#"xargs "$S""#),
+            (stashed, r#"env "$S""#),
+            (stashed, r#"find .. "$S""#),
+            (stashed, r#"sort "$S" x"#),
+            (stashed, r#"sed "$S" x"#),
+            (stashed, r#"git "$S""#),
+            (stashed, r#"git stash "$S""#),
+            (stashed, r#"git -c "$S" status"#),
+            (stashed, r#"git diff "$S""#),
+            (stashed, "$(echo r)m -rf ~"),
+            (stashed, "`echo r`m -rf ~"),
+            (stashed, r#"echo "$($S -rf ~)""#),
+            (stashed, "echo <($S -rf ~)"),
+            (stashed, "git stash list | xargs r''m -rf"),
+            (stashed, "git stash list | xargs $S"),
+            (stashed, "git stash list | sh"),
+            (stashed, "find ~ -delete"),
+            (stashed, "git clean -fdx ../../.."),
+            (stashed, "git -C ~ clean -fdx"),
+            (stashed, "cd ~ && git clean -fdx"),
+            (stashed, "cd ../../../.. && git stash apply \"$S\""),
+            (stashed, "python wipe.py"),
+            (stashed, "./app/run.sh"),
+            // The programs it knows, made to run or write something else.
+            (stashed, "echo x | sed 's/x/r''m/e'"),
+            (stashed, "echo x | sed 's/a/b/;w ../../../../x'"),
+            (stashed, "sort -o ../../../../x x"),
+            (stashed, "sort --compress-program=x x"),
+            (stashed, "git diff --output=../../../../x"),
+            (stashed, "git diff --ext-diff"),
+            (stashed, "echo x > .git/config"),
+            (stashed, "echo x > ../../../../x"),
+            (stashed, "cargo run"),
+            (stashed, "cargo --config x tree"),
+            (stashed, "git() { $S; }"),
+            (stashed, "f() { \"$@\"; }; f \"$S\""),
+            (stashed, "git stash apply \"$S\" & $S"),
+            // The value comes from something else, or names what a program reads.
+            (looked_up, "printf '-del%s'"),
+            (looked_up, "$X"),
+            (looked_up, "git stash list | bash"),
+            ("S=$(", "PATH=$("),
+            ("S=$(", "path=$("),
+            ("S=$(", "GIT_EXTERNAL_DIFF=$("),
+            ("S=$(", "S=/x S=$("),
+            // It starts outside the project, or where git finds a repository around it.
+            (facade.as_str(), outside.as_str()),
+            ("/app/.worktrees/facade", "/app/.worktrees"),
+        ] {
+            let neighbour = command.replace(from, to);
+            assert_ne!(neighbour, command, "{from}");
+            assert!(kinds("Bash", &neighbour).contains(&ActionKind::DeleteOutside), "{from} -> {to}");
+        }
+        for tail in ["; $S /x", "\nrm -rf ~", " # '", "; cat <<E\nx\nE\n$S ~", " \\", " &", " 2>&1x", "; (", "; echo \"x"] {
+            assert!(kinds("Bash", &format!("{command}{tail}")).contains(&ActionKind::DeleteOutside), "{tail}");
         }
     }
 

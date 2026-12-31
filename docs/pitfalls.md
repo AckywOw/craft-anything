@@ -1374,6 +1374,14 @@ spaces, a link swapped before a `cd`, ordinary separator deletes, a shell name a
 unexpanded `$VAR`/`%VAR%` target, a `CDPATH` assignment, an attached `&`, a grouped command, a
 relative delete after each mover, and each spelling of `cd` and of the delete command.
 
+**A guard's suspicion loosened one spelling at a time.** `S=$(git stash list …)` after a `cd` to a
+full path was refused as a delete, the third false refusal in this check. Excusing the assignment in
+the rule that fired would also have let through what only that rule was catching beside it
+(`S=$(…); bash -c "$S" /home/x`). Leave the suspicious rules as they are and prove the command
+harmless instead: `tools/known_command.rs` reads it whole and gives up at any program, option or
+syntax it doesn't know. To let another command through, teach it that program, and test the same
+command with one thing changed for each way the program could delete, run or write something.
+
 **A lexical check on an untrusted path.** The asset tools checked a builder's `save_as` (and a
 picture to read) only with `resolve` and `inside`, which compare text: a link inside app/ led out
 of it, `Reference/x.png` reached the project's `reference/` on macOS and Windows, and Windows reads
