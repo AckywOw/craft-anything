@@ -3145,7 +3145,7 @@ fn draw_items(
         goto: goto.or(again),
         focus: goto.is_some(),
         went: false,
-        fresh: std::collections::HashSet::new(),
+        fresh: HashMap::new(),
         again: false,
         stars,
         checks,
@@ -3413,9 +3413,10 @@ struct Pass<'a> {
     went: bool,
     /// The keyboard goes to it: not when it is only still on its way into view ([`Aim`]).
     focus: bool,
-    /// The heights got this frame, by their keys; and that the rest are measured now, out of view
-    /// ([`measure_again`]), so these aren't laid out again.
-    fresh: std::collections::HashSet<(FeedId, bool)>,
+    /// How tall each part laid out this frame is, by its key: none is laid out a second time, also
+    /// not while the rest are measured, out of view (`again`, [`measure_again`]). It would take the
+    /// place, and the keyboard, of the one the person sees.
+    fresh: HashMap<(FeedId, bool), f32>,
     again: bool,
     /// The starred messages' numbers.
     stars: Arc<std::collections::HashSet<u64>>,
@@ -3496,16 +3497,27 @@ impl Pass<'_> {
     /// false when it has to be drawn. Either way it takes one of the page's own ids.
     fn skip(&mut self, ui: &mut Ui, i: usize, key: &(FeedId, bool), mark: Option<SizeMark>) -> bool {
         self.ids += 1;
-        let needed = if self.again { !self.fresh.contains(key) } else { self.needs.has(i) };
-        let Some((_, h)) = self.heights.get(key).copied().filter(|(m, _)| !needed && mark == Some(*m)) else { return false };
-        let size = Vec2::new(self.width, h);
-        if ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size)) {
-            return false;
-        }
+        let size = if self.again {
+            let Some(h) = self.fresh.get(key) else { return false };
+            Vec2::new(self.width, *h)
+        } else {
+            let known = self.heights.get(key).filter(|(m, _)| !self.needs.has(i) && mark == Some(*m));
+            let Some(size) = known.map(|(_, h)| Vec2::new(self.width, *h)) else { return false };
+            if ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size)) {
+                return false;
+            }
+            size
+        };
         // One id, as drawing it takes.
         ui.allocate_space(size);
         ui.add_space(chat::MESSAGE_GAP);
         true
+    }
+
+    /// The part keyed `key` was laid out, `height` tall.
+    fn laid_out(&mut self, key: &(FeedId, bool), height: f32) {
+        let before = self.fresh.insert(key.clone(), height);
+        debug_assert!(before.is_none(), "{key:?} is laid out twice in a frame");
     }
 
     /// The line a run of finished work folds into, and under it, while it's open, the run's items
@@ -3556,9 +3568,10 @@ impl Pass<'_> {
                 self.went = true;
             }
             self.drawn.push((run.start, drawn.response.rect));
-            self.fresh.insert(key.clone());
+            let height = drawn.response.rect.height();
+            self.laid_out(&key, height);
             if let Some(m) = mark {
-                self.heights.insert(key, (m, drawn.response.rect.height()));
+                self.heights.insert(key, (m, height));
             }
             ui.add_space(chat::MESSAGE_GAP);
         }
@@ -3567,6 +3580,12 @@ impl Pass<'_> {
         let openness = crate::motion::ease(&ctx, fold.with("openness"), open, crate::motion::Motion::Fold);
         self.restless |= openness != f32::from(u8::from(open));
         if openness <= 0.0 {
+            if self.again || self.needs.whole {
+                // Every height is that of the width there is now, but for these: they aren't laid out.
+                for id in run.filter_map(|i| items.id(i)) {
+                    self.heights.remove(&(id, false));
+                }
+            }
             return;
         }
         // The open run's height, where an opening one stops and a folding one starts.
@@ -3765,7 +3784,7 @@ impl Pass<'_> {
         });
         // A message folding or unfolding is between heights: neither is the one to remember.
         self.restless |= moving;
-        self.fresh.insert(key.clone());
+        self.laid_out(&key, drawn.response.rect.height());
         match size_mark(item, shown).filter(|_| !moving) {
             Some(m) => self.heights.insert(key, (m, drawn.response.rect.height())),
             None => self.heights.remove(&key),

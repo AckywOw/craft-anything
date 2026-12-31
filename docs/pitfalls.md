@@ -2185,3 +2185,12 @@ first that what the test changes did change.
 **A cost was paid for something the library didn't do.** The whole conversation was laid out to keep a
 text selection that is scrolled out of view, and egui drops that selection all the same: a label out
 of view never reaches its selection code. Test that a costly special case does what it is for.
+
+**A kept height outlived what decided it.** A folded run of work has no items to lay out, so theirs
+kept the heights of the old width, and a jump past the run, once open, landed far off. When heights
+are measured again, forget those of what isn't laid out.
+
+**A rule about laying things out once had an exception per case.** What was drawn was told from what
+is measured out of view by a mark, which the last item doesn't have: it was laid out twice, and its
+run lost the keyboard. Keep what this frame laid out by its id, ask only that, and assert it
+(`Pass::laid_out`).
