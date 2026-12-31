@@ -60,8 +60,6 @@ pub mod application_tools;
 pub mod apple_tools;
 pub mod artifact_tools;
 pub mod js_tools;
-// Shell commands known to delete nothing outside the project, for the approval policy.
-mod known_command;
 // .NET assemblies (built-in ECMA-335 reader).
 pub mod managed_tools;
 pub mod web_tools;

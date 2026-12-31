@@ -1374,18 +1374,13 @@ spaces, a link swapped before a `cd`, ordinary separator deletes, a shell name a
 unexpanded `$VAR`/`%VAR%` target, a `CDPATH` assignment, an attached `&`, a grouped command, a
 relative delete after each mover, and each spelling of `cd` and of the delete command.
 
-**A guard's suspicion loosened one spelling at a time.** `S=$(git stash list …)` after a `cd` to a
-full path was refused as a delete, the third false refusal in this check. Excusing the assignment in
-the rule that fired would also have let through what only that rule was catching beside it
-(`S=$(…); bash -c "$S" /home/x`). Leave the suspicious rules as they are and prove the command
-harmless instead: `tools/known_command.rs` reads it whole and gives up at any program, option or
-syntax it doesn't know. To let another command through, teach it that program, and test the same
-command with one thing changed for each way the program could delete, run or write something.
-A reader that tracks shell state must only record what the shell is certain to have done: the first
-version took a function as defined wherever it was written, so `echo $(rm() { …; }); rm -rf /x` passed,
-though the subshell's `rm` was gone by then. The same goes for a definition in a pipeline, after `&&`
-or `||`, or under a name the shell reads itself (`time`). And list the options that are allowed:
-the list of refused ones missed `cargo tree --manifest-path`.
+**Teaching the delete guard an exception.** The guard sometimes refuses a harmless shell command.
+Proving such a command harmless by reading it whole, with only known programs and options, was tried
+and withdrawn (#3466): each review found another way a "known" command ran something nobody had
+checked. The reader counted on something the shell might not have done, a file the command wrote was
+then run by a program it allowed, or a path led somewhere else for the shell than for the reader.
+Answer a false refusal in this guard by telling the person why it was refused and letting them choose
+Ask, not by teaching the guard an exception.
 
 **A lexical check on an untrusted path.** The asset tools checked a builder's `save_as` (and a
 picture to read) only with `resolve` and `inside`, which compare text: a link inside app/ led out
