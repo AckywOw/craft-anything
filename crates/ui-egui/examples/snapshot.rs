@@ -1878,9 +1878,16 @@ fn outline_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn 
         /// The column of checkboxes half way in.
         Midway,
         Name,
+        /// The pointer on the words of a message that isn't ticked.
+        Hover,
+        /// Just saved, with the pointer alone.
+        Saved,
         Tab,
         Open,
-        Show,
+        /// A saved selection's messages shown in the conversation.
+        Locate,
+        /// Its messages ticked again.
+        Change,
     }
     for (name, width, height, mode, act, zoom) in [
         ("zz-selecting", w, h, Mode::Beginner, Pick::Tick, 1.0),
@@ -1894,7 +1901,11 @@ fn outline_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn 
         ("zz-selections-200", 760.0, 520.0, Mode::Experienced, Pick::Tab, 2.0),
         ("zz-selection-window", w, h, Mode::Beginner, Pick::Open, 1.0),
         ("zz-selection-window-200", 760.0, 520.0, Mode::Beginner, Pick::Open, 2.0),
-        ("zz-selection-shown", w, h, Mode::Beginner, Pick::Show, 1.0),
+        ("zz-selecting-hover", w, h, Mode::Beginner, Pick::Hover, 1.0),
+        ("zz-selection-saved", w, h, Mode::Beginner, Pick::Saved, 1.0),
+        ("zz-selection-located", w, h, Mode::Beginner, Pick::Locate, 1.0),
+        ("zz-selection-located-200", 760.0, 520.0, Mode::Beginner, Pick::Locate, 2.0),
+        ("zz-selection-shown", w, h, Mode::Beginner, Pick::Change, 1.0),
     ] {
         if !want(name) {
             continue;
@@ -1912,7 +1923,7 @@ fn outline_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn 
             .filter(|e| matches!(e.item, FeedItem::User(_) | FeedItem::Agent { .. }))
             .filter_map(|e| e.id.number())
             .collect();
-        if !matches!(act, Pick::Tick | Pick::Midway | Pick::Name) {
+        if !matches!(act, Pick::Tick | Pick::Midway | Pick::Name | Pick::Hover | Pick::Saved) {
             use craft_anything_engine::workspace::{follow_ups::AddedBy, selections};
             let picked = |at: &[usize]| at.iter().filter_map(|i| messages.get(*i).copied()).collect::<Vec<_>>();
             for (words, at, by) in [
@@ -1944,6 +1955,31 @@ fn outline_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn 
                 let now = harness.ctx.input(|i| i.time);
                 harness.input_mut().time = Some(now + f64::from(craft_anything_ui_egui::motion::Motion::Pane.secs()) / 2.0);
                 harness.step();
+                return;
+            }
+            if act == Pick::Hover || act == Pick::Saved {
+                let feed = harness.get_by_role_and_label(Role::Group, "Conversation").rect();
+                let in_view = |n: &egui_kittest::Node<'_>| feed.contains(n.rect().center());
+                if let Some(select) = harness.query_all_by_role_and_label(Role::Button, "Select this message").rfind(in_view) {
+                    select.click();
+                }
+                settle(harness);
+                if act == Pick::Hover {
+                    let named = |l: String| l.starts_with("Select: ");
+                    let boxes = harness.query_all_by(|n| n.role() == Role::CheckBox && n.label().is_some_and(named));
+                    let at = boxes.map(|n| n.rect()).filter(|r| feed.contains(r.center())).rev().nth(1);
+                    if let Some(at) = at {
+                        harness.hover_at(at.center() + egui::vec2(80.0, 0.0));
+                    }
+                } else {
+                    for name in ["Save selection…", "Save"] {
+                        if let Some(button) = harness.query_by_role_and_label(Role::Button, name) {
+                            button.click();
+                        }
+                        settle(harness);
+                    }
+                }
+                settle(harness);
                 return;
             }
             if act == Pick::Tick || act == Pick::Name {
@@ -1985,7 +2021,8 @@ fn outline_scenes(out: &std::path::Path, w: f32, h: f32, scale: f32, want: &dyn 
             }
             let press = match act {
                 Pick::Open => harness.query_by(|n| n.role() == Role::ListItem && n.label().is_some_and(|l| l.starts_with("Tags, "))),
-                Pick::Show => harness.query_all_by_role_and_label(Role::Button, "Show in the conversation, to change it").next(),
+                Pick::Locate => harness.query_all_by_role_and_label(Role::Button, "Show these messages in the conversation").next(),
+                Pick::Change => harness.query_all_by_role_and_label(Role::Button, "Select its messages again, to change the selection").next(),
                 _ => None,
             };
             if let Some(press) = press {
