@@ -3369,7 +3369,7 @@ branch and merged into that one after review and green checks.
       can go to, not all of it — PR #3470
 - [x] A conversation shows its end on its first frame without laying all of it out, and a zoom step
       or a change of mode or language keeps what is in view in place without that either: how tall
-      the rest is is guessed, then measured a few messages a frame (`project::ready_heights`)
+      the rest is is guessed, then measured a few messages a frame (`project::ready_heights`) — PR #3471
 - [ ] Queue pictures and videos with a follow-up; start a queued follow-up without the desktop
       app (today only the app starts one when a build ends)
 
