@@ -56,6 +56,11 @@ craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "9
 craft-nightly = { git = "https://github.com/storytold/craft-libs", rev = "9363a34561930724f1f17604319a2c64d45789ca" }
 craft-update = { git = "https://github.com/storytold/craft-libs", rev = "9363a34561930724f1f17604319a2c64d45789ca" }
 craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "9363a34561930724f1f17604319a2c64d45789ca" }
+# What craft-ui's calls take (row plans, theme tokens, the shell and its windows); craft-ui builds all four.
+craft-behavior = { git = "https://github.com/storytold/craft-libs", rev = "9363a34561930724f1f17604319a2c64d45789ca" }
+craft-host = { git = "https://github.com/storytold/craft-libs", rev = "9363a34561930724f1f17604319a2c64d45789ca" }
+craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "9363a34561930724f1f17604319a2c64d45789ca" }
+craft-window = { git = "https://github.com/storytold/craft-libs", rev = "9363a34561930724f1f17604319a2c64d45789ca" }
 # The system's reduced-motion preference (`appearance`); craft-ui already builds it with that feature.
 craft-platform = { git = "https://github.com/storytold/craft-libs", rev = "9363a34561930724f1f17604319a2c64d45789ca", default-features = false }
 thiserror = "2"

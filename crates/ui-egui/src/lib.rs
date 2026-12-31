@@ -3382,6 +3382,9 @@ mod discard_tests;
 mod pane_paint_tests;
 
 #[cfg(test)]
+mod rich_rows;
+
+#[cfg(test)]
 mod backend_snapshot_tests {
     use super::*;
 

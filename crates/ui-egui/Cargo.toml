@@ -49,6 +49,11 @@ muda = { version = "0.21.2", default-features = false }
 
 [dev-dependencies]
 craft-anything-testkit = { workspace = true }
+# The trial of craft-ui's list (`rich_rows`).
+craft-behavior = { workspace = true }
+craft-host = { workspace = true }
+craft-theme = { workspace = true }
+craft-window = { workspace = true }
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot", "eframe"] }
 tempfile = "3"
 
