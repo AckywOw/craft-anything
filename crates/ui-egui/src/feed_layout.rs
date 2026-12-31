@@ -30,6 +30,8 @@ pub(crate) struct Part {
     pub named: bool,
     /// How tall what is shown before it is: questions about the build.
     lead: f32,
+    /// Its place, from 1, among the ones that show something.
+    pub nth: usize,
 }
 
 impl Part {
@@ -65,6 +67,15 @@ pub(crate) struct Measured {
 struct Place {
     top: f64,
     ids: u64,
+}
+
+/// A key pressed that may move the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Keys {
+    /// Tab or Shift+Tab, to the next place for it.
+    Tab,
+    /// An arrow key, to the nearest one that way; nothing further up or down than `far` is.
+    Arrow { far: f32 },
 }
 
 /// What going through a part showed.
@@ -155,7 +166,12 @@ impl Places {
                     None
                 }
             };
-            self.parts.push(Part { block, summary, named: false, lead: 0.0 });
+            let shows = match &block {
+                Block::Run(_) => true,
+                Block::Item(i) => feed.get(*i).is_some_and(|item| crate::project::shows(item, advanced)),
+            };
+            let nth = self.shown() + usize::from(shows);
+            self.parts.push(Part { block, summary, named: false, lead: 0.0, nth });
         }
         let last = feed.iter().rposition(|item| !crate::project::is_fresh_conversation_note(item)).unwrap_or(0);
         self.ending = self.part_of(last);
@@ -183,6 +199,56 @@ impl Places {
         stops
     }
 
+    /// The items out of view a key pressed may move the keyboard to, from the items `focused` or from
+    /// outside the conversation. Tab goes to the next place for the keyboard on either side, or
+    /// comes in at the first or the last one. An arrow key goes to the nearest one that way.
+    ///
+    /// `takes`: whether an item surely has such a place; `open`: whether the run from an item is.
+    pub fn reach(&self, keys: Keys, focused: &[usize], takes: impl Fn(usize) -> bool, open: impl Fn(usize) -> bool) -> Vec<Range<usize>> {
+        let count = self.parts.last().map_or(0, Part::end);
+        // From item `at` on, up to the first with a place; a folded run's is its line.
+        let next = |mut at: usize| {
+            while at < count {
+                match self.parts.get(self.part_of(at)).map(|p| &p.block) {
+                    Some(Block::Run(run)) if run.start == at => return at + 1,
+                    Some(Block::Run(run)) if !open(run.start) => at = run.end,
+                    _ if takes(at) => return at + 1,
+                    _ => at += 1,
+                }
+            }
+            count
+        };
+        // The same before item `end`.
+        let before = |mut end: usize| {
+            while let Some(at) = end.checked_sub(1) {
+                match self.parts.get(self.part_of(at)).map(|p| &p.block) {
+                    Some(Block::Run(run)) if run.start == at || !open(run.start) => return run.start,
+                    _ if takes(at) => return at,
+                    _ => end = at,
+                }
+            }
+            0
+        };
+        let mut items: Vec<_> = focused.iter().map(|i| before(*i)..next(*i + 1)).collect();
+        match keys {
+            Keys::Tab => items.extend([0..next(0), before(count)..count]),
+            Keys::Arrow { far } => {
+                for i in focused {
+                    let from = self.part_of(*i);
+                    let Some(top) = self.places.get(from).map(|p| p.top) else { continue };
+                    let near = |(at, p): (usize, &Place)| ((p.top - top).abs() < f64::from(far)).then(|| self.parts.get(at)).flatten();
+                    let (up, down) = (self.places.iter().enumerate().take(from).rev(), self.places.iter().enumerate().skip(from));
+                    items.extend(up.map_while(near).chain(down.map_while(near)).map(|part| match part.block {
+                        // Of an open run the ones beside the focused one are in reach already.
+                        Block::Run(_) => part.start()..part.start() + 1,
+                        Block::Item(i) => i..i + 1,
+                    }));
+                }
+            }
+        }
+        items
+    }
+
     /// The step from part `at`, whose top is at `y`, over the parts that aren't in `view` and aren't
     /// one of `stops`; `None` when `at` itself is to be gone through.
     pub fn jump(&self, at: usize, y: f32, view: egui::Rangef, stops: &[usize]) -> Option<Jump> {
@@ -200,6 +266,11 @@ impl Places {
         let to = to.min(stop).min(known);
         let place = self.places.get(to).filter(|_| to > at)?;
         Some(Jump { to, height: (place.top - from.top) as f32, ids: place.ids - from.ids })
+    }
+
+    /// How many messages and lines of folded work the conversation shows.
+    pub fn shown(&self) -> usize {
+        self.parts.last().map_or(0, |p| p.nth)
     }
 
     /// Part `at` was gone through.
@@ -279,14 +350,12 @@ impl Spot {
 /// Which items out of view are needed this frame.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Needs {
-    /// All of them.
-    pub whole: bool,
     pub items: Vec<Range<usize>>,
 }
 
 impl Needs {
     pub fn has(&self, i: usize) -> bool {
-        self.whole || self.items.iter().any(|items| items.contains(&i))
+        self.items.iter().any(|items| items.contains(&i))
     }
 }
 
@@ -296,31 +365,88 @@ pub(crate) struct LastDrawn {
     pub root: std::path::PathBuf,
     /// Each item drawn, and its place.
     pub items: Vec<(Spot, egui::Rect)>,
+    /// The widgets in it that had the keyboard last, and their items: it can be given back to one.
+    had: Vec<(egui::Id, FeedId)>,
+    /// What a screen reader was told of each message as, and what to call it once it is put on it.
+    pub nodes: Vec<(egui::Id, FeedId, Option<String>)>,
+    pub keyboard: Keyboard,
 }
 
-/// Which items out of view are needed this frame: all of them for a screen reader, which reads them,
-/// and on a frame the keyboard may move to any of them; otherwise the one the keyboard is in, which
-/// egui takes it from when it isn't drawn. Not the ones text is selected in: egui drops a selection
-/// that is out of view, drawn or not.
-pub(crate) fn needs(ui: &egui::Ui, last: &LastDrawn, feed: &Feed) -> Needs {
-    let ctx = ui.ctx();
-    let whole = Needs { whole: true, items: Vec::new() };
-    if crate::project::keyboard_moves(ui) || crate::project::has_reader(ui) {
-        return whole;
+/// Where the keyboard was, to see that a key or a screen reader moved it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Keyboard {
+    /// What had it, in the list or not.
+    on: Option<egui::Id>,
+    /// The last frame on which one of them may have moved it.
+    moved: Option<u64>,
+}
+
+impl Keyboard {
+    /// Once the list in `ui` is drawn: the place of what in it it was moved to; `keys`: whether a key
+    /// pressed on this frame may move it. Egui moves it back, and with an arrow key, only once the
+    /// frame is over.
+    pub fn moved_to(&mut self, ui: &egui::Ui, keys: bool) -> Option<egui::Rect> {
+        let (ctx, frame) = (ui.ctx(), ui.ctx().cumulative_frame_nr());
+        let reader = |e: &egui::Event| matches!(e, egui::Event::AccessKitActionRequest(asked) if asked.action == egui::accesskit::Action::Focus);
+        if keys || ctx.input(|i| i.events.iter().any(reader)) {
+            self.moved = Some(frame);
+        }
+        let on = ctx.memory(|m| m.focused());
+        let was = std::mem::replace(&mut self.on, on);
+        let on = on.filter(|on| Some(*on) != was && self.moved.is_some_and(|moved| frame <= moved + 1))?;
+        // What can be clicked outside the list's view is not in it, but beside it: a bar under it.
+        let beside = |at: &egui::Response| at.interact_rect.is_positive() && !ui.clip_rect().expand(1.0).contains_rect(at.interact_rect);
+        ctx.read_response(on).filter(|at| at.layer_id == ui.layer_id() && !beside(at)).map(|at| at.rect)
     }
-    let mut items = Vec::new();
-    // A pane's tab is outside the conversation, and has the keyboard while its pane slides.
-    if let Some(focused) = ctx.memory(|m| m.focused()).filter(|id| !crate::panes::is_tab(*id) && !ctx.text_edit_focused()) {
-        // Given to something not drawn yet: it can be anywhere in the conversation.
-        let Some(at) = ctx.read_response(focused) else { return whole };
-        // Level with an item: in it, or in its actions or its checkbox beside it.
-        let level = last.items.iter().filter(|(_, r)| r.y_range().contains(at.rect.center().y));
-        for (spot, _) in level.filter(|_| at.layer_id == ui.layer_id()) {
-            let Some(i) = spot.find(feed) else { return whole };
-            items.push(i..i + 1);
+}
+
+/// How many of the widgets that had the keyboard are remembered.
+const HAD: usize = 32;
+
+impl LastDrawn {
+    /// Nothing yet of the conversation of `root`.
+    pub fn of(root: &std::path::Path) -> LastDrawn {
+        LastDrawn { root: root.to_path_buf(), ..Default::default() }
+    }
+
+    /// The keyboard is on `widget`, in the item `id`.
+    pub fn keyboard_in(&mut self, widget: egui::Id, id: FeedId) {
+        if self.had.last().is_none_or(|(last, _)| *last != widget) {
+            self.had.retain(|(w, _)| *w != widget);
+            self.had.push((widget, id));
+            let old = self.had.len().saturating_sub(HAD);
+            self.had.drain(..old);
         }
     }
-    Needs { whole: false, items }
+
+    /// The item that holds `widget`, which wasn't drawn: one that had the keyboard before, or what
+    /// every message, or a run of work, has.
+    fn holds(&self, widget: egui::Id, feed: &Feed) -> Option<usize> {
+        let had = self.had.iter().find(|(w, _)| *w == widget).and_then(|(_, id)| feed.position(id));
+        had.or_else(|| {
+            feed.entries().position(|e| {
+                crate::message_actions::is_one(crate::message_actions::row_id(&self.root, &e.id), widget)
+                    || crate::project::item_anchor(&self.root, &e.id) == widget
+                    || crate::project::fold_id(&self.root, &e.id) == widget
+            })
+        })
+    }
+}
+
+/// The items the keyboard is in, in or out of view: egui takes it from what isn't drawn. The ones
+/// text is selected in aren't needed: egui drops a selection that is out of view, drawn or not.
+pub(crate) fn focused(ui: &egui::Ui, last: &LastDrawn, feed: &Feed) -> Vec<usize> {
+    let ctx = ui.ctx();
+    // A pane's tab is outside the conversation, and has the keyboard while its pane slides.
+    let Some(focused) = ctx.memory(|m| m.focused()).filter(|id| !crate::panes::is_tab(*id) && !ctx.text_edit_focused()) else { return Vec::new() };
+    match ctx.read_response(focused) {
+        // Level with an item: in it, or in its actions or its checkbox beside it.
+        Some(at) if at.layer_id == ui.layer_id() => {
+            last.items.iter().filter(|(_, r)| r.y_range().contains(at.rect.center().y)).filter_map(|(spot, _)| spot.find(feed)).collect()
+        }
+        Some(_) => Vec::new(),
+        None => last.holds(focused, feed).into_iter().collect(),
+    }
 }
 
 /// What the page asks of the whole conversation, looked up again only when it changed.

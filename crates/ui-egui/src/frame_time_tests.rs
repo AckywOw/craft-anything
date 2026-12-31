@@ -12,6 +12,7 @@ use craft_anything_ai::rebuild::Step;
 use craft_anything_engine::Mode;
 use craft_anything_engine::inbox::{Request, RequestKind};
 use craft_anything_engine::workspace::{CheckResult, Claim, TargetRef, Workspace};
+use egui::accesskit::{Action, ActionRequest, Role};
 use egui::{Context, Event, Pos2, Rect, Vec2};
 use std::cell::Cell;
 use std::path::Path;
@@ -321,7 +322,7 @@ fn no_frame_of_a_slide_lays_out_the_whole_conversation() {
 }
 
 /// What is on screen is the same however it was gone to: with what is above it stepped over, and
-/// with all of it laid out, as on a frame that may move the keyboard. So what egui keeps by a
+/// with all of it laid out, as on the first frame of a conversation. So what egui keeps by a
 /// widget's id (a hover, a press begun) stays with it.
 #[test]
 fn stepping_over_what_is_out_of_view_changes_no_widget() {
@@ -330,8 +331,8 @@ fn stepping_over_what_is_out_of_view_changes_no_widget() {
         p.rest();
         let (_, few) = p.did(Vec::new());
         let stepped = p.clickable();
-        let arrow = Event::Key { key: egui::Key::ArrowLeft, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-        let (_, all) = p.did(vec![arrow]);
+        p.app.feed_heights = Default::default();
+        let (_, all) = p.did(Vec::new());
         assert!(few * 3 < all, "{mode:?}: {few} laid out, then all {all}");
         assert_eq!(stepped, p.clickable(), "{mode:?}");
     }
@@ -694,8 +695,8 @@ fn a_reply_is_followed_while_heights_are_measured() {
     }
 }
 
-/// A key that may move the keyboard to any message has all of them laid out at once, also halfway
-/// through measuring them: what is in view stays where it is.
+/// A key that may move the keyboard has what it can go to laid out, also halfway through measuring
+/// the conversation, and no more: what is in view stays where it is.
 #[test]
 fn a_key_moves_nothing_while_heights_are_measured() {
     let mut p = Page::new(1500, Mode::Beginner);
@@ -709,7 +710,7 @@ fn a_key_moves_nothing_while_heights_are_measured() {
         let top = p.app.outline.top.clone().unwrap().1;
         let was = p.at(top).unwrap().top();
         let (_, laid_out) = p.did(vec![key(pressed)]);
-        assert!(laid_out * 3 > p.app.state.feed.len(), "{pressed:?}: {laid_out} laid out");
+        assert!(laid_out * 5 < p.app.state.feed.len(), "{pressed:?}: {laid_out} laid out");
         for i in 0..30 {
             let now = p.at(top).map(|r| r.top());
             assert!(now.is_some_and(|y| (y - was).abs() < 2.0), "{pressed:?}, frame {i}: at {now:?}, not {was}");
@@ -755,6 +756,286 @@ fn a_run_of_work_keeps_the_keyboard_while_heights_are_measured() {
             assert!(at.enabled() && at.rect.bottom() < p.size.y, "{width} wide, frame {i}: it takes clicks where it is drawn, at {}", at.rect);
             p.frame(Vec::new());
         }
+    }
+}
+
+/// What a screen reader is told of the conversation on a frame.
+struct Read {
+    /// The list, the messages in it in order, and the words of each with all that is in it.
+    list: egui::accesskit::Node,
+    messages: Vec<(egui::accesskit::NodeId, egui::accesskit::Node, String)>,
+    focus: egui::accesskit::NodeId,
+}
+
+impl Page {
+    fn read(&mut self, events: Vec<Event>) -> Read {
+        let update = self.frame(events).platform_output.accesskit_update.expect("a reader is attached");
+        let focus = update.focus;
+        let all: std::collections::HashMap<_, _> = update.nodes.into_iter().collect();
+        let list = all.values().find(|n| n.size_of_set().is_some() && n.role() == Role::List).expect("the list of messages").clone();
+        let words = |id: egui::accesskit::NodeId| {
+            let (mut said, mut left) = (String::new(), vec![id]);
+            while let Some(id) = left.pop() {
+                let node = &all[&id];
+                left.extend(node.children().iter().rev());
+                said.extend([node.label(), node.value()].into_iter().flatten().flat_map(|words| [words, "\n"]));
+            }
+            said
+        };
+        let messages = list.children().iter().map(|id| (*id, all[id].clone(), words(*id))).collect();
+        Read { list, messages, focus }
+    }
+
+    /// Asks for `action` on `target`, as a screen reader does.
+    fn act(&mut self, action: Action, target: egui::accesskit::NodeId) {
+        let request = ActionRequest { action, target_tree: egui::accesskit::TreeId::ROOT, target_node: target, data: None };
+        self.frame(vec![Event::AccessKitActionRequest(request)]);
+    }
+
+    /// Each place the keyboard goes to with `pressed`, over and over, until it leaves the messages:
+    /// the message, the widget, and where that is in the window once it rests.
+    /// `whole`: with all of the conversation laid out when the key is pressed.
+    fn walk(&mut self, pressed: Event, whole: bool) -> Vec<(usize, egui::Id, Rect)> {
+        let mut to = Vec::new();
+        while to.len() < 5000 {
+            if whole {
+                self.app.feed_heights.forget();
+            }
+            self.frame(vec![pressed.clone()]);
+            (0..25).for_each(|_| drop(self.frame(Vec::new())));
+            let item = self.app.outline.focused.as_ref().and_then(|(_, id)| self.app.state.feed.position(id));
+            let on = self.ctx.memory(|m| m.focused()).and_then(|id| Some((item?, id, self.ctx.read_response(id)?.rect)));
+            // The conversation as a whole has it before its first message.
+            let on = on.filter(|(_, id, _)| *id != crate::keys::feed_id());
+            let Some(on) = on.filter(|(_, id, _)| to.last().is_none_or(|(_, was, _)| was != id)) else { break };
+            to.push(on);
+        }
+        to
+    }
+}
+
+/// With a screen reader attached, or any program that asks the system what the window shows, a frame
+/// lays out and goes through no more than without one, however long the conversation is.
+#[test]
+fn a_screen_reader_lays_out_no_more() {
+    for mode in [Mode::Beginner, Mode::Experienced] {
+        for n in [40, 4000] {
+            let mut p = Page::new(n, mode);
+            for from in [n - 1, n / 2, 0] {
+                p.go_to(p.message(from.min(p.app.state.feed.len() - 20)));
+                p.measured();
+                let without = p.did(Vec::new());
+                p.ctx.enable_accesskit();
+                p.frame(Vec::new());
+                assert_eq!(p.did(Vec::new()), without, "{mode:?}, {n} items, from {from}: work done and items laid out");
+                p.ctx.disable_accesskit();
+                p.frame(Vec::new());
+            }
+        }
+    }
+}
+
+/// A screen reader is told how many messages there are and which ones are in view, and one more past
+/// each edge. Paging through the conversation with the keys tells it of every one, in order, with its
+/// words, and it is on the one at the top.
+#[test]
+fn paging_tells_a_screen_reader_of_every_message() {
+    for mode in [Mode::Beginner, Mode::Experienced] {
+        let mut p = Page::new(300, mode);
+        p.ctx.enable_accesskit();
+        p.keyboard_in_the_conversation();
+        p.frame(vec![key(egui::Key::Home)]);
+        p.rest();
+        let mut told = std::collections::BTreeMap::new();
+        for page in 0..200 {
+            let read = p.read(Vec::new());
+            let count = read.list.size_of_set().unwrap();
+            let nth: Vec<_> = read.messages.iter().filter_map(|(_, n, _)| n.position_in_set()).collect();
+            assert!(nth.windows(2).all(|w| w[0] < w[1]) && nth.iter().all(|n| *n < count), "{mode:?}, page {page}: in order: {nth:?} of {count}");
+            assert!(read.messages.len() < 40, "{mode:?}, page {page}: only what is in view, not {}", read.messages.len());
+            // The next one past each edge is there.
+            let view = read.list.bounds().unwrap();
+            let bounds = |at: Option<&(_, egui::accesskit::Node, _)>| at.and_then(|(_, n, _)| n.bounds()).unwrap();
+            let (first, last) = (bounds(read.messages.iter().find(|m| m.1.position_in_set() == nth.first().copied())), bounds(read.messages.last()));
+            assert!(nth[0] == 0 || first.y0 < view.y0, "{mode:?}, page {page}: {first:?} starts over the view {view:?}");
+            assert!(nth[nth.len() - 1] + 1 == count || last.y1 > view.y1, "{mode:?}, page {page}: {last:?} ends under the view {view:?}");
+            if page > 0 {
+                let on = read.messages.iter().find(|(id, ..)| *id == read.focus);
+                assert!(on.is_some_and(|(_, n, _)| n.label().is_some()), "{mode:?}, page {page}: the reader is on a message, and hears it");
+            }
+            told.extend(read.messages.into_iter().filter_map(|(_, n, words)| Some((n.position_in_set()?, words))));
+            if p.app.feed_anchor.ended() {
+                break;
+            }
+            p.frame(vec![key(egui::Key::PageDown)]);
+            p.rest();
+        }
+        assert!(p.app.feed_anchor.ended(), "{mode:?}: paging gets to the end");
+        let count = p.read(Vec::new()).list.size_of_set().unwrap();
+        assert!(told.keys().copied().eq(0..count), "{mode:?}: every one of {count} was told of: {:?}", told.keys());
+        let mut told = told.into_values();
+        for item in p.app.state.feed.iter() {
+            let said = match item {
+                FeedItem::User(u) => u.text(),
+                FeedItem::Agent { text, .. } => text.split_once(". ").unwrap().0,
+                FeedItem::Error { message, .. } => message,
+                FeedItem::Ask { request, .. } => &request.title,
+                _ => continue,
+            };
+            assert!(told.any(|words| words.contains(said)), "{mode:?}: {said:?} comes after what is before it");
+        }
+    }
+}
+
+/// Tab, Shift+Tab and the arrow keys walk through the conversation as they do with all of it laid
+/// out: to every place they would go to, in the same order, each brought into view; and none lays out
+/// more than some of it.
+#[test]
+fn the_keyboard_walks_through_all_of_a_long_conversation() {
+    let back = Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::SHIFT };
+    for mode in [Mode::Beginner, Mode::Experienced] {
+        let page = || {
+            let mut p = Page::new(60, mode);
+            // One run of work is open.
+            let run = (p.message(20)..).find(|i| matches!(p.app.state.feed[*i], FeedItem::Step { .. })).unwrap();
+            let run = p.app.state.feed.id(run).unwrap();
+            p.ctx.data_mut(|d| d.insert_temp(crate::project::fold_id(p.root(), &run), true));
+            p.rest();
+            p
+        };
+        let said = |i: &FeedItem| matches!(i, FeedItem::User(_) | FeedItem::Agent { .. });
+        // From its first or last message.
+        for (pressed, last) in [(key(egui::Key::Tab), false), (back.clone(), true)] {
+            let walk = |whole: bool| {
+                let mut p = page();
+                p.go_to(if last { p.app.state.feed.iter().rposition(said).unwrap() } else { 0 });
+                p.measured();
+                (p.walk(pressed.clone(), whole), p.size.y)
+            };
+            let ((all, _), (to, high)) = (walk(true), walk(false));
+            // A place by its message and how far across it is: its id has the project's folder in it.
+            let ids = |to: &[(usize, egui::Id, Rect)]| to.iter().map(|(item, _, at)| (*item, at.left().round() as i32)).collect::<Vec<_>>();
+            assert!(all.len() > 20, "{mode:?}, {pressed:?}: {} places", all.len());
+            assert_eq!(ids(&to), ids(&all), "{mode:?}, {pressed:?}: the same places in the same order");
+            for (i, (_, _, at)) in to.iter().enumerate() {
+                assert!(at.top() > 0.0 && at.bottom() < high, "{mode:?}, {pressed:?}, place {i}: in view, not at {at}");
+            }
+        }
+        if mode == Mode::Beginner {
+            continue;
+        }
+        // An arrow key from a button of each message. Egui takes any one of those that are as near, so
+        // it is the message gone to that is the same.
+        let mut p = page();
+        let mut landed = 0;
+        for i in 0..p.app.state.feed.len() {
+            if !said(&p.app.state.feed[i]) {
+                continue;
+            }
+            let button = crate::message_actions::select_id(p.root(), &p.app.state.feed.id(i).unwrap());
+            for pressed in [egui::Key::ArrowDown, egui::Key::ArrowUp] {
+                let to = [true, false].map(|whole| {
+                    p.go_to(i);
+                    p.rest();
+                    p.ctx.memory_mut(|m| m.request_focus(button));
+                    p.rest();
+                    if whole {
+                        p.app.feed_heights.forget();
+                    }
+                    p.frame(vec![key(pressed)]);
+                    p.rest();
+                    p.app.outline.focused.as_ref().and_then(|(_, id)| p.app.state.feed.position(id))
+                });
+                assert_eq!(to[1], to[0], "{mode:?}, {pressed:?} from {i}: the same place");
+                landed += usize::from(to[0].is_some_and(|to| to != i));
+            }
+        }
+        assert!(landed > 5, "{mode:?}: an arrow key goes to other messages: {landed}");
+    }
+    let mut p = Page::new(1500, Mode::Experienced);
+    let long = p.app.state.feed.len();
+    p.go_to(p.message(700));
+    p.measured();
+    for pressed in [key(egui::Key::Tab), back, key(egui::Key::ArrowDown), key(egui::Key::ArrowUp), key(egui::Key::ArrowLeft)] {
+        for i in 0..6 {
+            let (_, laid_out) = p.did(vec![pressed.clone()]);
+            assert!(laid_out * 5 < long, "{pressed:?}, frame {i}: {laid_out} of {long} items laid out");
+        }
+    }
+}
+
+/// A message gone to right after a key moved the keyboard lands where it does otherwise, also one
+/// taller than the view.
+#[test]
+fn a_jump_right_after_a_key_lands_where_it_does_without() {
+    let land = |pressed: bool| {
+        let mut p = Page::new(300, Mode::Beginner);
+        p.size.y = 330.0;
+        p.app.state.feed.insert(100, FeedItem::User(crate::state::UserItem::Text("word ".repeat(400))));
+        p.rest();
+        p.measured();
+        if pressed {
+            p.frame(vec![key(egui::Key::Tab)]);
+        }
+        p.go_to(100);
+        p.rest();
+        p.app.feed_anchor.offset()
+    };
+    assert_eq!(land(true), land(false));
+}
+
+/// The keyboard given back to a message that went out of view meanwhile is on it, without all of the
+/// conversation being laid out to find it.
+#[test]
+fn the_keyboard_goes_back_to_a_message_out_of_view() {
+    let mut p = Page::new(1500, Mode::Beginner);
+    let long = p.app.state.feed.len();
+    let id = p.app.state.feed.id(p.message(300)).unwrap();
+    let select = crate::message_actions::select_id(p.root(), &id);
+    p.ctx.memory_mut(|m| m.request_focus(select));
+    for i in 0..5 {
+        let (_, laid_out) = p.did(Vec::new());
+        assert!(laid_out * 5 < long, "frame {i}: {laid_out} of {long} items laid out");
+        assert_eq!(p.ctx.memory(|m| m.focused()), Some(select), "frame {i}: it has the keyboard");
+    }
+    assert!(p.ctx.read_response(select).is_some(), "and is there");
+}
+
+/// What a screen reader asks of the list and of a message past the edge of the view is done.
+#[test]
+fn a_screen_reader_scrolls_the_list_and_goes_to_a_message() {
+    let mut p = Page::new(900, Mode::Experienced);
+    p.ctx.enable_accesskit();
+    let place = |p: &mut Page, nth: usize| {
+        let read = p.read(Vec::new());
+        let view = read.list.bounds().unwrap();
+        let (id, node, _) = read.messages.into_iter().find(|(_, n, _)| n.position_in_set() == Some(nth)).expect("it is told of");
+        let at = node.bounds().unwrap();
+        (at.y0 >= view.y0 && at.y0 < view.y1, id == read.focus)
+    };
+    for action in [Action::ScrollIntoView, Action::Focus] {
+        p.go_to(p.message(400));
+        p.measured();
+        // The one over the view.
+        let read = p.read(Vec::new());
+        let (target, node, _) = read.messages.iter().find(|(_, n, _)| n.position_in_set().is_some()).unwrap();
+        let nth = node.position_in_set().unwrap();
+        assert!(node.supports_action(action) && !place(&mut p, nth).0, "{action:?}: out of view");
+        p.act(action, *target);
+        p.rest();
+        assert!(place(&mut p, nth).0, "{action:?}: in view");
+        if action == Action::Focus {
+            assert!(p.app.outline.focused.is_some(), "the keyboard is on it");
+        }
+    }
+    for (action, down) in [(Action::ScrollDown, true), (Action::ScrollUp, false)] {
+        let list = p.frame(Vec::new()).platform_output.accesskit_update.unwrap().nodes;
+        let list = list.into_iter().find(|(_, n)| n.size_of_set().is_some() && n.supports_action(action)).expect("the list scrolls").0;
+        let was = p.app.feed_anchor.offset();
+        p.act(action, list);
+        p.rest();
+        let now = p.app.feed_anchor.offset();
+        assert!(if down { now > was + 100.0 } else { now < was - 100.0 }, "{action:?}: from {was} to {now}");
     }
 }
 
@@ -884,6 +1165,8 @@ fn frame_times() {
                 p.rest();
                 show(&format!("{} checks, {tab:?} tab", n / 45), p.time(20, |_, _| Vec::new()));
             }
+            p.app.state.side_tab = SideTab::Overview;
+            p.rest();
             ctx.enable_accesskit();
             p.frame(Vec::new());
             show("a screen reader attached", p.time(10, |_, _| Vec::new()));

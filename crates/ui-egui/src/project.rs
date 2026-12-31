@@ -3,7 +3,7 @@
 //! approval cards, and a box to ask for changes. Technical detail (each tool the agent used)
 //! stays folded away in Simple mode.
 
-use crate::feed_layout::{self, LastDrawn, Places, Spot};
+use crate::feed_layout::{self, Keys, LastDrawn, Places, Spot};
 use crate::i18n::{tr, trf};
 use crate::icons::Meaning;
 use crate::make::{self, resolve_target};
@@ -1965,6 +1965,9 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         let feed_pane = ui.interact(feed_rect, crate::keys::feed_id(), egui::Sense::focusable_noninteractive());
         let conversation = tr("Conversation");
         feed_pane.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, &conversation));
+        // At 200% in the smallest window what waits for an answer can leave it no height: the keys
+        // still go through it, for a screen reader.
+        let page = (rest.y * PAGE).max(FEED_STEP);
         let scroll_by = if feed_pane.has_focus() {
             ui.memory_mut(|m| m.set_focus_lock_filter(feed_pane.id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
             ui.input(|i| {
@@ -1972,7 +1975,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                 let pages = f32::from(i8::from(i.key_pressed(egui::Key::PageUp)) - i8::from(i.key_pressed(egui::Key::PageDown)));
                 let ends = f32::from(i8::from(i.key_pressed(egui::Key::Home)) - i8::from(i.key_pressed(egui::Key::End)));
                 // Home and End: further than any conversation is long; the scroll stops at its end.
-                lines * FEED_STEP + pages * rest.y * 0.9 + ends * 1.0e7
+                lines * FEED_STEP + pages * page + ends * 1.0e7
             })
         } else {
             0.0
@@ -1982,7 +1985,23 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         let left = checks.width();
         let frame = ui.ctx().cumulative_frame_nr();
         let now = ui.input(|i| i.time);
-        let at_once = app.feed_heights.stale.is_some() && feed_layout::needs(ui, &app.feed_heights.last, &app.state.feed).whole;
+        // What a screen reader asks of the list and of its messages (`tell_list`, `Pass::tell`); a
+        // message that is to come into view egui scrolls to.
+        let list = list_id(&ws.root);
+        let (turned, gone_to) = ui.input(|i| {
+            let asks = |id: egui::Id, action| f32::from(u8::from(i.has_accesskit_action_request(id, action)));
+            let turned = asks(list, egui::accesskit::Action::ScrollUp) - asks(list, egui::accesskit::Action::ScrollDown);
+            let to = app.feed_heights.last.nodes.iter().find(|(node, ..)| i.has_accesskit_action_request(*node, egui::accesskit::Action::Focus));
+            (turned, to.map(|(_, id, _)| id.clone()))
+        });
+        let scroll_by = scroll_by + turned * page;
+        if let Some(id) = gone_to {
+            app.outline.goto = Some((ws.root.clone(), id));
+        }
+        let paged = feed_pane.has_focus() && (app.feed_anchor.paged || scroll_by != 0.0);
+        app.feed_anchor.paged = paged;
+        // What a key may go to over the view is laid out then, and may be taller than it was.
+        let keys = app.feed_heights.stale.is_some() && keyboard_moves(ui, max_w).is_some();
         let in_feed = |i: &egui::InputState| i.pointer.latest_pos().is_some_and(|p| feed_rect.contains(p));
         // The person scrolls, or takes hold of it: it isn't on its way to anything any more.
         if scroll_by != 0.0 || ui.input(|i| in_feed(i) && (i.smooth_scroll_delta().y != 0.0 || i.pointer.any_pressed())) {
@@ -1995,7 +2014,10 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         if scroll_by != 0.0 {
             app.feed_anchor.easing = now + SCROLL_EASES;
         }
-        let hold = app.feed_anchor.begin(ui.ctx(), &ws.root, [left, max_w], at_once) && app.outline.goto.is_none();
+        if checks.moving() {
+            app.feed_anchor.slid = Some(frame);
+        }
+        let hold = app.feed_anchor.begin(ui.ctx(), &ws.root, [left, max_w], keys) && app.outline.goto.is_none();
         // Wrapped to another width its messages change height, and only once they are laid out is it
         // known where they go. A width that changes once is drawn again, so what takes clicks is
         // right too; one that goes on changing (the window's edge is dragged) would be drawn twice
@@ -2004,7 +2026,8 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         // right after a page drawn twice is painted so.
         let anchor = &app.feed_anchor;
         let overdraw = (anchor.reflows(frame) && anchor.keeps_changing && !checks.moving()) || anchor.redrawn.is_some_and(|last| frame <= last + 1);
-        let tall = anchor.tall;
+        // They slide, or did just now: the heights around the view are measured right after.
+        let slides = checks.moving() || anchor.slid.is_some_and(|last| frame <= last + 2);
         // One message can be many times as tall as a low view, and change by more than that.
         let shown: f32 = anchor.spans.iter().filter(|s| s.max > anchor.offset && s.min < anchor.offset + anchor.view).map(|s| s.span()).sum();
         let layer = ui.layer_id();
@@ -2040,14 +2063,8 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                 let first = next_shape(ui.ctx(), layer);
                 // What a screen reader is told of moves a frame after the shapes. In the short slide
                 // of the checkboxes it is told right on each frame, drawn twice if it has to be.
-                let told = checks.moving() && has_reader(ui);
-                let spare = match overdraw && !told {
-                    // All of it is laid out anyway, and all of its heights change at once: in a long
-                    // conversation its end can go anywhere.
-                    true if feed_layout::needs(ui, &app.feed_heights.last, &app.state.feed).whole => rest.y + tall,
-                    true => rest.y.max(shown),
-                    false => 0.0,
-                };
+                let told = slides && has_reader(ui);
+                let spare = if overdraw && !told { rest.y.max(shown) } else { 0.0 };
                 ui.set_clip_rect(clip.expand2(Vec2::new(0.0, spare)));
                 ui.horizontal(|ui| {
                     ui.add_space(pad + left);
@@ -2062,6 +2079,23 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
                 Painted { offset: viewport.top(), clip, spare, shapes: first..next_shape(ui.ctx(), layer) }
             })
         });
+        if paged && has_reader(ui) {
+            // The keyboard stays on the conversation, which the keys go on scrolling: a screen reader
+            // is on the message at the top once it is there.
+            let top = app.outline.top.as_ref().and_then(|(_, i)| app.state.feed.id(*i));
+            if app.feed_anchor.eases(now) {
+                crate::motion::next_frame(ui.ctx());
+            } else {
+                app.feed_anchor.reads.clone_from(&top);
+            }
+            let node = |id: &FeedId| app.feed_heights.last.nodes.iter().find(|(_, at, _)| at == id);
+            if let Some((node, _, name)) = app.feed_anchor.reads.as_ref().and_then(node).or_else(|| top.as_ref().and_then(node)) {
+                if let Some(name) = name {
+                    ui.ctx().accesskit_node_builder(*node, |node| node.set_label(name.as_str()));
+                }
+                ui.ctx().set_accesskit_focus(*node);
+            }
+        }
         let mut view = feed_area.inner.inner_rect;
         view.max.x = view.max.x.min(right);
         // Narrower messages can be taller. The one the person is at stays where it is, or the
@@ -2711,6 +2745,12 @@ pub(crate) struct FeedHeights {
 }
 
 impl FeedHeights {
+    /// Lays every item out on the next frame, as if none had been drawn.
+    #[cfg(test)]
+    pub(crate) fn forget(&mut self) {
+        *self = FeedHeights { last: std::mem::take(&mut self.last), ..Default::default() };
+    }
+
     /// Whether some heights may be those of another width.
     fn unsettled(&self, anchor: &FeedAnchor) -> bool {
         self.stale.is_some() || self.mixed || anchor.changed.is_some()
@@ -2735,10 +2775,12 @@ pub(crate) struct FeedAnchor {
     /// whether it was still changing then from a time before.
     changed: Option<crate::motion::Moment>,
     keeps_changing: bool,
-    /// The last frame on which every height was measured again after such changes, and the last one
+    /// The last frame on which a key had some out of view measured after such changes, and the last one
     /// drawn again to show the conversation in its place.
     measured: Option<u64>,
     redrawn: Option<u64>,
+    /// The last frame the column of checkboxes was sliding on.
+    slid: Option<u64>,
     /// The item, and how far down the conversation its top was.
     at: Option<(FeedId, f32)>,
     /// It is only the first in view, not one the person is at.
@@ -2769,7 +2811,14 @@ pub(crate) struct FeedAnchor {
     easing: f64,
     /// What it is on its way to: its end, or anything while its heights aren't those of its width.
     aim: Option<Aim>,
+    /// The person scrolls it with the keys, the keyboard on it; and the message a screen reader is on
+    /// then.
+    paged: bool,
+    reads: Option<FeedId>,
 }
+
+/// How much of the view Page Up and Page Down scroll.
+const PAGE: f32 = 0.9;
 
 /// What the conversation is on its way to, asked for again on each frame until it is there: what it
 /// goes past is laid out as it comes into view, and moves what is under it.
@@ -2802,8 +2851,8 @@ const AIM_MOST: f64 = 2.0;
 
 impl FeedAnchor {
     /// Before the conversation of `root` is drawn in `room` (see [`FeedAnchor::room`]): whether an
-    /// item keeps its place. `at_once`: all of the heights still to be measured are on this frame.
-    fn begin(&mut self, ctx: &egui::Context, root: &Path, room: [f32; 2], at_once: bool) -> bool {
+    /// item keeps its place. `more`: something out of view may be measured with it on this frame.
+    fn begin(&mut self, ctx: &egui::Context, root: &Path, room: [f32; 2], more: bool) -> bool {
         if self.root != root {
             *self = FeedAnchor { root: root.to_path_buf(), room, ..Default::default() };
         }
@@ -2817,7 +2866,7 @@ impl FeedAnchor {
             }
             self.changed = Some(now);
         }
-        if self.room != room || at_once {
+        if self.room != room || more {
             self.follow |= self.ended && !self.holding;
             self.holding = true;
         }
@@ -2921,6 +2970,11 @@ impl FeedAnchor {
         self.ended
     }
 
+    #[cfg(test)]
+    pub(crate) fn offset(&self) -> f32 {
+        self.offset
+    }
+
     /// Scrolls the conversation to `y`, of at most `most`, the next time it is drawn.
     fn send(&mut self, y: f32, most: f32) {
         (self.offset, self.scroll_to, self.ended) = (y, Some(y), most - y < 0.5);
@@ -3000,31 +3054,33 @@ pub(crate) fn is_fresh_conversation_note(item: &FeedItem) -> bool {
     matches!(item, FeedItem::Step { text, .. } if text == craft_anything_engine::workspace::FRESH_CONVERSATION_NOTE)
 }
 
-/// Whether a key pressed this frame may move the keyboard, to any item there is. In a text field
-/// the arrow keys move its cursor.
-pub(crate) fn keyboard_moves(ui: &Ui) -> bool {
+/// The key pressed this frame that may move the keyboard, in a conversation `wide`: the last one, as
+/// egui takes it. In a text field the arrow keys move its cursor.
+pub(crate) fn keyboard_moves(ui: &Ui, wide: f32) -> Option<Keys> {
     let in_text = ui.ctx().text_edit_focused();
+    // Egui weighs a place's distance by how straight it is ahead, and takes none more than 45 degrees
+    // off. So one `wide` up or down is that way wherever across it is, and is taken before one three
+    // times as far.
+    let far = 3.0 * wide;
     ui.input(|i| {
-        i.events.iter().any(|e| match e {
-            egui::Event::Key { key: egui::Key::Tab, pressed, .. } => *pressed,
-            egui::Event::Key { key: egui::Key::ArrowUp | egui::Key::ArrowDown | egui::Key::ArrowLeft | egui::Key::ArrowRight, pressed, .. } => {
-                *pressed && !in_text
+        i.events.iter().rev().find_map(|e| match e {
+            egui::Event::Key { key: egui::Key::Tab, pressed: true, .. } => Some(Keys::Tab),
+            egui::Event::Key { key: egui::Key::ArrowUp | egui::Key::ArrowDown | egui::Key::ArrowLeft | egui::Key::ArrowRight, pressed: true, .. } => {
+                (!in_text).then_some(Keys::Arrow { far })
             }
-            _ => false,
+            _ => None,
         })
     })
 }
 
-/// Whether messages out of view are needed this frame: a screen reader reads them, the keyboard may
-/// move into them or be in them, and a selection that loses an end is dropped. The conversation,
-/// which can be long, goes by which of them are (`feed_layout::needs`).
-pub(crate) fn needs_whole_feed(ui: &Ui) -> bool {
-    let ctx = ui.ctx();
-    keyboard_moves(ui)
-        // A pane's tab is outside the conversation, and has the keyboard while its pane slides.
-        || (ctx.memory(|m| m.focused().is_some_and(|id| !crate::panes::is_tab(id))) && !ctx.text_edit_focused())
-        || ctx.plugin_opt::<egui::text_selection::LabelSelectionState>().is_some_and(|p| p.lock().has_selection())
-        || has_reader(ui)
+/// How far past the edges of its view a list is laid out, so the message next to the last one in
+/// view is there for a screen reader, and for the keyboard, to go to: further than the gap between
+/// two.
+pub(crate) const BESIDE_VIEW: f32 = 4.0 * chat::MESSAGE_GAP;
+
+/// Whether an item shows something in the conversation.
+pub(crate) fn shows(item: &FeedItem, advanced: bool) -> bool {
+    !matches!(item, FeedItem::Plan(_) | FeedItem::PlanDismissed) && (advanced || !matches!(item, FeedItem::Work { .. }))
 }
 
 /// Whether a screen reader, or something else that asks for it, is told what the window shows.
@@ -3081,7 +3137,7 @@ fn draw_items(
         crate::motion::next_frame(ctx);
     }
     if heights.last.root != ws.root {
-        heights.last = LastDrawn { root: ws.root.clone(), ..Default::default() };
+        heights.last = LastDrawn::of(&ws.root);
     }
     if heights.mixed || heights.key.as_ref() != Some(&key) {
         let same_but_width = heights
@@ -3129,12 +3185,25 @@ fn draw_items(
     let reveal = reveal || matched;
     let stars = crate::stars::of(app, &ws.root);
     // What is needed though it is out of view, and what is gone through to find its place.
-    let mut needs = feed_layout::needs(ui, &heights.last, items);
+    let focused = feed_layout::focused(ui, &heights.last, items);
     let held = app.feed_anchor.at.as_ref().filter(|_| app.feed_anchor.holding).and_then(|(id, _)| items.position(id));
-    needs.items.extend(held.map(|i| i..i + 1));
-    if needs.whole && heights.stale.take().is_some() {
-        // All of them are measured on this frame.
-        app.feed_anchor.measured = Some(frame);
+    let mut needs = feed_layout::Needs { items: focused.iter().copied().chain(held).map(|i| i..i + 1).collect() };
+    let keys = keyboard_moves(ui, full);
+    if let Some(keys) = keys {
+        // The buttons of a message; while messages are selected, the checkbox of one that has it.
+        let takes = |i: usize| match items.get(i) {
+            Some(item @ (FeedItem::User(_) | FeedItem::Agent { .. })) => {
+                let said = message_actions::words(item).is_some_and(|w| !w.trim().is_empty());
+                said && (!checks.on || items.id(i).is_some_and(|id| message_actions::is_kept(item, &id)))
+            }
+            Some(FeedItem::Work { .. }) => advanced,
+            _ => false,
+        };
+        let open = |run: usize| items.id(run).is_some_and(|id| ctx.data(|d| d.get_temp(fold_id(&ws.root, &id))).unwrap_or(false));
+        needs.items.extend(heights.places.reach(keys, &focused, takes, open));
+        if heights.stale.is_some() {
+            app.feed_anchor.measured = Some(frame);
+        }
     }
     let mut gone_to = needs.items.clone();
     gone_to.extend(goto.or(again).map(|i| i..i + 1));
@@ -3147,6 +3216,9 @@ fn draw_items(
         went: false,
         fresh: std::collections::HashSet::new(),
         again: false,
+        list: tell_list(ui, list_id(&ws.root), heights.places.shown()),
+        nth: None,
+        nodes: Vec::new(),
         stars,
         checks,
         beside: message_actions::beside(full),
@@ -3175,13 +3247,18 @@ fn draw_items(
         named: false,
         arrivals,
     };
+    if let Some(list) = pass.list {
+        // The scroll bar's part, for assistive technology (`show` does what is asked).
+        ctx.accesskit_node_builder(list, |node| {
+            node.add_action(egui::accesskit::Action::ScrollUp);
+            node.add_action(egui::accesskit::Action::ScrollDown);
+        });
+    }
     let mut places = std::mem::take(&mut heights.places);
     let mut at = 0;
     while at < places.parts.len() {
         let y = ui.cursor().min.y;
-        if !pass.needs.whole
-            && let Some(jump) = places.jump(at, y, ui.clip_rect().y_range(), &stops)
-        {
+        if let Some(jump) = places.jump(at, y, ui.clip_rect().y_range().expand(BESIDE_VIEW), &stops) {
             ui.add_space(jump.height);
             ui.skip_ahead_auto_ids(jump.ids as usize);
             pass.named = places.parts.get(jump.to - 1).is_some_and(|p| p.named);
@@ -3193,7 +3270,7 @@ fn draw_items(
         crate::frame_time_tests::count(crate::frame_time_tests::Work::Walk);
         let asked = questions_up_to(app, ui, part.items().start);
         let lead = ui.cursor().min.y - y;
-        (pass.ids, pass.restless) = (asked, false);
+        (pass.ids, pass.restless, pass.nth) = (asked, false, Some(part.nth));
         pass.part(app, ui, ws, items, part);
         places.walked(at, feed_layout::Walked { height: ui.cursor().min.y - y, lead, ids: pass.ids, named: pass.named, restless: pass.restless });
         at += 1;
@@ -3216,7 +3293,17 @@ fn draw_items(
     }
     app.outline.top = pass.top.map(|i| (ws.root.clone(), i));
     app.feed_anchor.spans = pass.drawn.iter().map(|(_, r)| egui::Rangef::new(r.top() - top, r.bottom() - top)).collect();
-    note_focused_item(app, ctx, ws, items, &pass.drawn, layer, view);
+    heights.last.nodes = std::mem::take(&mut pass.nodes);
+    if let Some((widget, id)) = note_focused_item(app, ctx, ws, items, &pass.drawn, layer, view) {
+        heights.last.keyboard_in(widget, id);
+    }
+    // What the outline or a jump goes to is brought to its own place in the view.
+    let sent = pass.went || app.feed_anchor.aim.is_some();
+    if let Some(on) = heights.last.keyboard.moved_to(ui, keys.is_some()).filter(|_| !sent)
+        && item_at(items, &pass.drawn, on.center()).is_some()
+    {
+        bring_into_view(ui, on, view);
+    }
     let place = |id: &FeedId| pass.drawn.iter().find(|(drawn, _)| items.id(*drawn).as_ref() == Some(id)).map(|(_, r)| r.top() - top);
     let kept = app.feed_anchor.at.as_ref().and_then(|(id, _)| place(id));
     if !app.feed_anchor.drawn(kept, moving) {
@@ -3312,8 +3399,8 @@ fn measure_again(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, items: &Feed, 
 }
 
 /// Keep which of the feed's items the keyboard is in, for "Star or unstar this message": the one
-/// holding the focused widget. Kept while the palette or a shortcut's second key is open over it;
-/// dropped once the keyboard is somewhere else.
+/// holding the focused widget; returned with that widget. Kept while the palette or a shortcut's
+/// second key is open over it; dropped once the keyboard is somewhere else.
 fn note_focused_item(
     app: &mut CraftApp,
     ctx: &egui::Context,
@@ -3322,16 +3409,18 @@ fn note_focused_item(
     drawn: &[(usize, egui::Rect)],
     layer: egui::LayerId,
     view: egui::Rect,
-) {
-    let Some(focused) = ctx.memory(|m| m.focused()) else { return };
+) -> Option<(egui::Id, FeedId)> {
+    let focused = ctx.memory(|m| m.focused())?;
     // Only a widget in the feed's own layer and in its view: a popup over the feed (a shortcut's
     // second key waiting, a menu) or the prompt box's row under it isn't in a message there.
     let at = ctx.read_response(focused).map(|r| (r.layer_id, r.rect.center())).filter(|(l, p)| *l == layer && view.contains(*p)).map(|(_, p)| p);
-    match at.and_then(|p| item_at(items, drawn, p)) {
-        Some(id) => app.outline.focused = Some((ws.root.clone(), id)),
+    let item = at.and_then(|p| item_at(items, drawn, p));
+    match &item {
+        Some(id) => app.outline.focused = Some((ws.root.clone(), id.clone())),
         None if !app.state.palette.open && app.state.keys.chord.is_none() => app.outline.focused = None,
         None => {}
     }
+    item.map(|id| (focused, id))
 }
 
 /// The item drawn at `p`, or beside it where its checkbox is.
@@ -3362,6 +3451,74 @@ fn item_near(app: &CraftApp, ui: &Ui, items: &Feed, drawn: &[(usize, egui::Rect)
 /// the keyboard to it and until the keyboard leaves it.
 pub(crate) fn item_anchor(root: &Path, id: &FeedId) -> egui::Id {
     egui::Id::unique(("feed-item-anchor", root, id))
+}
+
+/// The id of the line a run of work folds into, by the run's first item, and of whether it is open.
+pub(crate) fn fold_id(root: &Path, first: &FeedId) -> egui::Id {
+    egui::Id::unique(("feed-work", root, first))
+}
+
+/// The list the messages of `root`'s conversation are in, for a screen reader.
+fn list_id(root: &Path) -> egui::Id {
+    egui::Id::unique(("feed-list", root))
+}
+
+/// Brings what has the keyboard `on` into `view`, if it isn't all there.
+pub(crate) fn bring_into_view(ui: &Ui, on: egui::Rect, view: egui::Rect) {
+    if on.top() < view.top() || on.bottom() > view.bottom() {
+        ui.scroll_to_rect(on.expand2(Vec2::new(0.0, theme::space::LG)), None);
+    }
+}
+
+/// Tells a screen reader of a list `id` of messages, `count` in all. Only the ones in view, and those
+/// next to them, are in it at a time, each with its place among all of them ([`tell_message`]);
+/// scrolling, or going to the last one, brings the next. `None` with no screen reader.
+pub(crate) fn tell_list(ui: &Ui, id: egui::Id, count: usize) -> Option<egui::Id> {
+    if !has_reader(ui) {
+        return None;
+    }
+    ui.ctx().register_accesskit_parent(id, ui.unique_id());
+    ui.ctx().accesskit_node_builder(id, |node| {
+        node.set_role(egui::accesskit::Role::List);
+        node.set_label(tr("Messages"));
+        node.set_size_of_set(count);
+        node.set_bounds(accesskit_rect(ui.clip_rect()));
+        id
+    })
+}
+
+/// What a message is drawn in, keyed by `key`: for a screen reader one of `list`. It is an article, as
+/// in a feed, and not a row: it has words and buttons of its own to go through, which would be read
+/// twice if it had a name too.
+pub(crate) fn message_ui(key: impl std::hash::Hash + std::fmt::Debug, list: Option<egui::Id>) -> egui::UiBuilder {
+    let builder = egui::UiBuilder::new().id_salt(key);
+    match list {
+        Some(list) => builder.accessibility_parent(list).accessibility_role(egui::accesskit::Role::Article),
+        None => builder,
+    }
+}
+
+/// Tells a screen reader that what is drawn in `ui` ([`message_ui`]) is the `nth` message, from 1, of
+/// its list. Returns what it is told as. Egui brings it into view when asked to.
+pub(crate) fn tell_message(ui: &Ui, nth: Option<usize>) -> egui::Id {
+    let id = ui.unique_id();
+    ui.ctx().accesskit_node_builder(id, |node| {
+        if let Some(nth) = nth {
+            // Accesskit counts from 0.
+            node.set_position_in_set(nth.saturating_sub(1));
+        }
+        node.add_action(egui::accesskit::Action::ScrollIntoView);
+    });
+    id
+}
+
+/// Tells a screen reader where `id` is.
+pub(crate) fn tell_place(ui: &Ui, id: egui::Id, rect: egui::Rect) {
+    ui.ctx().accesskit_node_builder(id, |node| node.set_bounds(accesskit_rect(rect)));
+}
+
+fn accesskit_rect(r: egui::Rect) -> egui::accesskit::Rect {
+    egui::accesskit::Rect { x0: r.min.x.into(), y0: r.min.y.into(), x1: r.max.x.into(), y1: r.max.y.into() }
 }
 
 #[cfg(test)]
@@ -3417,6 +3574,11 @@ struct Pass<'a> {
     /// ([`measure_again`]), so these aren't laid out again.
     fresh: std::collections::HashSet<(FeedId, bool)>,
     again: bool,
+    /// For a screen reader, the list the messages are in ([`tell_list`]), which of them the part
+    /// being drawn is, from 1, and what each one drawn is told as.
+    list: Option<egui::Id>,
+    nth: Option<usize>,
+    nodes: Vec<(egui::Id, FeedId, Option<String>)>,
     /// The starred messages' numbers.
     stars: Arc<std::collections::HashSet<u64>>,
     /// The column of checkboxes on the left (`crate::selecting`), and where the messages start.
@@ -3476,6 +3638,25 @@ impl Pass<'_> {
         }
     }
 
+    /// Tells a screen reader that what is drawn in `ui` is the message `id` of the list, or a line of
+    /// folded work; `name`: what to call it when the reader is put on it.
+    fn tell(&mut self, ui: &Ui, id: &FeedId, name: impl FnOnce() -> Option<String>) {
+        if self.list.is_none() || self.again {
+            return;
+        }
+        // What is in an open run of work isn't counted.
+        let node = tell_message(ui, self.nth);
+        ui.ctx().accesskit_node_builder(node, |node| node.add_action(egui::accesskit::Action::Focus));
+        self.nodes.push((node, id.clone(), name()));
+    }
+
+    /// Where the one last told of is, once it is drawn.
+    fn told(&self, ui: &Ui, rect: egui::Rect) {
+        if let Some((node, ..)) = self.nodes.last().filter(|_| !self.again) {
+            tell_place(ui, *node, rect);
+        }
+    }
+
     /// How far in the part keyed `key`, about to be drawn at the cursor, has faded.
     fn fade(&mut self, ui: &Ui, key: &(FeedId, bool)) -> f32 {
         let in_view = ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, Vec2::new(self.width, 1.0)));
@@ -3499,7 +3680,7 @@ impl Pass<'_> {
         let needed = if self.again { !self.fresh.contains(key) } else { self.needs.has(i) };
         let Some((_, h)) = self.heights.get(key).copied().filter(|(m, _)| !needed && mark == Some(*m)) else { return false };
         let size = Vec2::new(self.width, h);
-        if ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size)) {
+        if ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size).expand2(Vec2::new(0.0, BESIDE_VIEW))) {
             return false;
         }
         // One id, as drawing it takes.
@@ -3515,7 +3696,7 @@ impl Pass<'_> {
         let Some(first) = items.id(run.start) else { return };
         let ctx = ui.ctx().clone();
         // Keyed on the run's first item, so it stays with the run when items before it go.
-        let fold = egui::Id::unique(("feed-work", &ws.root, &first));
+        let fold = fold_id(&ws.root, &first);
         // The find bar's match is in it: it opens to show it.
         if self.reveal && self.find.is_some_and(|i| run.contains(&i)) {
             ctx.data_mut(|d| d.insert_temp(fold, true));
@@ -3536,14 +3717,16 @@ impl Pass<'_> {
         ));
         if !self.skip(ui, run.start, &key, mark.filter(|_| !goto)) {
             let shown = self.fade(ui, &key);
-            let builder = &self.builder;
-            let drawn = ui.push_id(("feed run", &first), |ui| {
+            let parts = feed_view::parts(&summary);
+            let drawn = ui.scope_builder(message_ui(("feed run", &first), self.list), |ui| {
+                self.tell(ui, &first, || Some(parts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join(", ")));
                 ui.multiply_opacity(shown);
                 if named {
-                    feed_view::speaker(ui, feed_view::Speaker::Builder(builder), None, 0.0);
+                    feed_view::speaker(ui, feed_view::Speaker::Builder(&self.builder), None, 0.0);
                 }
-                feed_view::work_row(ui, fold, &feed_view::parts(&summary), open)
+                feed_view::work_row(ui, fold, &parts, open)
             });
+            self.told(ui, drawn.response.rect);
             let row = &drawn.inner;
             if row.clicked() {
                 ctx.data_mut(|d| d.insert_temp(fold, !open));
@@ -3563,6 +3746,7 @@ impl Pass<'_> {
             ui.add_space(chat::MESSAGE_GAP);
         }
         self.mark_top(ui, run.start, y0);
+        self.nth = None;
         let open = ctx.data(|d| d.get_temp::<bool>(fold)).unwrap_or(false);
         let openness = crate::motion::ease(&ctx, fold.with("openness"), open, crate::motion::Motion::Fold);
         self.restless |= openness != f32::from(u8::from(open));
@@ -3613,7 +3797,7 @@ impl Pass<'_> {
         let (Some(item), Some(id)) = (items.get(i), items.id(i)) else { return };
         // Nothing is drawn for these here (the plan is pinned or in "Needs you"; Simple mode hides
         // the tool-by-tool work), so they take no gap either: else the feed ends in an empty band.
-        if matches!(item, FeedItem::Plan(_) | FeedItem::PlanDismissed) || (matches!(item, FeedItem::Work { .. }) && !self.advanced) {
+        if !shows(item, self.advanced) {
             return;
         }
         let named = match item {
@@ -3674,7 +3858,12 @@ impl Pass<'_> {
         // Keyed by the item's id, so what egui keeps for it (a folded section) stays with it
         // when items before it go.
         let faded = self.fade(ui, &key);
-        let drawn = ui.push_id(("feed item", &id), |ui| {
+        let builder = self.builder.clone();
+        let drawn = ui.scope_builder(message_ui(("feed item", &id), self.list), |ui| {
+            self.tell(ui, &id, || match item {
+                FeedItem::Step { text, .. } => Some(text.clone()),
+                _ => crate::outline::item_name(item, &builder),
+            });
             ui.multiply_opacity(faded);
             // The message's checkbox, level with its first line, whose middle is at `y`. Drawn as
             // the message is, so Tab meets them in the conversation's order.
@@ -3763,6 +3952,7 @@ impl Pass<'_> {
                 }
             }
         });
+        self.told(ui, drawn.response.rect);
         // A message folding or unfolding is between heights: neither is the one to remember.
         self.restless |= moving;
         self.fresh.insert(key.clone());
@@ -6385,16 +6575,19 @@ mod tests {
                 .collect();
             (ctx.viewport(|v| v.prev_pass.widgets.layers().map(|(_, w)| w.len()).sum::<usize>()), shown)
         };
+        // Every item is laid out once, to know how tall it is.
+        let (all, _) = frame(Vec::new(), false);
         for _ in 0..8 {
             frame(Vec::new(), false);
         }
         let (in_view, shown) = frame(Vec::new(), false);
         assert!(!shown.is_empty());
-        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-        // Keyboard navigation can go to any item.
-        let (all, shown_whole) = frame(vec![key(egui::Key::Tab)], false);
         assert!(in_view * 5 < all, "{in_view} of {all} widgets");
-        assert_eq!(shown, shown_whole, "what's in view stays where it is");
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        // Keyboard navigation can go to any item, and lays out the ones it can go to next.
+        let (next, shown_then) = frame(vec![key(egui::Key::Tab)], false);
+        assert!(next * 5 < all, "{next} of {all} widgets");
+        assert_eq!(shown, shown_then, "what's in view stays where it is");
         ctx.memory_mut(|m| m.stop_text_input());
         assert!(frame(Vec::new(), false).0 * 5 < all);
         // A folded checklist is replaced: what follows it moves up, and keeps its own heights.
@@ -6402,9 +6595,10 @@ mod tests {
         frame(Vec::new(), false);
         let (_, shown) = frame(Vec::new(), false);
         assert_eq!(shown, frame(vec![key(egui::Key::Tab)], false).1);
-        // A screen reader reads all of it.
+        // A screen reader is told of what is in view and next to it, and comes to the rest by paging or
+        // moving (`frame_time_tests` walks through all of it).
         ctx.enable_accesskit();
-        assert!(frame(Vec::new(), false).0 * 2 > all);
+        assert!(frame(Vec::new(), false).0 * 5 < all);
     }
 
     /// What is kept for an item (a run of work the person opened, a section in it they folded) is
@@ -6512,8 +6706,7 @@ mod tests {
     }
 
     /// A long conversation's finished work stays folded without being laid out, even on a frame
-    /// that needs every item (the keyboard moving, a screen reader); opening one run lays out only
-    /// its own items.
+    /// that needs every item (the first one); opening one run lays out only its own items.
     #[test]
     fn folded_work_is_not_laid_out_in_a_long_conversation() {
         let d = tempfile::tempdir().unwrap();
@@ -6540,13 +6733,14 @@ mod tests {
         for _ in 0..6 {
             laid_out(&mut app, Vec::new());
         }
-        let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-        let whole = laid_out(&mut app, vec![tab.clone()]);
+        app.feed_heights = Default::default();
+        let whole = laid_out(&mut app, Vec::new());
         assert!(whole <= messages, "{whole} items laid out for {messages} messages of {}", app.state.feed.len());
         // Open the last run: its three items join, nothing else.
         let first = app.state.feed.id(app.state.feed.len() - 4).unwrap();
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("feed-work", &root, &first)), true));
-        let opened = laid_out(&mut app, vec![tab]);
+        app.feed_heights = Default::default();
+        let opened = laid_out(&mut app, Vec::new());
         assert!(opened > whole && opened <= whole + 3, "{opened} laid out with one run of three open, {whole} without");
     }
 
@@ -6680,9 +6874,9 @@ mod tests {
             let kept = frame(&mut app, Vec::new()).0;
             let height = |app: &CraftApp| app.feed_heights.heights.values().map(|(_, h)| *h).sum::<f32>();
             let sum = height(&app);
-            let arrow = egui::Event::Key { key: egui::Key::ArrowUp, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-            let (shown, laid_out) = frame(&mut app, vec![arrow]);
-            assert!(laid_out >= all, "an arrow key needs every item");
+            app.feed_heights = Default::default();
+            let (shown, laid_out) = frame(&mut app, Vec::new());
+            assert!(laid_out >= all, "with no height known every item is laid out");
             assert_eq!(kept, shown, "selecting {on}: nothing moves when every item is laid out");
             assert!((height(&app) - sum).abs() < 1.0, "selecting {on}: {sum} kept, {} laid out", height(&app));
         }
