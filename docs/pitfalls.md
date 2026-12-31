@@ -2153,3 +2153,21 @@ drawn, so a drag has frames without a change. One of those counted as the end of
 conversation was laid out on it and the page was drawn twice on three frames in a row. What ends
 when something keeps still waits for some frames and some time (`motion::keeps_still`), and a test
 of a drag also changes it on every second frame, every third and irregularly.
+
+**Frame time was checked with short conversations.** What is out of view was skipped, and a frame
+still went through every item, looked for the plan and the questions, copied lists and compared them.
+A click on a word or the keyboard on any control laid out the whole conversation on every frame, and
+so did the one frame after each slide (120 ms with 4,500 items in a debug build). Measure with a long
+conversation and a short one side by side (`frame_time_tests::frame_times`), in each state the page
+can be in, and look at the worst frame, not only the middle one. Keep what is made from the
+conversation with its `Feed::stamp`, build it again from `Feed::unchanged_since`, and test that by
+counting the work, not the time.
+
+**Items out of view were measured where they are, a few on each frame.** Each few changed the height
+of what is above the view, so the conversation moved and the page was drawn again on frame after
+frame. Measure them apart from the page, and take the new heights and the new scroll offset together
+on the next frame (`project::measure_again`).
+
+**A cost was paid for something the library didn't do.** The whole conversation was laid out to keep a
+text selection that is scrolled out of view, and egui drops that selection all the same: a label out
+of view never reaches its selection code. Test that a costly special case does what it is for.
