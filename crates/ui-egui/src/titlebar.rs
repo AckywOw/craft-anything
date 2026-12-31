@@ -589,7 +589,7 @@ fn more(app: &mut CraftApp, ui: &mut Ui, f: Fit, w: &Widths, parts: &Parts) {
         n.set_expanded(open);
         n.set_has_popup(egui::accesskit::HasPopup::Menu);
     });
-    let escaped = was_open && !open && ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let escaped = was_open && !open && crate::keys::escape_pressed(ui.ctx());
     if let Some((pick, by_keys)) = picked {
         match pick {
             MorePick::Ai(pick) => apply_ai(app, pick),
@@ -931,7 +931,7 @@ fn backend_icon(app: &mut CraftApp, ui: &mut Ui) {
         n.set_expanded(open);
         n.set_has_popup(egui::accesskit::HasPopup::Menu);
     });
-    let escaped = was_open && !open && ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let escaped = was_open && !open && crate::keys::escape_pressed(ui.ctx());
     if let Some((p, by_keys)) = picked {
         apply_ai(app, p);
         if by_keys && !app.state.settings_open {

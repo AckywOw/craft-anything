@@ -55,6 +55,7 @@ mod prompt_options;
 pub mod raw_view;
 pub mod report;
 mod requests_ui;
+mod runtime;
 pub mod samples;
 pub mod schema_form;
 pub mod selecting;
@@ -1064,7 +1065,7 @@ impl CraftApp {
         app
     }
 
-    /// Fonts and image loaders; call once with the egui context.
+    /// Fonts, image loaders and craft-ui's runtime ([`runtime`]); call once with the egui context.
     pub fn setup_context(ctx: &egui::Context) {
         theme::install_fonts(ctx);
         egui_extras::install_image_loaders(ctx);
@@ -1073,6 +1074,7 @@ impl CraftApp {
             o.zoom_with_keyboard = false;
             o.input_options.line_scroll_speed = theme::WHEEL_STEP;
         });
+        runtime::install(ctx);
     }
 
     /// Gives the macOS app its menu bar (nothing elsewhere). Call once the window is open.
@@ -3131,7 +3133,7 @@ impl CraftApp {
         selections::follow_page(self);
         keys::dispatch(self, ctx);
         // After the dispatcher: a two-step shortcut's Esc is its own.
-        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let esc = keys::escape_pressed(ctx);
         // A zoom saved from outside the range comes back inside it.
         let zoom = ctx.zoom_factor();
         let next = bounded_zoom(zoom);
@@ -3139,6 +3141,10 @@ impl CraftApp {
             ctx.set_zoom_factor(next);
         }
         if esc {
+            // egui drops text selected in labels for the Esc in its own input only.
+            if let Some(text) = ctx.plugin_opt::<egui::text_selection::LabelSelectionState>() {
+                text.lock().clear_selection();
+            }
             if self.state.palette.open {
                 self.state.palette.open = false;
             } else if self.state.modal.is_some() {
@@ -3279,7 +3285,10 @@ impl eframe::App for CraftApp {
         #[cfg(target_os = "macos")]
         menu::feed(self, ctx, raw_input);
         #[cfg(not(target_os = "macos"))]
-        let _ = (ctx, raw_input);
+        let _ = raw_input;
+        for words in runtime::before_frame(ctx) {
+            keys::say(self, words);
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

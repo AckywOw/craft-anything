@@ -22,7 +22,7 @@ use crate::{CraftApp, feed_view, icons, message_actions, outline, selections, st
 use craft_anything_ai::rebuild::feed::FeedId;
 use craft_anything_engine::workspace::Workspace;
 use craft_anything_engine::workspace::selections::Selection;
-use egui::{Id, Key, Modifiers, Rect, RichText, Sense, Ui, Vec2, ViewportCommand, vec2};
+use egui::{Id, Rect, RichText, Sense, Ui, Vec2, ViewportCommand, vec2};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -312,7 +312,7 @@ fn window(app: &CraftApp, ctx: &egui::Context, w: &mut MessageWindow, shown: &Sh
         let mut pressed = Pressed::default();
         let front = std::mem::take(&mut w.front);
         if !w.embedded {
-            pressed.close = ui.input(|i| i.viewport().close_requested()) || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            pressed.close = ui.input(|i| i.viewport().close_requested()) || crate::keys::take_escape(ui.ctx());
             if front {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(false));
                 ui.ctx().send_viewport_cmd(ViewportCommand::Focus);

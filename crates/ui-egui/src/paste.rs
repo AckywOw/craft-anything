@@ -79,7 +79,11 @@ pub fn picture_wanted(ctx: &egui::Context) -> bool {
     if before.pass == pass && pass != 0 {
         return before.wanted;
     }
-    let now = Watch { pass, ..ctx.input(|i| step(before, &i.raw.events, i.modifiers)) };
+    let mut events = crate::runtime::clipboard_events(ctx);
+    let now = ctx.input(|i| {
+        events.extend_from_slice(&i.raw.events);
+        Watch { pass, ..step(before, &events, i.modifiers) }
+    });
     ctx.data_mut(|d| d.insert_temp(id, now));
     now.wanted
 }
@@ -261,6 +265,23 @@ mod tests {
                 assert_eq!(h.state(), &(String::new(), pastes), "pasted in {on}, attach: {attach}, menu: {menu}");
             }
         }
+    }
+
+    /// With the keyboard nowhere the picture still goes to the prompt box, though craft-ui's
+    /// runtime keeps what the window sends out of egui's input then.
+    #[test]
+    fn a_picture_pasted_with_nothing_focused_goes_to_the_prompt_box() {
+        let mut h = prompt_box(true);
+        crate::CraftApp::setup_context(&h.ctx);
+        h.run();
+        assert!(h.ctx.memory(|m| m.focused().is_none()));
+        h.event(egui::Event::Copy);
+        h.event(egui::Event::Paste("words".into()));
+        h.run();
+        assert_eq!(h.state(), &(String::new(), 0));
+        h.event(picture());
+        h.run();
+        assert_eq!(h.state(), &(String::new(), 1));
     }
 
     #[test]

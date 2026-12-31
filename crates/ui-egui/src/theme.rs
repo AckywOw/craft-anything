@@ -9,7 +9,11 @@
 //! reads as text on every surface, and status colours a soft wash for their background.
 
 use craft_anything_engine::evidence::Confidence;
+use craft_behavior::MotionMode;
+use craft_theme::{Mode, Rgba, TypeStyle};
 use craft_ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, Stack, UiFonts};
+use craft_ui::runtime::env::{ThemeScope, with_env};
+use craft_ui::style::{TokenAdjust, TokenCx};
 use egui::epaint::text::VariationCoords;
 use egui::{Color32, CornerRadius, FontData, FontFamily, FontId, FontTweak, Stroke, TextStyle, Visuals};
 use serde::{Deserialize, Serialize};
@@ -408,6 +412,47 @@ fn tokens_id() -> egui::Id {
     egui::Id::unique("craft-anything-theme")
 }
 
+// ---- craft-ui's components in the app's look -----------------------------------------------------
+
+/// Runs `body` with this theme's look and the app's motion for the craft-ui components in it. A
+/// window opened inside (`egui::Window`, a popup) needs its own.
+pub fn craft_look<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let mode = if Tokens::get(ui.ctx()).dark() { Mode::Dark } else { Mode::Light };
+    let still = crate::motion::reduced(ui.ctx());
+    let set = |env: &mut craft_ui::runtime::env::Overrides| {
+        env.theme = Some(ThemeScope::new().mode(mode).adjust(&APP_LOOK));
+        env.motion = still.then_some(MotionMode::Reduced);
+    };
+    with_env(ui, set, body)
+}
+
+/// The app's look, over whatever theme craft-ui resolved.
+static APP_LOOK: TokenAdjust = TokenAdjust::new("craft-anything.look", app_look);
+
+fn app_look(to: &mut craft_theme::Tokens, cx: &TokenCx) {
+    let app = Tokens::for_kind(if cx.mode() == Mode::Dark { ThemeKind::Studio } else { ThemeKind::StudioLight });
+    let rgba = |c: Color32| Rgba(c.to_srgba_unmultiplied());
+
+    let surface = &mut to.color.surface;
+    (surface.background, surface.canvas, surface.panel) = (rgba(app.canvas), rgba(app.canvas), rgba(app.canvas));
+    (surface.raised, surface.sunken, surface.control) = (rgba(app.card), rgba(app.code_bg), rgba(app.field));
+    let text = &mut to.color.text;
+    (text.normal, text.muted, text.faint) = (rgba(app.text), rgba(app.text_dim), rgba(app.text_faint));
+    text.on_selected = rgba(app.text);
+    let line = &mut to.color.line;
+    (line.divider, line.border, line.mark, line.focus) = (rgba(app.separator), rgba(app.card_border), rgba(app.divider), rgba(app.accent_hover));
+    let accent = &mut to.color.accent;
+    (accent.text, accent.on_soft, accent.soft) = (rgba(app.accent_ink), rgba(app.accent_ink), rgba(app.accent_soft));
+    let state = &mut to.color.state;
+    (state.hover, state.pressed, state.selected) = (rgba(app.hover), rgba(app.pressed), rgba(app.accent_soft));
+
+    (to.shape.radius.sm, to.shape.radius.control, to.shape.radius.surface) = (app.radius_sm, app.radius, app.radius_lg);
+    let sized = |style: TypeStyle, size: f32| TypeStyle { line_height: style.line_height * size / style.size, size, ..style };
+    to.typography.body = sized(to.typography.body, BODY);
+    to.typography.body_strong = sized(to.typography.body_strong, BODY);
+    to.typography.mono = sized(to.typography.mono, LABEL);
+}
+
 // ---- fonts -------------------------------------------------------------------------------------
 
 /// Figtree, a variable font: one file set to each weight used here.
@@ -799,7 +844,11 @@ pub fn apply(ctx: &egui::Context, kind: ThemeKind) {
         wv.corner_radius = r;
         wv.expansion = 0.0;
     }
+    // craft-ui's runtime gives egui the text curve of the mode it was last told, a frame behind a
+    // change of theme (`crate::runtime`): both of egui's styles hold this theme's.
+    let curve = v.text_options.color_transfer_function;
     ctx.set_visuals(v);
+    ctx.all_styles_mut(|s| s.visuals.text_options.color_transfer_function = curve);
     // One set of sizes for both modes, Simple's, so switching modes changes what is shown, not
     // how big it is: zoom (Cmd/Ctrl + / −) makes everything bigger. Simple is for anyone,
     // including people who find small text hard to read. egui's own controls (combo boxes,

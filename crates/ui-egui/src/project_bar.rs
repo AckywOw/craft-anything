@@ -173,7 +173,7 @@ fn more(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, words: bool, size: Cont
         n.set_expanded(open);
         n.set_has_popup(egui::accesskit::HasPopup::Menu);
     });
-    let escaped = was_open && !open && ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let escaped = was_open && !open && crate::keys::escape_pressed(ui.ctx());
     if let Some((command, by_keys)) = picked {
         palette::run_app_command(app, ui.ctx(), command);
         // Back on the button, unless the entry opened a dialog, which takes the keyboard.

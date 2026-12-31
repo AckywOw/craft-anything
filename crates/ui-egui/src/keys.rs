@@ -21,6 +21,7 @@ use crate::i18n::{tr, trf};
 use crate::palette::{self, AppCommand};
 use crate::panes::Pane;
 use crate::theme::{self, Tokens};
+use craft_ui::runtime::keys::{Intent, with_window_intents};
 use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Ui, Vec2, pos2, vec2};
 
 /// How long a two-step shortcut waits for its second key, in seconds of the frame clock.
@@ -125,6 +126,38 @@ impl Said {
 /// Says `words` through the keyboard's live region.
 pub(crate) fn say(app: &mut CraftApp, words: String) {
     app.state.keys.said.say(words);
+}
+
+// ---- Escape -----------------------------------------------------------------------------------
+
+/// Whether Esc was pressed in this window on this frame, whoever has the keyboard. Every reader of
+/// Esc asks this, [`take_escape`] or [`dialog_closes`], never egui's input: craft-ui's runtime leaves an Esc there only
+/// for the app's own focused control or open menu, and gives one pressed with nothing focused as the
+/// window's own.
+pub fn escape_pressed(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.key_pressed(Key::Escape)) || window_escape(ctx, false)
+}
+
+/// [`escape_pressed`], and nothing after sees it.
+pub fn take_escape(ctx: &egui::Context) -> bool {
+    ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) || window_escape(ctx, true)
+}
+
+/// Whether the dialog `r` closes on this frame: a click beside it, or Esc while it is the front one.
+/// egui's own `should_close` sees only the Esc in its input.
+pub fn dialog_closes<T>(r: &egui::ModalResponse<T>) -> bool {
+    r.should_close() || (r.is_top_modal && !r.any_popup_open && window_escape(&r.response.ctx, true))
+}
+
+/// The Esc the runtime kept for the window, `take`n or left for others.
+fn window_escape(ctx: &egui::Context, take: bool) -> bool {
+    let mut pressed = false;
+    // The keys here have no direction, so no reading order.
+    with_window_intents(ctx, false, |keys| {
+        pressed = if take { keys.take(Intent::Cancel) } else { keys.untaken(&Intent::Cancel) };
+        take && pressed
+    });
+    pressed
 }
 
 // ---- reading the frame's keys (pure, tested) -----------------------------------------------------
@@ -284,6 +317,7 @@ pub fn dispatch(app: &mut CraftApp, ctx: &egui::Context) {
     let now = ctx.input(|i| i.time);
     let held = ctx.input(|i| i.modifiers.command);
     let mut reading = Reading { pending: app.state.keys.chord.as_ref().map(|p| p.since), ate: app.state.keys.ate };
+    // While a two-step shortcut waits its modifier is held, and the runtime leaves Esc in egui's input then.
     let heard = {
         let app = &*app;
         let free = page_free(app);

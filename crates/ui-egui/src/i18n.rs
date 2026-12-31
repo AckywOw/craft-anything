@@ -128,6 +128,24 @@ pub fn tr(s: &str) -> String {
     }
 }
 
+/// The catalog of `code` as craft-i18n reads it, for the words craft-ui's components bring: they are found by their
+/// English text, as [`tr`]'s are, and shown in English until a catalog has them. Read only once one is asked for.
+pub(crate) fn library_words(code: &str) -> (craft_i18n::I18n, craft_i18n::Lang) {
+    let catalog = LANGUAGES.iter().find(|l| l.code == code && !l.source.is_empty()).map(|l| {
+        let rows = || {
+            let row = |(key, text): (String, String)| format!("\t{}\t{}\n", craft_i18n::catalog::escape(&key), craft_i18n::catalog::escape(&text));
+            Ok(parse(l.source).into_iter().map(row).collect())
+        };
+        (l.code.to_string(), Some(l.name.to_string()), Box::new(rows) as craft_i18n::CatalogSource)
+    });
+    let (words, problems) = craft_i18n::I18n::from_sources(catalog, &[code]);
+    for p in problems {
+        log::warn!("craft-ui's words: {p}");
+    }
+    let lang = words.from_code(code).unwrap_or(craft_i18n::Lang::EN);
+    (words, lang)
+}
+
 /// Translate, then fill `{name}` placeholders in one pass (`platform::text::fill`), so an inserted
 /// value stays literal even when it looks like a placeholder.
 pub fn trf(s: &str, args: &[(&str, &str)]) -> String {
@@ -181,6 +199,21 @@ mod tests {
         assert_eq!(preferred_language(["en-US", "zh-CN"]), "en");
         assert_eq!(preferred_language(["sv-SE"]), "en");
         assert_eq!(preferred_language(std::iter::empty::<&str>()), "en");
+    }
+
+    /// craft-ui's own words come from the same catalogues, in every language that has one.
+    #[test]
+    fn craft_ui_reads_the_same_catalogs() {
+        use craft_ui::runtime::env::Words;
+        for l in LANGUAGES {
+            let (words, lang) = library_words(l.code);
+            assert_eq!(words.code(lang), l.code);
+            assert_eq!(words.check_all(), Vec::<String>::new(), "{}", l.code);
+            let more = parse(l.source).get("More").cloned().unwrap_or_else(|| "More".into());
+            let words = Words::from_i18n(std::sync::Arc::new(words), lang);
+            assert_eq!(words.get(craft_i18n::Word::keyed("any.id", "More")), more, "{}", l.code);
+            assert_eq!(words.get(craft_i18n::Word::keyed("any.id", "Not in a catalog")), "Not in a catalog", "{}", l.code);
+        }
     }
 
     /// Every registered catalogue parses, and all of them carry the same key set: a language that

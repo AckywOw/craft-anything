@@ -72,7 +72,7 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
             });
         }
     });
-    if !open || resp.should_close() {
+    if !open || crate::keys::dialog_closes(&resp) {
         app.state.settings_open = false;
     }
 }

@@ -1828,6 +1828,12 @@ focus on Esc as the frame begins, before any app code runs, so the check always 
 in the prompt box left the project (#2434). Ask about focus as the previous frame ended
 (`text_was_focused`), and test a key with a field focused, not only the key alone.
 
+**A key read straight from egui's input under craft-ui's runtime.** The runtime takes Esc, copy, cut
+and paste out of egui's input (its `raw` events too) while nothing has the keyboard. Every reader of
+the raw key went deaf then, egui's own among them: `Modal::should_close`, and the drop of text
+selected in labels. Read Esc through `keys::escape_pressed`, `take_escape` or `dialog_closes`, and
+clipboard events with `runtime::clipboard_events` added, and test each key with nothing focused too.
+
 **A view that asked to be scrolled on every frame.** The command palette called `scroll_to_me` on
 the selected row each frame, so the wheel's scroll was pulled back to it at once and the list
 kept jumping to the top (#584). Scroll something into view on the frame it changed (a key, a new

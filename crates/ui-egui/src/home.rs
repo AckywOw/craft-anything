@@ -270,7 +270,7 @@ pub fn modals(app: &mut CraftApp, ctx: &egui::Context) {
             // The layout regression checks the dialog's own viewport, not only the window.
             ui.data_mut(|d| d.insert_temp(egui::Id::unique("craft-modal-clip"), scroll.inner_rect));
         });
-    if resp.should_close() {
+    if crate::keys::dialog_closes(&resp) {
         dismiss(app);
     } else if close {
         app.state.modal = None;

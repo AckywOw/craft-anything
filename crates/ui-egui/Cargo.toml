@@ -19,6 +19,12 @@ craft-anything-ai = { workspace = true }
 craft-anything-setup = { workspace = true }
 craft-anything-platform = { workspace = true }
 craft-ui = { workspace = true }
+# What craft-ui's runtime takes from the app (`runtime`) and its look (`theme`).
+craft-behavior = { workspace = true }
+craft-host = { workspace = true }
+craft-i18n = { workspace = true }
+craft-theme = { workspace = true }
+craft-window = { workspace = true }
 # Reads the system's reduced-motion preference (Settings › Reduce motion follows it).
 craft-platform = { workspace = true, features = ["appearance"] }
 egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
@@ -49,11 +55,6 @@ muda = { version = "0.21.2", default-features = false }
 
 [dev-dependencies]
 craft-anything-testkit = { workspace = true }
-# The trial of craft-ui's list (`rich_rows`).
-craft-behavior = { workspace = true }
-craft-host = { workspace = true }
-craft-theme = { workspace = true }
-craft-window = { workspace = true }
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot", "eframe"] }
 tempfile = "3"
 

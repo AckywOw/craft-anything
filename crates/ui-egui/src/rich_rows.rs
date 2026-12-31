@@ -1,16 +1,10 @@
 //! A trial of craft-ui's `RichList` in this app's window (R2.15): generated rows in the app's look, built for tests only.
-//!
-//! Without craft-ui's runtime on the context the list draws, but the wheel and clicks do nothing. The runtime also handles
-//! Tab, F6 and Escape for the whole window, so the app doesn't install it yet; only the test calls [`install_runtime`].
+//! It runs on the runtime every window of the app has ([`crate::runtime`]).
 
 use crate::i18n::tr;
-use crate::theme::{self, ThemeKind, Tokens};
-use craft_behavior::{ContentHash, DisplayOrder, Insets, MotionMode, PlanBlock, RowPlan, TextSpan, TextSpec};
-use craft_theme::{Mode, Rgba, TypeStyle};
+use crate::theme::{Tokens, craft_look};
+use craft_behavior::{ContentHash, DisplayOrder, Insets, PlanBlock, RowPlan, TextSpan, TextSpec};
 use craft_ui::list::{CardKind, CardPaint, PlanRow, RichList, RichListState, RichRows};
-use craft_ui::runtime::env::{ThemeScope, with_env};
-use craft_ui::style::{TokenAdjust, TokenCx};
-use egui::Color32;
 use std::sync::Arc;
 
 /// The looks a row's card can have, as the plan numbers them.
@@ -72,48 +66,9 @@ impl RichRows<usize> for Rows {
     }
 }
 
-/// The app's look, over whatever theme craft-ui resolved.
-static APP_LOOK: TokenAdjust = TokenAdjust::new("craft-anything.look", app_look);
-
-fn app_look(to: &mut craft_theme::Tokens, cx: &TokenCx) {
-    let app = Tokens::for_kind(if cx.mode() == Mode::Dark { ThemeKind::Studio } else { ThemeKind::StudioLight });
-    let rgba = |c: Color32| Rgba(c.to_srgba_unmultiplied());
-
-    let surface = &mut to.color.surface;
-    (surface.background, surface.canvas, surface.panel) = (rgba(app.canvas), rgba(app.canvas), rgba(app.canvas));
-    (surface.raised, surface.sunken, surface.control) = (rgba(app.card), rgba(app.code_bg), rgba(app.field));
-    let text = &mut to.color.text;
-    (text.normal, text.muted, text.faint) = (rgba(app.text), rgba(app.text_dim), rgba(app.text_faint));
-    text.on_selected = rgba(app.text);
-    let line = &mut to.color.line;
-    (line.divider, line.border, line.mark, line.focus) = (rgba(app.separator), rgba(app.card_border), rgba(app.divider), rgba(app.accent_hover));
-    let accent = &mut to.color.accent;
-    (accent.text, accent.on_soft, accent.soft) = (rgba(app.accent_ink), rgba(app.accent_ink), rgba(app.accent_soft));
-    let state = &mut to.color.state;
-    (state.hover, state.pressed, state.selected) = (rgba(app.hover), rgba(app.pressed), rgba(app.accent_soft));
-
-    (to.shape.radius.sm, to.shape.radius.control, to.shape.radius.surface) = (app.radius_sm, app.radius, app.radius_lg);
-    let sized = |style: TypeStyle, size: f32| TypeStyle { line_height: style.line_height * size / style.size, size, ..style };
-    to.typography.body = sized(to.typography.body, theme::BODY);
-    to.typography.body_strong = sized(to.typography.body_strong, theme::BODY);
-    to.typography.mono = sized(to.typography.mono, theme::LABEL);
-}
-
-/// Puts craft-ui's runtime on `ctx`. It takes keys and focus in the whole window from then on.
-fn install_runtime(ctx: &egui::Context) {
-    let spec = craft_ui::InstallSpec::new(craft_host::target::ShellInfo::default(), Arc::new(craft_window::system::NoWindows));
-    craft_ui::install(ctx, spec).expect("a context without the runtime, between passes");
-}
-
-/// The list in all the room of `ui`, in the app's theme and motion.
+/// The list in all the room of `ui`, in the app's look.
 fn show(ui: &mut egui::Ui, state: &mut RichListState<usize>, rows: &Rows) {
-    let mode = if Tokens::get(ui.ctx()).dark() { Mode::Dark } else { Mode::Light };
-    let still = crate::motion::reduced(ui.ctx());
-    let set = |env: &mut craft_ui::runtime::env::Overrides| {
-        env.theme = Some(ThemeScope::new().mode(mode).adjust(&APP_LOOK));
-        env.motion = still.then_some(MotionMode::Reduced);
-    };
-    with_env(ui, set, |ui| {
+    craft_look(ui, |ui| {
         let _ = RichList::new(tr("Messages"), state).show_rows(ui, rows, |_, row: PlanRow<'_>| {
             row.cards(|paint| match paint {
                 CARD => CardPaint::new(CardKind::Raised).wide(),
@@ -146,6 +101,10 @@ mod tests {
             self.app.logic(ctx, frame);
         }
 
+        fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+            self.app.raw_input_hook(ctx, input);
+        }
+
         fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
             self.app.show(ui);
             let t = Tokens::get(ui.ctx());
@@ -163,7 +122,6 @@ mod tests {
         let app = demo::app(demo::engine(AppMode::Beginner, true));
         let mut h = Harness::builder().with_size(egui::vec2(1000.0, 640.0)).build_eframe(move |cc| {
             CraftApp::setup_context(&cc.egui_ctx);
-            install_runtime(&cc.egui_ctx);
             WithList { app, rows: Rows::generated(ROWS), list: RichListState::new() }
         });
         h.run_steps(8);

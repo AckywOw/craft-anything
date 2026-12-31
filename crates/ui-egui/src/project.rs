@@ -6229,6 +6229,40 @@ mod tests {
         assert!(opened > whole && opened <= whole + 3, "{opened} laid out with one run of three open, {whole} without");
     }
 
+    /// Shift+Tab from the prompt box goes to the conversation's last control wherever the person
+    /// has scrolled, though only what is in view is laid out while they type.
+    #[test]
+    fn shift_tab_from_the_prompt_box_reaches_the_end_of_a_conversation_scrolled_away() {
+        let d = tempfile::tempdir().unwrap();
+        let ws = Workspace::create(d.path(), "Game", "Make a game", TargetRef::None).unwrap();
+        let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
+        app.workspace = Some(ws);
+        app.state.screen = Screen::Project;
+        for i in 0..100 {
+            app.state.feed.push(FeedItem::User(UserItem::Text(format!("Request {i}"))));
+            app.state.feed.push(FeedItem::Agent { text: format!("Answer {i}: [a page](https://example.com/{i})."), streaming: false });
+        }
+        let ctx = egui::Context::default();
+        CraftApp::setup_context(&ctx);
+        painted(&ctx, &mut app, Vec::new(), 6);
+        focus_prompt(&ctx);
+        app.feed_anchor.scroll_to = Some(0.0);
+        let shown = painted(&ctx, &mut app, Vec::new(), 6);
+        assert!(ctx.text_edit_focused(), "the prompt box has the keyboard");
+        assert!(shown.iter().any(|t| t == "Request 0") && !shown.iter().any(|t| t == "Request 99"), "at the start of the conversation: {shown:?}");
+        let shift = egui::Modifiers::SHIFT;
+        let back = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: shift };
+        let focused = |app: &mut CraftApp| {
+            painted(&ctx, app, vec![back(true)], 1);
+            painted(&ctx, app, vec![back(false)], 3);
+            ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).map_or(egui::Rect::NOTHING, |r| r.rect)
+        };
+        let jump = focused(&mut app);
+        assert!(jump.max.y < 820.0, "Jump to latest is met first: {jump}");
+        let end = focused(&mut app);
+        assert!(end.min.y > app.feed_anchor.tall * 0.9, "the last message's buttons, a whole conversation down: {end} of {}", app.feed_anchor.tall);
+    }
+
     /// Selecting messages doesn't lay out the ones out of view: they are ticked by number. It goes
     /// on when the conversation is read again with every one of them, and stops when one is gone.
     #[test]
