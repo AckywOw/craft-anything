@@ -2106,6 +2106,8 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
         let moved = app.feed_anchor.take_moved();
         let most = (feed_area.inner.content_size.y - view.height()).max(0.0);
         app.feed_anchor.tall = feed_area.inner.content_size.y;
+        // As the scroll area names the bar of its second direction.
+        app.feed_anchor.bar = Some(feed_area.inner.id.with(1_usize));
         // Painted where its end was: the scroll area says it is at its end, but only the next frame
         // would show it there.
         let late = keeps_end && app.feed_anchor.rewraps(frame) && (most - painted.offset).abs() > 0.1;
@@ -2817,6 +2819,8 @@ pub(crate) struct FeedAnchor {
     /// then.
     paged: bool,
     reads: Option<FeedId>,
+    /// Its scroll bar.
+    bar: Option<egui::Id>,
 }
 
 /// How much of the view Page Up and Page Down scroll.
@@ -2910,6 +2914,11 @@ impl FeedAnchor {
         if there || now - aim.since >= AIM_MOST {
             (self.aim, self.easing) = (None, 0.0);
         }
+    }
+
+    /// Its scroll bar, when that is on the page.
+    pub(crate) fn bar(&self, ctx: &egui::Context) -> Option<egui::Response> {
+        self.bar.and_then(|id| ctx.read_response(id))
     }
 
     /// Whether its room changed on this `frame`, in this pass or an earlier one.
@@ -3345,10 +3354,14 @@ fn draw_items(
     if ctx.viewport(|v| v.this_pass.scroll_target[1].is_some() || v.this_pass.scroll_delta.0.y != 0.0) {
         app.feed_anchor.easing = now + SCROLL_EASES;
     }
-    if heights.stale.is_some() {
+    // While its scroll bar is held, the pointer's place on the bar says how far it is scrolled, as a
+    // share of all of its height: with other heights the conversation would run on under a pointer
+    // that is still. Letting go draws a frame, which measures on.
+    let held = app.feed_anchor.bar(ctx).is_some_and(|bar| bar.is_pointer_button_down_on());
+    if heights.stale.is_some() && !held {
         crate::motion::next_frame(ctx);
     }
-    if heights.stale.is_some() && heights.remeasured != Some(frame) && !app.feed_anchor.eases(now) {
+    if heights.stale.is_some() && !held && heights.remeasured != Some(frame) && !app.feed_anchor.eases(now) {
         heights.remeasured = Some(frame);
         measure_again(app, ui, ws, items, &mut pass, &mut heights);
     } else {
@@ -3365,7 +3378,8 @@ fn draw_items(
 /// scrolls as much further, so nothing in view moves.
 fn measure_again(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, items: &Feed, pass: &mut Pass, heights: &mut FeedHeights) {
     let count = heights.places.parts.len();
-    let top = pass.top.unwrap_or(0);
+    // With none of them in view, what is there comes after the last (the Continue card).
+    let top = pass.top.unwrap_or(items.len());
     let from = heights.places.part_of(top);
     // Gone somewhere else since, it starts there anew.
     let mut done = heights.stale.take().filter(|done| !done.is_empty() && (done.start..=done.end).contains(&from)).unwrap_or(from..from);

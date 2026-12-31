@@ -611,6 +611,85 @@ fn a_jump_lands_where_it_should_as_messages_start_being_selected() {
     }
 }
 
+/// The scroll bar's thumb, held where it is while heights are still to be measured, holds the
+/// conversation; moved a little, it moves it one way only; let go, the rest is measured.
+#[test]
+fn the_conversation_keeps_still_under_a_held_scroll_bar() {
+    let mut p = Page::new(1500, Mode::Experienced);
+    let middle = p.message(700);
+    for width in [NARROW, WIDE] {
+        p.widen(WIDE + NARROW - width, 0);
+        p.go_to(middle);
+        p.measured();
+        p.half_measured(width);
+        let bar = p.app.feed_anchor.bar(&p.ctx).unwrap().rect;
+        let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let mut at = bar.center();
+        p.frame(vec![Event::PointerMoved(at), button(at, true)]);
+        for _ in 0..3 {
+            p.frame(Vec::new());
+        }
+        assert!(crate::project::measuring(&p.app), "{width} wide: heights are left to measure");
+        let there = |p: &Page| crate::project::drawn_items(&p.app).into_iter().find(|(_, r)| r.bottom() > 300.0).unwrap();
+        let (item, was) = there(&p);
+        for i in 0..40 {
+            p.frame(Vec::new());
+            let now = p.at(item).map(|r| r.top());
+            assert!(now.is_some_and(|y| (y - was.top()).abs() < 1.0), "{width} wide, held for {i} frames: at {now:?}, not {}", was.top());
+        }
+        let mut first = item;
+        for _ in 0..40 {
+            at.y += 0.5;
+            p.frame(vec![Event::PointerMoved(at)]);
+            let now = there(&p).0;
+            assert!(now >= first, "{width} wide: dragged down it went up, from {first} to {now}");
+            first = now;
+        }
+        assert!(first > item, "{width} wide: the drag scrolls it");
+        p.frame(vec![button(at, false)]);
+        p.measured();
+        assert!(p.at(first).is_some(), "{width} wide: let go, it stays where it was dragged to");
+    }
+}
+
+/// What comes after the last message keeps its place too, when a low view shows nothing else.
+#[test]
+fn the_continue_card_keeps_its_place_while_heights_are_measured() {
+    let mut p = Page::new(900, Mode::Beginner);
+    p.app.state.feed.push(FeedItem::Paused);
+    p.app.workspace.as_mut().unwrap().manifest.status = craft_anything_engine::workspace::Status::Stopped;
+    let card = |out: &egui::FullOutput| {
+        out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with("Everything so far is kept.") => Some(t.pos.y).filter(|y| s.clip_rect.y_range().contains(*y)),
+            _ => None,
+        })
+    };
+    let mut alone = 0;
+    for height in [260.0, 280.0, 300.0, 360.0, 440.0] {
+        p.size = Vec2::new(WIDE, height);
+        p.measured();
+        p.keyboard_in_the_conversation();
+        p.frame(vec![key(egui::Key::End)]);
+        p.measured();
+        let mut up = wheel(6.0);
+        up[0] = Event::PointerMoved(egui::pos2(IN_FEED.x, p.app.feed_anchor.bar(&p.ctx).unwrap().rect.center().y));
+        p.frame(up);
+        p.rest();
+        assert!(!p.app.feed_anchor.ended(), "{height} high: scrolled up a little");
+        alone += usize::from(p.app.outline.top.is_none());
+        let was = card(&p.frame(Vec::new())).expect("the card is in view");
+        p.size.x = NARROW;
+        let mut measured = 0;
+        for i in 0..60 {
+            let now = card(&p.frame(Vec::new()));
+            assert!(now.is_some_and(|y| (y - was).abs() < 2.0), "{height} high, frame {i}: the card is at {now:?}, not {was}");
+            measured += usize::from(crate::project::measuring(&p.app));
+        }
+        assert!(measured > 2, "{height} high: heights were measured for {measured} frames");
+    }
+    assert!(alone > 0, "no view shows only what comes after the last message");
+}
+
 /// The keys that scroll the conversation, and "Jump to latest", go as far as they do otherwise.
 #[test]
 fn scrolling_goes_all_the_way_while_heights_are_measured() {
