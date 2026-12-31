@@ -2185,3 +2185,22 @@ first that what the test changes did change.
 **A cost was paid for something the library didn't do.** The whole conversation was laid out to keep a
 text selection that is scrolled out of view, and egui drops that selection all the same: a label out
 of view never reaches its selection code. Test that a costly special case does what it is for.
+
+**A list told a screen reader of every row, so it laid out every row.** Nobody reads a long
+conversation by its whole tree: they page, scroll or move to the next message. Tell of the rows in
+and next to the view and the one with the keyboard, put each one's place and the number of all on
+them (`project::tell_list`), and test that paging and Tab reach every row, not that all are there at
+once.
+
+**A message was put in its list after its node was made.** `Ui::new` makes the node, under the `Ui`
+around it, so a parent registered once the `Ui` is there comes too late: give it to the builder
+(`UiBuilder::accessibility_parent`, `accessibility_role`).
+
+**Going to a bar under the list scrolled the list.** The bar was level with a message laid out past
+the edge of the view, and was taken for a part of it. A widget that is out of the list's view and can
+be clicked there isn't in the list (`feed_layout::Keyboard::moved_to`).
+
+**A key that may move the keyboard laid out everything it could go to.** Tab needs only the next
+place on either side and the two ends, an arrow key only what is within three widths of the
+conversation (`Places::reach`). Compare the walk with one where everything is laid out; egui picks
+between equally near buttons at random, so compare the row and not the button.
