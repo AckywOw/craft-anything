@@ -949,6 +949,15 @@ pub fn segmented_for(ui: &mut Ui, options: &[&str], selected: usize, size: Contr
     segments_drawn(ui, &segments, selected, Look { of: Some(of), ..Look::new(size.height(), size.text()) })
 }
 
+/// [`segmented`] for one of several rows in a list that may scroll: each segment has `about` as its
+/// description for screen readers (which row it is in and how that stands, shown as given), and
+/// one the keyboard reaches is scrolled into view.
+pub fn segmented_about(ui: &mut Ui, options: &[&str], selected: usize, size: ControlSize, about: &str) -> Option<usize> {
+    let labels: Vec<String> = options.iter().map(|o| tr(o)).collect();
+    let segments: Vec<Segment> = labels.iter().map(|label| Segment { icon: None, label }).collect();
+    segments_drawn(ui, &segments, selected, Look { about: Some(about), ..Look::new(size.height(), size.text()) })
+}
+
 /// One segment of [`segmented_icons`]: its words, translated, and the icon before them.
 pub struct Segment<'a> {
     pub icon: Option<&'a str>,
@@ -965,8 +974,9 @@ pub fn segmented_icons(ui: &mut Ui, segments: &[Segment], selected: usize, size:
 /// How [`segments_drawn`] draws a switch: its height, label size and scale, the width its segments
 /// share (or each as wide as its label), whether the chosen one can be picked again, what it
 /// is the choice for, said after each segment's words, whether it shows only its icons, and
-/// whether its segments are one under another (each `height` tall, all `width` wide), and what
-/// each icon-only segment's tooltip is (its words, without one).
+/// whether its segments are one under another (each `height` tall, all `width` wide), what
+/// each icon-only segment's tooltip is (its words, without one), and what describes every segment
+/// ([`segmented_about`]).
 struct Look<'a> {
     height: f32,
     text: f32,
@@ -977,11 +987,12 @@ struct Look<'a> {
     icons_only: bool,
     stacked: bool,
     tips: &'a [Tip],
+    about: Option<&'a str>,
 }
 
 impl Look<'_> {
     fn new(height: f32, text: f32) -> Self {
-        Look { height, text, scale: 1.0, width: None, again: false, of: None, icons_only: false, stacked: false, tips: &[] }
+        Look { height, text, scale: 1.0, width: None, again: false, of: None, icons_only: false, stacked: false, tips: &[], about: None }
     }
 }
 
@@ -1031,6 +1042,12 @@ fn segments_drawn(ui: &mut Ui, options: &[Segment], selected: usize, look: Look)
             None => name.to_string(),
         };
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &said));
+        if let Some(about) = look.about {
+            ui.ctx().accesskit_node_builder(resp.id, |n| n.set_description(about));
+            if resp.gained_focus() {
+                resp.scroll_to_me(None);
+            }
+        }
         let resp = if look.icons_only {
             let tip = look.tips.get(i).cloned().unwrap_or_else(|| Tip::titled(name));
             resp.tip(if on { tip.state(Tone::Good, Some(icons::Meaning::Chosen.icon()), tr("On")) } else { tip })

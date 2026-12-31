@@ -478,14 +478,22 @@ fn scenes(args: &[String]) {
         });
     }
     // The Approvals menu open from the prompt box's row, with one kind off Default, at a usual size
-    // and in the smallest window.
-    for (name, width, height) in [("zz-prompt-row-approvals-open", 1280.0, 820.0), ("zz-prompt-row-approvals-open-smallest", 760.0, 520.0)] {
+    // with Auto mode on and off, and in the smallest window, also at 200% (its top and its end).
+    let smallest = (760.0, 520.0);
+    for (name, (width, height), zoom, auto_mode) in [
+        ("zz-prompt-row-approvals-open", (1280.0, 820.0), 1.0, true),
+        ("zz-prompt-row-approvals-open-auto-off", (1280.0, 820.0), 1.0, false),
+        ("zz-prompt-row-approvals-open-smallest", smallest, 1.0, true),
+        ("zz-prompt-row-approvals-open-smallest-200", smallest, 2.0, true),
+        ("zz-prompt-row-approvals-open-smallest-200-end", smallest, 2.0, true),
+    ] {
         if !want(name) {
             continue;
         }
-        let make = || {
+        let make = move || {
             use craft_anything_engine::workspace::{ActionKind, Approval};
             let mut a = demo::app(demo::engine(Mode::Beginner, true));
+            a.settings.auto_mode = auto_mode;
             demo::fill_project(&mut a);
             a.state.feed.retain(|i| !matches!(i, craft_anything_ui_egui::state::FeedItem::Ask { .. }));
             if let Some(ws) = a.workspace.as_mut() {
@@ -493,8 +501,14 @@ fn scenes(args: &[String]) {
             }
             a
         };
-        render_then(&out, name, width, height, scale, make, |harness| {
+        render_then(&out, name, width, height, scale, make, move |harness| {
             use egui_kittest::kittest::Queryable as _;
+            if zoom != 1.0 {
+                harness.ctx.set_zoom_factor(zoom);
+                harness.run_steps(8);
+                harness.get_by_label("Send").scroll_to_me();
+                harness.run_steps(4);
+            }
             // Approvals itself, or the Options button it folds into where the row has no room.
             let approvals = |n: &egui_kittest::kittest::AccessKitNode<'_>| {
                 n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.starts_with("Approvals"))
@@ -505,6 +519,10 @@ fn scenes(args: &[String]) {
             }
             harness.get_by(approvals).click();
             harness.run_steps(12);
+            if name.ends_with("-end") {
+                harness.get_by_label_contains("Auto mode is on:").scroll_to_me();
+                harness.run_steps(12);
+            }
         });
     }
     // A build the app closed on mid-way: the Continue card.

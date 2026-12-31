@@ -4038,6 +4038,7 @@ fn composer(app: &mut CraftApp, ui: &mut Ui, width: f32, t: &Tokens, last_waitin
         // applied below, once the box has let go of what is typed.
         let mut options = app.workspace.as_ref().map(|ws| crate::prompt_options::ProjectOptions {
             approvals: ws.manifest.approvals.clone(),
+            auto_mode: app.settings.auto_mode,
             just_ask: app.state.just_ask,
             questions: app.settings.questions_in(Some(&ws.manifest)),
             picked: crate::prompt_options::Picked::default(),
