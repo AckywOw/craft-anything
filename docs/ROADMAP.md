@@ -3366,7 +3366,7 @@ branch and merged into that one after review and green checks.
       a frame lays out no more of the conversation than without one: it is told of the messages in
       and next to the view and of the one with the keyboard, each with its place among all of them,
       and paging, scrolling or moving on brings the next. Tab and the arrow keys lay out what they
-      can go to, not all of it — PR #
+      can go to, not all of it — PR #3470
 - [ ] Queue pictures and videos with a follow-up; start a queued follow-up without the desktop
       app (today only the app starts one when a build ends)
 
