@@ -1381,6 +1381,11 @@ the rule that fired would also have let through what only that rule was catching
 harmless instead: `tools/known_command.rs` reads it whole and gives up at any program, option or
 syntax it doesn't know. To let another command through, teach it that program, and test the same
 command with one thing changed for each way the program could delete, run or write something.
+A reader that tracks shell state must only record what the shell is certain to have done: the first
+version took a function as defined wherever it was written, so `echo $(rm() { …; }); rm -rf /x` passed,
+though the subshell's `rm` was gone by then. The same goes for a definition in a pipeline, after `&&`
+or `||`, or under a name the shell reads itself (`time`). And list the options that are allowed:
+the list of refused ones missed `cargo tree --manifest-path`.
 
 **A lexical check on an untrusted path.** The asset tools checked a builder's `save_as` (and a
 picture to read) only with `resolve` and `inside`, which compare text: a link inside app/ led out

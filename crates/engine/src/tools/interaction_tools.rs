@@ -2239,7 +2239,7 @@ fn unseen_directory_change(word: &str) -> bool {
 
 /// Whether a word names a shell that would run a nested script. The guard reads the outer
 /// command's text, so a delete inside one is refused instead of guessed at.
-fn names_a_shell(word: &str) -> bool {
+pub(super) fn names_a_shell(word: &str) -> bool {
     let plain: String = word.chars().filter(|ch| !matches!(ch, '\\' | '^')).collect();
     matches!(
         plain.trim_matches(['"', '\'']).to_ascii_lowercase().as_str(),
@@ -2594,13 +2594,13 @@ fn hides_commands(command: &str, words: &[ShellWord]) -> bool {
 /// project's own program, and the guard can't know what it does. On Windows a bare `rm.exe` or
 /// `del.cmd` runs the same program as `rm` or `del`, so a Windows executable suffix doesn't make it
 /// anything else.
-fn names_a_delete(word: &str) -> bool {
+pub(super) fn names_a_delete(word: &str) -> bool {
     matches!(bare_command_name(word).as_str(), "rm" | "rmdir" | "rd" | "del" | "erase" | "remove-item" | "ri" | "unlink" | "shred")
 }
 
 /// Whether a word names a command that runs its delete on a list it reads (`xargs`, `parallel`):
 /// the targets come from standard input or a file, so no operand of the delete says where it lands.
-fn names_a_runner(word: &str) -> bool {
+pub(super) fn names_a_runner(word: &str) -> bool {
     matches!(bare_command_name(word).as_str(), "xargs" | "parallel")
 }
 
@@ -5446,6 +5446,7 @@ mod tests {
         let w = Workspace::create_at(&root, "Similar", "x", TargetRef::None, None).unwrap();
         std::fs::create_dir_all(root.join("app/.worktrees/facade")).unwrap();
         std::fs::write(root.join("app/.worktrees/facade/.git"), "gitdir: ../../.git/worktrees/facade").unwrap();
+        std::fs::write(root.join("app/.worktrees/facade/Cargo.toml"), "[workspace]").unwrap();
         let facade = root.join("app/.worktrees/facade").display().to_string().replace('\\', "/");
         let command = format!("cd \"{facade}\" && ")
             + r#"tree() { cargo tree --workspace -e normal,build --target all -f '{p} {f}' --prefix none 2>/dev/null | sed 's/ (\*)//; s/ (proc-macro)//' | grep -v "^anicraft" | sort -u; }; tree > ../../target/after.txt; git stash push -q -m "facade-compare-$$" && tree > ../../target/before.txt; S=$(git stash list --format='%H %gs' | grep "facade-compare-$$" | cut -d' ' -f1); git stash apply -q "$S" && git stash drop -q "$(git stash list --format='%gd %gs' | grep "facade-compare-$$" | cut -d' ' -f1)"; git diff --stat | tail -1; echo "before: $(cut -d' ' -f1-2 ../../target/before.txt | sort -u | wc -l) packages; after: $(cut -d' ' -f1-2 ../../target/after.txt | sort -u | wc -l)"; diff <(cut -d' ' -f1-2 ../../target/before.txt | sort -u) <(cut -d' ' -f1-2 ../../target/after.txt | sort -u); echo "-""#;
@@ -5528,6 +5529,98 @@ mod tests {
         for tail in ["; $S /x", "\nrm -rf ~", " # '", "; cat <<E\nx\nE\n$S ~", " \\", " &", " 2>&1x", "; (", "; echo \"x"] {
             assert!(kinds("Bash", &format!("{command}{tail}")).contains(&ActionKind::DeleteOutside), "{tail}");
         }
+    }
+
+    /// What the command reader keeps track of holds only for what the shell is certain to have
+    /// done: a function defined in a subshell, in a pipeline or behind a condition may not be
+    /// there, and its name then runs the real program.
+    #[test]
+    fn a_command_whose_function_may_not_be_defined_is_still_a_delete() {
+        let (_d, w, command) = stash_compare();
+        let facade = w.app_dir().join(".worktrees/facade").display().to_string().replace('\\', "/");
+        // Each command and what to call it when it is let through.
+        let mut commands: Vec<(String, String)> = [
+            "echo $(rm() { echo x; }); rm -rf /c/Users/victim",
+            "a=$(rm() { echo x; }); rm -rf /c/Users/victim",
+            "diff <(rm() { echo x; }) /dev/null; rm -rf /c/Users/victim",
+            "echo a | rm() { echo x; }; rm -rf /c/Users/victim",
+            "rm() { echo x; }| echo a; rm -rf /c/Users/victim",
+            "echo a || rm() { echo x; }; rm -rf /c/Users/victim",
+            "echo a ||\nrm() { echo x; }; rm -rf /c/Users/victim",
+            "grep -q x /dev/null && rm() { echo x; }; rm -rf /c/Users/victim",
+            "f() { rm() { echo x; }; }; rm -rf \"$HOME\"",
+            "rm() { echo x; }; rm -rf /c/Users/victim",
+            "echo $(bash() { echo x; }); bash -c 'rm -rf /c/Users/victim'",
+            "echo $(find() { echo x; }); find /c/Users/victim -delete",
+            "echo $(xargs() { echo x; }); echo /c/Users/victim | xargs rm -rf",
+            "echo $(eval() { echo x; }); eval \"$(echo rm -rf /c/Users/victim)\"",
+            // Zsh reads these before it looks for a function of the name.
+            "time() { echo x; }; time rm -rf /c/Users/victim",
+            "coproc() { echo x; }; coproc rm -rf /c/Users/victim",
+            "nocorrect() { echo x; }; nocorrect rm -rf /c/Users/victim",
+            "noglob() { echo x; }; noglob rm -rf /c/Users/victim",
+            "repeat() { echo x; }; repeat 1 rm -rf /c/Users/victim",
+            "builtin() { echo x; }; builtin rm -rf /c/Users/victim",
+            "command() { echo x; }; command rm -rf /c/Users/victim",
+            "exec() { echo x; }; exec rm -rf /c/Users/victim",
+            "function() { echo x; }; function rm -rf /c/Users/victim",
+        ]
+        .map(|c| (c.to_string(), c.to_string()))
+        .to_vec();
+        commands.push(("after a cd".into(), format!("cd \"{facade}\" && rm() {{ echo x; }}; rm -rf /c/Users/victim")));
+        // One thing changed in the command that is let through.
+        let stashed = r#"git stash apply -q "$S""#;
+        for (from, to) in [
+            (stashed, "f() { echo x; }; f \"$S\""),
+            (stashed, "f() { echo x; }; f ~"),
+            (stashed, "f() { echo x; }; echo \"$S\" | f"),
+            (stashed, "f() { echo x; }; echo \"$S\" | echo \"$(f)\""),
+            (stashed, "echo x | f() { echo x; }; f"),
+            (stashed, "f() { echo x; }&& f"),
+            (stashed, "echo x && f() { echo x; }; f"),
+            (stashed, "echo $(f() { echo x; }); f"),
+            (stashed, "f() { g() { echo x; }; }; g"),
+            (stashed, "wipefs() { echo x; }; wipefs -a /dev/sda"),
+            (stashed, "python() { echo x; }; python"),
+            (stashed, "make() { echo x; }; make"),
+            (stashed, "export() { echo x; }; export"),
+            (stashed, "declare() { echo x; }; declare"),
+            (stashed, "typeset() { echo x; }; typeset"),
+            (stashed, "local() { echo x; }; local"),
+            // Zsh works out what is between the brackets, and a variable's text can run something.
+            (stashed, "echo \"$S[y]\""),
+            (stashed, "echo \"$1[y]\""),
+            (stashed, "echo \"$@[y]\""),
+            ("S=$(", "histchars=$("),
+            ("S=$(", "ab=$("),
+            ("S=$(", "_=$("),
+            // Quoted, they are a program's name and no assignment.
+            (stashed, "'a=/x.sh'"),
+            (stashed, "\"a=$(echo x)\""),
+            (stashed, "a'='/x.sh"),
+            (stashed, "'a'=/x.sh"),
+            // They point cargo elsewhere, where it can write a lock file.
+            ("cargo tree", "cargo tree --manifest-path /outside/Cargo.toml"),
+            ("cargo tree", "cargo tree --manifest-path=/outside/Cargo.toml"),
+            ("cargo tree", "cargo tree --lockfile-path /outside/Cargo.lock"),
+            ("cargo tree", "cargo tree --target-dir /outside"),
+            ("cargo tree", "cargo tree -C /outside"),
+            ("cargo tree", "cargo tree -Zscript"),
+            ("cargo tree --workspace", "cargo tree --features --manifest-path=/outside/Cargo.toml"),
+            ("git diff --stat", "git diff --unknown"),
+            ("git diff --stat", "git diff --textconv"),
+        ] {
+            let neighbour = command.replace(from, to);
+            assert_ne!(neighbour, command, "{from}");
+            commands.push((format!("{from} -> {to}"), neighbour));
+        }
+        let refused = |c: &str| kinds_of(Some(&w), "Bash", &json!({"command": c})).contains(&ActionKind::DeleteOutside);
+        let known = |c: &str| deletes_nothing_outside(c, &w.root, None);
+        let through: Vec<&str> = commands.iter().filter(|(_, c)| known(c) || !refused(c)).map(|(name, _)| name.as_str()).collect();
+        assert!(through.is_empty(), "{} of {} let through:\n{}", through.len(), commands.len(), through.join("\n"));
+        // Without a `Cargo.toml` of the project cargo looks in the folders above it.
+        std::fs::remove_file(format!("{facade}/Cargo.toml")).unwrap();
+        assert!(refused(&command));
     }
 
     /// An expansion at a statement start may name any program, so it is read as a value only where
