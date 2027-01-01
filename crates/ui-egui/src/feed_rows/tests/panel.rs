@@ -421,6 +421,32 @@ fn a_conversation_is_where_it_was_left_when_its_project_comes_back() {
     assert!(back.rows == there.rows, "{:?}", moved(&there, &back, 500.0));
 }
 
+/// A row that was written again and still shows what it showed, as a font is being read: a message's
+/// actions stay beside that bubble, and no choice of the new content is there to be pressed.
+#[test]
+fn the_controls_of_a_row_go_by_what_it_shows() {
+    let feed = vec![you("Hi"), said("Done."), asked(request("new", RequestKind::Question, "Which?"), None)].into();
+    let mut panel = Panel::new(Vec2::new(760.0, 500.0), false, feed);
+    panel.rest();
+    let copy = |panel: &Panel| panel.h.get_all_by_label("Copy the message").next().expect("the button").rect();
+    let before = copy(&panel);
+    let (message, question) = (panel.key(0), panel.key(2));
+
+    // The app's own fonts are there at once, so the rows are told to wait.
+    panel.talk.borrow_mut().waits = Some(message);
+    panel.step();
+    *panel.app().state.feed.iter_mut().next().expect("the message") = you("Hi, and please sort the notes by their tags");
+    panel.rest();
+    assert_eq!(copy(&panel), before);
+    panel.talk.borrow_mut().waits = Some(question);
+    panel.rest();
+    assert!(copy(&panel).right() < before.right() - 20.0, "beside the new bubble, which is wider");
+    assert!(panel.h.query_by_label("This device").is_none());
+    panel.talk.borrow_mut().waits = None;
+    panel.step();
+    assert!(panel.h.query_by_label("This device").is_some(), "from the first frame that shows the new content");
+}
+
 /// At its end, the conversation stays there as its room changes; a short one stays at the top.
 #[test]
 fn a_change_of_size_keeps_the_end_and_a_short_conversation_in_place() {

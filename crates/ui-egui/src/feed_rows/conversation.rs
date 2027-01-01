@@ -127,6 +127,9 @@ pub struct Conversation {
     /// Drawing it panics.
     #[cfg(test)]
     pub(super) breaks: bool,
+    /// A row that counts as one that still shows what it showed.
+    #[cfg(test)]
+    pub(super) waits: Option<RowKey>,
 }
 
 impl Conversation {
@@ -200,6 +203,7 @@ impl Conversation {
             let under = ui.painter().add(egui::Shape::Noop);
             let find = app.state.keys.find.clone();
             let looked_for = find.as_ref().map(crate::find::Find::looked_for);
+            let earlier = self.places.earlier.clone();
             let stage = RefCell::new(Stage {
                 builder: app.resolve_builder(ws.manifest.builder.as_deref()).unwrap_or_else(|| tr("The builder")),
                 stars: crate::stars::of(app, &ws.root),
@@ -226,7 +230,8 @@ impl Conversation {
             let list = craft_look(&mut list_ui, |ui| {
                 RichList::new(tr("Messages"), self.position.list()).show_rows(ui, &source, |key, row| {
                     let (key, stage) = (key.clone(), &stage);
-                    let marks = looked_for.as_ref().zip(source.index_of(&key)).and_then(|(find, at)| {
+                    let is_new = !earlier.contains(&key);
+                    let marks = looked_for.as_ref().filter(|_| is_new).zip(source.index_of(&key)).and_then(|(find, at)| {
                         let nth = find.within(self.rows.items(at).start)?;
                         Some(find_marks(&source.plan(at), find.query, nth))
                     });
@@ -236,6 +241,14 @@ impl Conversation {
             self.hand.shown(list.response.id);
             let shown = list.shown;
             let Stage { mut acts, stars, .. } = stage.into_inner();
+            // Which rows these are is known only now.
+            let list = self.position.list();
+            let earlier: HashSet<RowKey> = shown.iter().map(|row| &row.key).filter(|key| list.shows_earlier(key)).cloned().collect();
+            #[cfg(test)]
+            let earlier = earlier.into_iter().chain(self.waits.clone()).collect();
+            if std::mem::replace(&mut self.places.earlier, earlier) != self.places.earlier {
+                ctx.request_discard("a row goes on showing what it showed, or shows its new words");
+            }
             self.width = shown.first().map_or(area.width(), |row| row.rect.width());
             let marks = Marks { ws, feed: &feed, rows: &self.rows, checks: &checks, view, stars: &stars, t };
             marks.show(app, ui, &shown, under, &mut acts);
@@ -378,7 +391,19 @@ pub(super) fn find_marks(plan: &RowPlan, query: &str, current: Option<usize>) ->
 
 /// Where the blocks of the rows in view are, which what is drawn beside them goes by.
 #[derive(Default)]
-struct Places(HashMap<RowKey, (ContentHash, u32, Arc<PlanExtent>)>);
+struct Places {
+    kept: HashMap<RowKey, Place>,
+    /// The rows that the list still shows as they were before they were written again, as the font
+    /// of their new words is being read.
+    earlier: HashSet<RowKey>,
+}
+
+struct Place {
+    content: ContentHash,
+    width: f32,
+    plan: Arc<RowPlan>,
+    placed: Arc<PlanExtent>,
+}
 
 /// More rows than are in view at once.
 const PLACES: usize = 256;
@@ -387,17 +412,20 @@ impl Places {
     /// The plan of the row `key` and the places of its blocks in `width`.
     fn of(&mut self, ui: &Ui, rows: &Rows<'_>, key: &RowKey, width: f32) -> Option<(Arc<RowPlan>, Arc<PlanExtent>)> {
         let at = rows.rows.places.get(key).copied()?;
-        let (plan, content) = (rows.plan(at), rows.content(at));
-        if let Some((_, _, placed)) = self.0.get(key).filter(|(of, wide, _)| *of == content && *wide == width.to_bits()) {
-            return Some((plan, Arc::clone(placed)));
+        let content = rows.content(at);
+        let is_shown = |place: &&Place| place.width == width && (place.content == content || self.earlier.contains(key));
+        if let Some(place) = self.kept.get(key).filter(is_shown) {
+            return Some((Arc::clone(&place.plan), Arc::clone(&place.placed)));
         }
+        let plan = rows.plan(at);
         let placed = Arc::new(plan.extent(width, &mut FontsMeasure::of(ui), &mut PlanMemo::default()));
-        // A font that is still to come changes them.
+        // A font that is still to come changes them. Until then those of before are kept, which the
+        // list may still show.
         if placed.reliance != Reliance::Open {
-            if self.0.len() >= PLACES {
-                self.0.clear();
+            if self.kept.len() >= PLACES {
+                self.kept.clear();
             }
-            self.0.insert(key.clone(), (content, width.to_bits(), Arc::clone(&placed)));
+            self.kept.insert(key.clone(), Place { content, width, plan: Arc::clone(&plan), placed: Arc::clone(&placed) });
         }
         Some((plan, placed))
     }
@@ -572,6 +600,10 @@ impl Stage<'_> {
                 ui.interact(slot.rect, ui.scope_id().with("problem"), egui::Sense::hover())
                     .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &word));
             }
+            return None;
+        }
+        // A button, a page or a tool by its number is that of the new content.
+        if slot.part.index.is_some() && self.places.earlier.contains(key) {
             return None;
         }
         match key {
