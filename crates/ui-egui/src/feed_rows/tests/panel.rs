@@ -1236,6 +1236,27 @@ fn each_picture_of_a_check_is_under_its_own_name() {
     }
 }
 
+/// A check that lists no pictures has no room for them, as on the page; one whose pictures are gone
+/// says so in their room.
+#[test]
+fn a_check_without_pictures_has_no_room_for_them() {
+    let listed = check(Some(80.0));
+    let other = CheckResult { artifacts: vec!["checks/round-1/window.png".into()], ..listed.clone() };
+    let none = CheckResult { artifacts: Vec::new(), ..listed.clone() };
+    let [listed, other, none] = [listed, other, none].map(|check| {
+        let mut panel = Panel::new(Vec2::new(700.0, 900.0), true, vec![FeedItem::Check(check)].into());
+        panel.rest();
+        while reads_pictures(panel.app()) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            panel.step();
+        }
+        let high = panel.step().rows[0].2;
+        (high, ["Original", "No picture"].map(|words| panel.h.query_all_by_label_contains(words).next().is_some()))
+    });
+    assert_eq!((listed.1, other.1, none.1), ([true; 2], [false; 2], [false; 2]));
+    assert!(other.0 == none.0 && none.0 < listed.0, "{other:?}, {none:?}, {listed:?}");
+}
+
 /// In a wide window too, what the controls and pictures of a row paint is in the row. The ring around
 /// what has the keyboard may reach a little over its edge.
 #[test]

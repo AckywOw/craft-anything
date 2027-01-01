@@ -59,6 +59,7 @@ fn asked(request: Request, answer: Option<&str>) -> FeedItem {
 fn check(similarity: Option<f32>) -> CheckResult {
     CheckResult {
         similarity: similarity.map(f64::from),
+        artifacts: similarity.map(|_| "checks/round-1/screenshot-1440.png".into()).into_iter().collect(),
         claims: vec![
             Claim::new("The start page loads every file it asks for", true, ""),
             Claim::new("/about doesn't scroll sideways at 390 px", false, "it's 412 px wide"),
@@ -290,7 +291,9 @@ fn heights(feed: &Feed, page: Page, open: bool) -> Vec<(&'static str, f32, f32)>
     let ws = Workspace::create(d.path(), "Notes", "A notes app", craft_anything_engine::workspace::TargetRef::None).expect("a project");
     // The page's room for a check's pictures is as high as they are: the rows' is that of a screen.
     for item in feed.iter() {
-        if let FeedItem::Check(check) = item {
+        if let FeedItem::Check(check) = item
+            && project::lists_pictures(check)
+        {
             panel::save_pictures(&ws, check, "", [Some([144, 90]); 2]);
         }
     }

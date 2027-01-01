@@ -3998,6 +3998,12 @@ fn check_shots(app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace, c: &Chec
 /// What the two pictures of a check are called.
 pub(crate) const SHOT_NAMES: [&str; 2] = ["Original", "Your version"];
 
+/// Whether a check lists pictures it made that are shown with the original's; whether their files
+/// are still there isn't looked at.
+pub(crate) fn lists_pictures(c: &CheckResult) -> bool {
+    c.similarity.is_some() && c.artifacts.iter().filter_map(|file| file.file_name()?.to_str()).any(|name| name.starts_with("screenshot-"))
+}
+
 /// The original's picture and the build's of `page` of a check, read on a worker.
 pub(crate) fn check_pictures(app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace, c: &CheckResult, page: usize) -> [Thumb; 2] {
     let dir = c.pages.get(page).map(|p| p.dir.as_str()).unwrap_or("");

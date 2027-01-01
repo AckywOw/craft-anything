@@ -567,7 +567,8 @@ fn check_card(blocks: &mut Blocks, check: &CheckResult, shown: &Shown) {
             blocks.gap(if at == 0 { BETWEEN + space::SM } else { BETWEEN });
             blocks.fixed(ControlSize::Medium.height(), part::PAGE.at(at as u64));
         }
-        if check.similarity.is_none() {
+        // Known from the item, without a look at the files: the height is the same from the start.
+        if !crate::project::lists_pictures(check) {
             return;
         }
         blocks.gap(BETWEEN + space::SM);
