@@ -490,6 +490,79 @@ fn a_long_message_opens_and_folds_from_where_it_is_read() {
     panel.click("Show more");
     let open = panel.rest();
     assert_eq!(open.top(&long), before.top(&long), "whole, its words are where they were");
+
+    // Folded from its end, what comes after it stays where it is.
+    let next = panel.key(at + 2);
+    panel.talk.borrow_mut().position().show_chosen(next.clone());
+    panel.rest();
+    panel.wheel(120.0);
+    let before = panel.rest();
+    assert!(before.top(&long).is_some_and(|top| top < 0.0) && before.top(&next).is_some_and(|top| top > 100.0), "{:?}", before.rows);
+    panel.click("Show less");
+    let folded = panel.rest();
+    assert!(!panel.talk.borrow().rows().is_toggled(&long));
+    assert_eq!(folded.top(&next), before.top(&next));
+}
+
+/// A step whose text takes the list longer than a frame to measure.
+fn heavy() -> FeedItem {
+    step(&"reading the files of the project ".repeat(8 * 1024))
+}
+
+/// A run of work with a [`heavy`] step, under what fills the rest of the view. With the key of the
+/// run's line, and of the message after the run.
+fn with_heavy_run() -> (Panel, RowKey, RowKey) {
+    let mut feed = mixed_feed(3);
+    let at = feed.len();
+    feed.extend([you("Go on"), step("One"), heavy(), said(&"A line of the answer, about the library.\n\n".repeat(8))]);
+    feed.extend(mixed_feed(3));
+    let mut panel = Panel::new(Vec2::new(700.0, 600.0), true, feed);
+    panel.rest();
+    let first = panel.app().state.feed.id(at + 1).expect("an item");
+    let (run, after) = (RowKey::Run(first), panel.key(at + 3));
+    panel.talk.borrow_mut().position().show_chosen(run.clone());
+    panel.rest();
+    panel.wheel(60.0);
+    panel.rest();
+    (panel, run, after)
+}
+
+impl Panel {
+    fn waits(&self) -> bool {
+        self.talk.borrow_mut().position().list().is_waiting()
+    }
+
+    /// Steps until no row in view waits for its height.
+    fn measured(&mut self) -> Frame {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while self.waits() && std::time::Instant::now() < until {
+            self.h.step();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!self.waits(), "the rows were never measured");
+        self.rest()
+    }
+
+    /// Opens or folds the run of work whose line is `run`.
+    fn press_run(&mut self, run: &RowKey) {
+        let rect = self.talk.borrow().shown().iter().find(|row| row.key == *run).map(|row| row.rect).expect("the line");
+        self.press_at(egui::pos2(rect.left() + 40.0, rect.bottom() - chat::MESSAGE_GAP - BETWEEN - 8.0));
+    }
+}
+
+/// What opens stays where it was pressed also when its rows take a while to measure: the list waits
+/// for them, and holds what fills most of the view itself.
+#[test]
+fn what_was_opened_stays_in_place_once_its_rows_are_measured() {
+    let (mut panel, run, after) = with_heavy_run();
+    let before = panel.step();
+    assert!(before.top(&run).is_some_and(|top| top > 0.0) && before.top(&after).is_some(), "{:?}", before.rows);
+    panel.press_run(&run);
+    panel.step();
+    assert!(panel.waits(), "its rows are still measured");
+    let open = panel.measured();
+    assert!(open.rows.iter().any(|row| row.2 > 600.0), "the long step is there: {:?}", open.rows);
+    assert_eq!(open.top(&run), before.top(&run));
 }
 
 // ---- what the controls do ------------------------------------------------------------------------

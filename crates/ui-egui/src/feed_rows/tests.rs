@@ -165,11 +165,23 @@ struct Page {
     sending: Vec<String>,
     retry: Option<Option<String>>,
     shots: HashMap<FeedId, Shots>,
+    asked: Vec<Asked>,
+    language: String,
 }
 
 impl Page {
     fn new(advanced: bool, width: f32) -> Self {
-        Page { advanced, width, running: false, in_region: HashMap::new(), sending: Vec::new(), retry: Some(None), shots: HashMap::new() }
+        Page {
+            advanced,
+            width,
+            running: false,
+            in_region: HashMap::new(),
+            sending: Vec::new(),
+            retry: Some(None),
+            shots: HashMap::new(),
+            asked: Vec::new(),
+            language: crate::i18n::language(),
+        }
     }
 
     fn look<'a>(&'a self, button: ButtonWidth<'a>) -> Look<'a> {
@@ -177,11 +189,12 @@ impl Page {
             advanced: self.advanced,
             width: self.width,
             running: self.running,
-            asked: &[],
+            asked: &self.asked,
             in_region: &self.in_region,
             sending: &self.sending,
             retry: self.retry.clone(),
             shots: &self.shots,
+            language: &self.language,
             button,
         }
     }
@@ -391,6 +404,146 @@ fn content_is_of_the_item_and_how_it_is_shown() {
     assert_eq!(before.iter().filter(|(key, content)| toggled[*key] != **content).map(|(key, _)| key).collect::<Vec<_>>(), [&message]);
     let simple = contents(&refreshed(&feed, &Page::new(false, 820.0)));
     assert_ne!(simple[&message], before[&message], "the glossary cuts its text elsewhere");
+}
+
+/// Each thing a row's height comes from is in its content: with another one the content is another.
+#[test]
+fn every_input_of_a_rows_height_is_in_its_content() {
+    let shown = Shown::default();
+    let usual = || Measured { print: 1, shown: &shown, language: "en", button: Some(2) };
+    // No `..` in either: a new input needs a line below.
+    let Measured { print: _, shown: _, language: _, button: _ } = usual();
+    let Shown { advanced: _, beside: _, named: _, toggled: _, request: _, retry: _, shots: _ } = shown;
+    let with = |change: &dyn Fn(&mut Shown)| {
+        let mut shown = shown.clone();
+        change(&mut shown);
+        Measured { shown: &shown, ..usual() }.content()
+    };
+    let all = [
+        ("nothing", usual().content()),
+        ("the item", Measured { print: 3, ..usual() }.content()),
+        ("the language", Measured { language: "he", ..usual() }.content()),
+        ("the buttons' width", Measured { button: Some(4), ..usual() }.content()),
+        ("the mode", with(&|shown| shown.advanced = true)),
+        ("where a message's actions are", with(&|shown| shown.beside = true)),
+        ("the builder's name", with(&|shown| shown.named = true)),
+        ("what is folded", with(&|shown| shown.toggled = true)),
+        ("a request in Needs you", with(&|shown| shown.request = Waiting::Elsewhere("Sync?".into()))),
+        ("its title there", with(&|shown| shown.request = Waiting::Elsewhere("Keep?".into()))),
+        ("a request whose answer is on its way", with(&|shown| shown.request = Waiting::Sending)),
+        ("that it can be tried again", with(&|shown| shown.retry = Some(None))),
+        ("the words on the last run", with(&|shown| shown.retry = Some(Some("2 minutes".into())))),
+        ("pictures on their way", with(&|shown| shown.shots = Some(Shots::Loading))),
+        ("the sizes of the pictures", with(&|shown| shown.shots = Some(Shots::Ready([Vec2::splat(1.0), Vec2::splat(2.0)])))),
+    ];
+    for (nth, (what, content)) in all.iter().enumerate() {
+        let same = all.iter().take(nth).find(|(_, of)| of == content);
+        assert!(same.is_none(), "{what} and {same:?} have one content");
+    }
+}
+
+/// A conversation and a page in which every part of a [`Look`] shows somewhere.
+fn all_of_it() -> (Feed, Page) {
+    let waits = |id, kind| asked(request(id, kind, "{\n  \"command\": \"curl https://example.com\"\n}"), None);
+    let failed = FeedItem::Error { message: "The builder stopped.".into(), remediation: None, log: None };
+    let feed = vec![
+        you("Make a notes app"),
+        said("On it."),
+        said("The list is in place."),
+        FeedItem::Check(check(Some(80.0))),
+        waits("q", RequestKind::Question),
+        waits("a", RequestKind::Approval),
+        step("One"),
+        step("Two"),
+        tools(&["bash"], true),
+        failed,
+    ];
+    let mut page = Page::new(true, 820.0);
+    let answer = crate::just_ask::Answer { text: "In `app/src`.".into(), from_session: true, backend: "Claude".into(), cost_usd: None };
+    let question = craft_anything_engine::questions::AskedQuestion::new("Where is it?".into(), String::new(), true, "Claude".into(), None, 2);
+    page.asked.push(question.into());
+    page.asked[0].settle(Ok(answer));
+    page.asked[0].collapsed = false;
+    (feed.into(), page)
+}
+
+/// Where anything about how the conversation is shown changes a row's plan, the row has another
+/// content and the list is told that the rows changed.
+#[test]
+fn a_row_whose_plan_changes_has_another_content_and_the_rows_another_revision() {
+    let (feed, page) = all_of_it();
+    // No `..`: a new part needs a line below.
+    let Look { advanced: _, width: _, running: _, asked: _, in_region: _, sending: _, retry: _, shots: _, language: _, button: _ } = page.look(&some_width);
+    let wide = |label: &str, icon: bool, size: ControlSize| some_width(label, icon, size) * 3.0;
+    let id = |at: usize| feed.id(at).expect("an item");
+    let (check, usual, large): (_, ButtonWidth<'_>, ButtonWidth<'_>) = (id(3), &some_width, &wide);
+    type Change<'a> = (&'a str, Box<dyn Fn(&mut Page) + 'a>, ButtonWidth<'a>);
+    let changes: Vec<Change<'_>> = vec![
+        ("the mode", Box::new(|page| page.advanced = false), usual),
+        ("where a message's actions are", Box::new(|page| page.width = 320.0), usual),
+        ("a request in Needs you", Box::new(|page| page.in_region.extend([("q".into(), "Sync?".into())])), usual),
+        ("no way to go on from a failure", Box::new(|page| page.retry = None), usual),
+        ("the words on the last run", Box::new(|page| page.retry = Some(Some("It took 2 minutes.".into()))), usual),
+        ("pictures on their way", Box::new(|page| page.shots.extend([(check.clone(), Shots::Loading)])), usual),
+        ("pictures", Box::new(|page| page.shots.extend([(check.clone(), Shots::Ready([Vec2::new(100.0, 70.0); 2]))])), usual),
+        ("a question that opens or folds", Box::new(|page| page.asked[0].collapsed ^= true), usual),
+        ("a question without its answer", Box::new(|page| page.asked[0].answer = None), usual),
+        ("the buttons' width", Box::new(|_| {}), large),
+    ];
+    let plans = |rows: &FeedRows, page: &Page, button: ButtonWidth<'_>| {
+        let source = Rows { rows, feed: &feed, asked: &page.asked, button };
+        (0..source.len()).map(|at| (source.key(at), source.plan(at).content_hash())).collect::<HashMap<_, _>>()
+    };
+    let mut wrong = Vec::new();
+    for (what, change, button) in changes {
+        let (_, mut page) = all_of_it();
+        let mut rows = refreshed(&feed, &page);
+        let (revision, before, planned) = (rows.revision, contents(&rows), plans(&rows, &page, usual));
+        change(&mut page);
+        rows.refresh(&feed, &page.look(button), &Around::default());
+        // Made afresh, so that no plan is an old one that was kept.
+        let mut fresh = FeedRows::default();
+        fresh.refresh(&feed, &page.look(button), &Around::default());
+        let (now, planned_now) = (contents(&rows), plans(&fresh, &page, button));
+        let others: Vec<&RowKey> = planned.iter().filter(|(key, plan)| planned_now.get(*key).is_some_and(|now| now != *plan)).map(|(key, _)| key).collect();
+        assert!(!others.is_empty(), "{what} changes a plan");
+        wrong.extend(others.into_iter().filter(|key| now[*key] == before[*key]).map(|key| format!("{what}: {key:?} has the content it had")));
+        if rows.revision == revision {
+            wrong.push(format!("{what}: the list isn't told"));
+        }
+    }
+    // What changes no plan here: the answer that is on its way only disables the controls, a build
+    // that goes on shows its work, and the language is the whole process's.
+    let working: Feed = vec![you("Make a notes app"), step("One"), step("Two"), tools(&["bash"], true)].into();
+    let mut told = |what: &str, feed: &Feed, others: &[FeedId], change: &dyn Fn(&mut Page)| {
+        let (_, mut page) = all_of_it();
+        let mut rows = refreshed(feed, &page);
+        let (revision, before) = (rows.revision, contents(&rows));
+        change(&mut page);
+        rows.refresh(feed, &page.look(&some_width), &Around::default());
+        let now = contents(&rows);
+        if rows.revision == revision || now == before {
+            wrong.push(format!("{what}: the list isn't told"));
+        }
+        let keys = others.iter().cloned().map(RowKey::Item);
+        wrong.extend(keys.filter(|key| now[key] == before[key]).map(|key| format!("{what}: {key:?} has the content it had")));
+    };
+    told("an answer on its way", &feed, &[id(4)], &|page| page.sending.push("q".into()));
+    told("a build that goes on", &working, &[], &|page| page.running = true);
+    told("the language", &feed, &[id(0), id(1), id(2), id(3), id(4), id(5), id(9)], &|page| page.language = "he".into());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The builder's name goes to its first message after the person's, whichever that is now.
+#[test]
+fn a_message_that_takes_over_the_builders_name_has_another_content() {
+    let (mut feed, page) = all_of_it();
+    let mut rows = refreshed(&feed, &page);
+    let second = RowKey::Item(feed.id(2).expect("an item"));
+    let before = contents(&rows)[&second];
+    feed.remove(1);
+    rows.refresh(&feed, &page.look(&some_width), &Around::default());
+    assert_ne!(contents(&rows)[&second], before);
 }
 
 /// A star, a tick, what a selection's Show located and a find match are painted on a row, and

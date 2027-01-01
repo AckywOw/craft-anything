@@ -9,7 +9,7 @@
 use super::around::{self, Around, Details, Finished, Wait};
 use super::position::{Position, Scroll};
 use super::{FeedRows, Look, RowKey, Rows, Shots, dress, part};
-use crate::i18n::{tr, trf};
+use crate::i18n::{language, tr, trf};
 use crate::just_ask::Asked;
 use crate::message_actions::{self, Action};
 use crate::project::{self, Pressed, Thumb};
@@ -226,7 +226,7 @@ impl Conversation {
             let marks = Marks { ws, feed: &feed, rows: &self.rows, checks: &checks, view, stars: &stars, t };
             marks.show(app, ui, &shown, under, &mut acts);
             self.top = view.top();
-            if self.position.holds(&shown) {
+            if self.position.holds(&shown, view) {
                 ctx.request_discard("what was opened or folded stays where it was pressed");
             }
             if let Some((key, again)) = self.position.arrived(&shown, view) {
@@ -383,6 +383,7 @@ struct Page {
     note_controls: f32,
     /// The words of the line over the activity, and the height of its box while that is open.
     details: Option<(String, Option<f32>)>,
+    language: String,
 }
 
 impl Page {
@@ -451,6 +452,7 @@ impl Page {
             finished,
             note_controls: ControlSize::Small.height() + text_width(ui, RichText::new(tr("Send now")).size(theme::SMALL)) + space::SM * 2.0,
             details,
+            language: language(),
         }
     }
 
@@ -464,6 +466,7 @@ impl Page {
             sending: &self.sending,
             retry: self.retry.clone(),
             shots: &self.shots,
+            language: &self.language,
             button,
         }
     }

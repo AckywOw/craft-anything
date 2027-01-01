@@ -18,7 +18,7 @@ pub mod around;
 pub mod conversation;
 pub mod position;
 
-use crate::i18n::{language, tr, trf};
+use crate::i18n::{tr, trf};
 use crate::just_ask::Asked;
 use crate::project::{check_title, command_in, is_fresh_conversation_note};
 use crate::state::{Feed, FeedItem};
@@ -188,6 +188,8 @@ pub struct Look<'a> {
     pub retry: Option<Option<String>>,
     /// The pictures of the checks.
     pub shots: &'a HashMap<FeedId, Shots>,
+    /// The language the words are in.
+    pub language: &'a str,
     pub button: ButtonWidth<'a>,
 }
 
@@ -195,14 +197,15 @@ impl Look<'_> {
     /// All that changes many rows at once. The width counts only by where the messages' actions go.
     fn hash(&self, toggles: u64) -> u128 {
         let mut hash = Hash::new();
-        let Look { advanced, width, running, asked, in_region, sending, retry, shots, button } = self;
+        // No `..`, so that a new input is not forgotten.
+        let Look { advanced, width, running, asked, in_region, sending, retry, shots, language, button } = self;
         let beside = message_actions::beside(*width);
         // One label stands for the fonts all of them are drawn in.
         let sample = button("Allow once", false, ControlSize::Medium).to_bits();
         // These have no order.
         let shots = shots.iter().fold(0, |all, shot| all ^ Hash::of(&shot));
         let in_region = in_region.iter().fold(0, |all, request| all ^ Hash::of(&request));
-        let _ = write!(hash, "{advanced}{beside}{running}{in_region}{sending:?}{retry:?}{shots}{sample}{toggles}{}", language());
+        let _ = write!(hash, "{advanced}{beside}{running}{in_region}{sending:?}{retry:?}{shots}{sample}{toggles}{language}");
         // A question stays what it is, and its answer comes once.
         for asked in *asked {
             let _ = write!(hash, "{}{}{}", asked.after, asked.collapsed, asked.answer.is_some());
@@ -226,6 +229,26 @@ pub struct Shown {
     /// A failure offers what to do next, with these words on the last run.
     pub retry: Option<Option<String>>,
     pub shots: Option<Shots>,
+}
+
+/// All that the height of an item's row comes from, but for the width.
+struct Measured<'a> {
+    /// What the item holds ([`fingerprint`]).
+    print: u128,
+    shown: &'a Shown,
+    language: &'a str,
+    /// The fonts of its buttons, where it has some.
+    button: Option<u32>,
+}
+
+impl Measured<'_> {
+    fn content(&self) -> ContentHash {
+        // No `..` in either, so that a new input is not forgotten: a row is measured again only
+        // where this changes.
+        let Measured { print, shown, language, button } = self;
+        let Shown { advanced, beside, named, toggled, request, retry, shots } = shown;
+        ContentHash(Hash::of(&((print, language, button), (advanced, beside, named, toggled), (request, retry, shots))))
+    }
 }
 
 /// How a request that has no answer is shown.
@@ -873,7 +896,7 @@ impl FeedRows {
     /// The rows of the questions asked before the item at `end`, as far as they have none yet.
     fn questions(&mut self, look: &Look<'_>, end: usize, at: usize) {
         while let Some(asked) = look.asked.get(self.asked).filter(|asked| asked.after <= end) {
-            let content = ContentHash(Hash::of(&("asked", &asked.question, &asked.answer, asked.collapsed, look.advanced, language())));
+            let content = ContentHash(Hash::of(&("asked", &asked.question, &asked.answer, asked.collapsed, look.advanced, look.language)));
             let shown = Shown { advanced: look.advanced, ..Shown::default() };
             let row = Row { key: RowKey::Asked(self.asked), items: at..at, shown, named: self.named(), content };
             self.asked += 1;
@@ -971,7 +994,7 @@ impl FeedRows {
         }
         let key = RowKey::Item(id);
         shown.toggled = self.is_toggled(&key);
-        let content = ContentHash(Hash::of(&(print, &shown, language(), button_print(item, look))));
+        let content = Measured { print, shown: &shown, language: look.language, button: button_print(item, look) }.content();
         self.push(Row { key, items: at..at + 1, shown, named, content });
     }
 

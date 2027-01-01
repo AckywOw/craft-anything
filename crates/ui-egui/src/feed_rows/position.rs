@@ -38,8 +38,16 @@ struct Chosen {
 pub struct Position {
     list: RichListState<RowKey>,
     chosen: Option<Chosen>,
-    /// The row the person opened or folded, and where its top was.
-    pressed: Option<(RowKey, f32)>,
+    pressed: Option<Pressed>,
+}
+
+/// The row the person opened or folded.
+struct Pressed {
+    key: RowKey,
+    /// Where its top was.
+    top: f32,
+    /// It was brought back near its place.
+    brought: bool,
 }
 
 impl Default for Position {
@@ -145,18 +153,26 @@ impl Position {
             return;
         }
         // Folded from its end, with its start out of view, what comes after it stays instead.
-        self.pressed = top.filter(|top| opens || *top >= view_top).map(|top| (key, top));
+        self.pressed = top.filter(|top| opens || *top >= view_top).map(|top| Pressed { key, top, brought: false });
     }
 
-    /// After the list was shown: whether it is to be drawn again on this frame, for the row that was
-    /// pressed to be where it was. By itself the list holds the row that takes most of the view,
-    /// which may be one below it.
-    pub(super) fn holds(&mut self, shown: &[ShownRow<RowKey>]) -> bool {
+    /// After the list was shown in `view`: whether it is to be drawn again on this frame, for the row
+    /// that was pressed to be where it was. By itself the list holds the row that takes most of the
+    /// view, which may be one below it. Where what opened is long it waits until that is measured.
+    pub(super) fn holds(&mut self, shown: &[ShownRow<RowKey>], view: Rect) -> bool {
         if self.list.is_waiting() {
             return false;
         }
-        let Some((key, top)) = self.pressed.take() else { return false };
-        let went = shown.iter().find(|row| row.key == key).map_or(0.0, |row| row.rect.top() - top);
+        let Some(pressed) = self.pressed.take() else { return false };
+        let row = shown.iter().find(|row| row.key == pressed.key).map(|row| row.rect.top());
+        // What opened may have pushed it far out of view, where it is not drawn.
+        let list = self.list.list();
+        let far = || list.index_of(&pressed.key).map(|at| view.top() + (list.extents().start(at) - list.offset()) as f32);
+        let went = row.or_else(far).map_or(0.0, |now| now - pressed.top);
+        if row.is_none() && !pressed.brought {
+            // It is brought near first, and to its very place when it is drawn there.
+            self.pressed = Some(Pressed { brought: true, ..pressed });
+        }
         if went != 0.0 {
             self.list.list_mut().scroll_by(f64::from(went));
         }
