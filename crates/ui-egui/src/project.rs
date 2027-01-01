@@ -4014,7 +4014,8 @@ pub(crate) fn shot(ui: &mut Ui, thumb: &Thumb, w: f32, most: f32, t: &Tokens) {
             let size = tex.size_vec2();
             let h = (w * size.y / size.x.max(1.0)).min(most);
             let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, (h / (w * size.y / size.x.max(1.0))).min(1.0)));
-            ui.add(egui::Image::new(tex).uv(uv).fit_to_exact_size(Vec2::new(w, h)).corner_radius(t.r()));
+            // The cut part has the proportions of `w` by `h`; those of the whole picture would squeeze it.
+            ui.add(egui::Image::new(tex).uv(uv).maintain_aspect_ratio(false).fit_to_exact_size(Vec2::new(w, h)).corner_radius(t.r()));
         }
         Thumb::Loading | Thumb::Missing => {
             ui.allocate_exact_size(Vec2::new(w, 120.0), egui::Sense::hover());
@@ -7458,6 +7459,38 @@ mod tests {
         assert!(saved.generate_assets, "the saved asset setting is kept");
         assert_eq!(saved.stack, "Godot", "the saved stack is kept");
         app.runs.stop_all();
+    }
+}
+
+#[cfg(test)]
+mod shot_tests {
+    use super::*;
+
+    /// A check's picture is as wide as its room, and what shows of it has the proportions it has in
+    /// the file, whether it is cut or not.
+    #[test]
+    fn a_picture_of_a_check_keeps_its_proportions() {
+        let (wide, most) = (357.0, 320.0);
+        for size in [[390, 844], [1440, 400], [800, 800], [357, 320]] {
+            let ctx = egui::Context::default();
+            let picture = ctx.load_texture("picture", egui::ColorImage::filled(size, Default::default()), Default::default());
+            let (id, thumb) = (picture.id(), Thumb::Ready(picture));
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Default::default(), Vec2::splat(1000.0))), ..Default::default() };
+            let mut output = ctx.run_ui(raw, |ui| shot(ui, &thumb, wide, most, &Tokens::get(ui.ctx())));
+            output.textures_delta.clear();
+            let drawn: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) => rect.brush.as_ref().filter(|brush| brush.fill_texture_id == id).map(|brush| (rect.rect, brush.uv)),
+                    _ => None,
+                })
+                .collect();
+            let [(rect, uv)] = drawn[..] else { panic!("one picture: {drawn:?}") };
+            let part = Vec2::new(size[0] as f32, size[1] as f32) * uv.size();
+            assert!((rect.aspect_ratio() * part.y / part.x - 1.0).abs() < 0.01, "{size:?}: {rect:?} shows {part:?}");
+            assert!((rect.width() - wide).abs() < 1.0 && rect.height() <= most + 1.0, "{size:?}: {rect:?}");
+        }
     }
 }
 
