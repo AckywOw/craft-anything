@@ -2,7 +2,7 @@
 //! on to, what a refresh costs, and a panel with a real conversation in craft-ui's `RichList`.
 
 use super::around::Around;
-use super::digest::{Digest, Pictures};
+use super::digest::Digest;
 use super::*;
 use crate::state::UserItem;
 use crate::theme::{ThemeKind, Tokens, craft_look};
@@ -165,7 +165,6 @@ struct Page {
     in_region: HashMap<String, String>,
     sending: Vec<String>,
     retry: Option<Option<String>>,
-    shots: Pictures,
     asked: Vec<Asked>,
     language: String,
 }
@@ -179,7 +178,6 @@ impl Page {
             in_region: HashMap::new(),
             sending: Vec::new(),
             retry: Some(None),
-            shots: Pictures::default(),
             asked: Vec::new(),
             language: crate::i18n::language(),
         }
@@ -194,7 +192,6 @@ impl Page {
             in_region: &self.in_region,
             sending: &self.sending,
             retry: self.retry.clone(),
-            shots: &self.shots,
             language: &self.language,
             button,
         }
@@ -253,7 +250,7 @@ fn bench<F: FnMut(&mut CraftApp, &mut Ui) + 'static>(size: Vec2, kind: ThemeKind
         CraftApp::setup_context(&cc.egui_ctx);
         Bench { app, draw }
     });
-    // Until the fonts are there and the check's pictures are known to be missing.
+    // Until the fonts are there.
     for _ in 0..30 {
         h.step();
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -291,6 +288,12 @@ fn heights(feed: &Feed, page: Page, open: bool) -> Vec<(&'static str, f32, f32)>
     let (feed, advanced, width) = (feed.clone(), page.advanced, page.width);
     let d = tempfile::tempdir().expect("a folder");
     let ws = Workspace::create(d.path(), "Notes", "A notes app", craft_anything_engine::workspace::TargetRef::None).expect("a project");
+    // The page's room for a check's pictures is as high as they are: the rows' is that of a screen.
+    for item in feed.iter() {
+        if let FeedItem::Check(check) = item {
+            panel::save_pictures(&ws, check, "", [Some([144, 90]); 2]);
+        }
+    }
     let out = std::rc::Rc::new(RefCell::new(Vec::new()));
     let told = std::rc::Rc::clone(&out);
     let mut rows = refreshed(&feed, &page);
@@ -326,7 +329,15 @@ fn heights(feed: &Feed, page: Page, open: bool) -> Vec<(&'static str, f32, f32)>
             *told.borrow_mut() = rows.rows.iter().map(|row| what(&feed, row)).zip(was).zip(now).map(|((what, was), now)| (what, was, now)).collect();
         });
     };
-    drop(bench(Vec2::new(1300.0, 900.0), ThemeKind::Studio, advanced, draw));
+    let mut h = bench(Vec2::new(1300.0, 900.0), ThemeKind::Studio, advanced, draw);
+    for _ in 0..2000 {
+        if !panel::reads_pictures(&h.state().app) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    h.step();
     out.take()
 }
 
@@ -414,7 +425,7 @@ fn every_input_of_a_rows_height_is_in_its_content() {
     let usual = || Measured { print: 1, shown: &shown, language: "en", button: Some(2) };
     // No `..` in either: a new input needs a line below.
     let Measured { print: _, shown: _, language: _, button: _ } = usual();
-    let Shown { advanced: _, beside: _, named: _, toggled: _, request: _, retry: _, shots: _ } = shown;
+    let Shown { advanced: _, beside: _, named: _, toggled: _, request: _, retry: _ } = shown;
     let with = |change: &dyn Fn(&mut Shown)| {
         let mut shown = shown.clone();
         change(&mut shown);
@@ -434,8 +445,6 @@ fn every_input_of_a_rows_height_is_in_its_content() {
         ("a request whose answer is on its way", with(&|shown| shown.request = Waiting::Sending)),
         ("that it can be tried again", with(&|shown| shown.retry = Some(None))),
         ("the words on the last run", with(&|shown| shown.retry = Some(Some("2 minutes".into())))),
-        ("pictures on their way", with(&|shown| shown.shots = Some(Shots::Loading))),
-        ("the sizes of the pictures", with(&|shown| shown.shots = Some(Shots::Ready([Vec2::splat(1.0), Vec2::splat(2.0)])))),
     ];
     for (nth, (what, content)) in all.iter().enumerate() {
         let same = all.iter().take(nth).find(|(_, of)| of == content);
@@ -474,10 +483,10 @@ fn all_of_it() -> (Feed, Page) {
 fn a_row_whose_plan_changes_has_another_content_and_the_rows_another_revision() {
     let (feed, page) = all_of_it();
     // No `..`: a new part needs a line below.
-    let Look { advanced: _, width: _, running: _, asked: _, in_region: _, sending: _, retry: _, shots: _, language: _, button: _ } = page.look(&some_width);
+    let Look { advanced: _, width: _, running: _, asked: _, in_region: _, sending: _, retry: _, language: _, button: _ } = page.look(&some_width);
     let wide = |label: &str, icon: bool, size: ControlSize| some_width(label, icon, size) * 3.0;
     let id = |at: usize| feed.id(at).expect("an item");
-    let (check, usual, large): (_, ButtonWidth<'_>, ButtonWidth<'_>) = (id(3), &some_width, &wide);
+    let (usual, large): (ButtonWidth<'_>, ButtonWidth<'_>) = (&some_width, &wide);
     type Change<'a> = (&'a str, Box<dyn Fn(&mut Page) + 'a>, ButtonWidth<'a>);
     let changes: Vec<Change<'_>> = vec![
         ("the mode", Box::new(|page| page.advanced = false), usual),
@@ -485,8 +494,6 @@ fn a_row_whose_plan_changes_has_another_content_and_the_rows_another_revision() 
         ("a request in Needs you", Box::new(|page| page.in_region.extend([("q".into(), "Sync?".into())])), usual),
         ("no way to go on from a failure", Box::new(|page| page.retry = None), usual),
         ("the words on the last run", Box::new(|page| page.retry = Some(Some("It took 2 minutes.".into()))), usual),
-        ("pictures on their way", Box::new(|page| page.shots.set(&check, Some(Shots::Loading))), usual),
-        ("pictures", Box::new(|page| page.shots.set(&check, Some(Shots::Ready([Vec2::new(100.0, 70.0); 2])))), usual),
         ("a question that opens or folds", Box::new(|page| page.asked[0].collapsed ^= true), usual),
         ("a question without its answer", Box::new(|page| page.asked[0].answer = None), usual),
         ("the buttons' width", Box::new(|_| {}), large),
@@ -736,26 +743,6 @@ fn a_change_costs_the_same_in_a_long_conversation() {
     };
     assert_eq!(cost(3), [1, 1, 0, 0, 0, 0]);
     assert_eq!(cost(300), cost(3));
-}
-
-/// The rows are told of the checks' pictures whatever order those came in, and a picture that is
-/// read again leaves its row as high as it was.
-#[test]
-fn pictures_have_no_order_and_keep_their_sizes_while_they_are_read_again() {
-    let feed = mixed_feed(2);
-    let (one, two) = (feed.id(8).expect("a check"), feed.id(22).expect("a check"));
-    let ready = Some(Shots::Ready([Vec2::new(100.0, 70.0); 2]));
-    let (mut first, mut second) = (Pictures::default(), Pictures::default());
-    first.set(&one, ready);
-    let before = first.print();
-    first.set(&two, None);
-    second.set(&two, None);
-    second.set(&one, Some(Shots::Loading));
-    assert_ne!(first.print(), second.print());
-    second.set(&one, ready);
-    assert!(first.print() == second.print() && first.print() != before);
-    second.set(&one, Some(Shots::Loading));
-    assert_eq!((second.get(&one), second.print()), (ready, first.print()));
 }
 
 /// A message's Markdown is read, and the glossary searched for it, once for as long as it is the

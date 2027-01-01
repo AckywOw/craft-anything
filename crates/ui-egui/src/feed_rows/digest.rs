@@ -1,21 +1,16 @@
-//! What the rows need to know of the conversation as a whole: its checks, the requests that wait, and
-//! what its build is at. Kept from frame to frame and brought up to date at the cost of the items
+//! What the rows need to know of the conversation as a whole: the requests that wait, and what its
+//! build is at. Kept from frame to frame and brought up to date at the cost of the items
 //! since the first that changed, so a long conversation costs a frame no more than a short one.
 
-use super::{Hash, Shots};
 use crate::project::Told;
 use crate::state::{Feed, FeedItem};
-use craft_anything_ai::rebuild::feed::FeedId;
 use craft_anything_engine::feed::FeedStamp;
 use craft_anything_engine::inbox::Request;
-use std::collections::HashMap;
 
-/// Where in a conversation its checks, open requests, plans and steps are, each in order.
+/// Where in a conversation its open requests, plans and steps are, each in order.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Digest {
     made_from: Option<FeedStamp>,
-    /// The checks that were compared with the original.
-    checks: Vec<(usize, FeedId)>,
     /// The requests without an answer.
     asks: Vec<usize>,
     /// The checklists, and where the person folded one.
@@ -26,11 +21,11 @@ pub(super) struct Digest {
 }
 
 impl Digest {
-    /// Brings it up to date with `feed`, and gives the checks it read.
-    pub(super) fn refresh(&mut self, feed: &Feed) -> &[(usize, FeedId)] {
+    /// Brings it up to date with `feed`.
+    pub(super) fn refresh(&mut self, feed: &Feed) {
         let now = feed.stamp();
         if self.made_from == Some(now) {
-            return &[];
+            return;
         }
         let same = self.made_from.map_or(0, |then| feed.unchanged_since(then));
         self.made_from = Some(now);
@@ -38,13 +33,10 @@ impl Digest {
             places.truncate(places.partition_point(|at| *at < same));
         }
         self.work.truncate(self.work.partition_point(|(at, _)| *at < same));
-        self.checks.truncate(self.checks.partition_point(|(at, _)| *at < same));
-        let first = self.checks.len();
         for (at, item) in feed.iter().enumerate().skip(same) {
             #[cfg(test)]
             super::counts::add(&super::counts::VISITED);
             match item {
-                FeedItem::Check(check) if check.similarity.is_some() => self.checks.extend(feed.id(at).map(|id| (at, id))),
                 FeedItem::Ask { answer: None, .. } => self.asks.push(at),
                 FeedItem::Plan(_) | FeedItem::PlanDismissed => self.plans.push(at),
                 FeedItem::Step { .. } => self.steps.push(at),
@@ -55,7 +47,6 @@ impl Digest {
                 _ => {}
             }
         }
-        self.checks.get(first..).unwrap_or_default()
     }
 
     /// The requests of `feed` that have no answer, in order.
@@ -78,43 +69,5 @@ impl Digest {
             done: done(self.work.len()) - done(until_step),
             open: self.open(feed).next(),
         }
-    }
-}
-
-/// What is known of the pictures of a conversation's checks. They are asked for only where a check
-/// is in view.
-#[derive(Debug, Default)]
-pub struct Pictures {
-    /// None where a check has none.
-    of: HashMap<FeedId, Option<Shots>>,
-    /// A hash of all of them, which have no order.
-    print: u128,
-}
-
-impl Pictures {
-    pub fn get(&self, id: &FeedId) -> Option<Shots> {
-        self.of.get(id).copied().flatten()
-    }
-
-    pub(super) fn print(&self) -> u128 {
-        self.print
-    }
-
-    /// A check is there, whose pictures were not asked for yet.
-    pub(super) fn expect(&mut self, id: &FeedId) {
-        if !self.of.contains_key(id) {
-            self.set(id, Some(Shots::Loading));
-        }
-    }
-
-    /// Pictures that are read again keep the sizes they had.
-    pub fn set(&mut self, id: &FeedId, shots: Option<Shots>) {
-        let was = self.of.get(id);
-        if was == Some(&shots) || (shots == Some(Shots::Loading) && matches!(was, Some(Some(Shots::Ready(_))))) {
-            return;
-        }
-        let print = |shots: &Option<Shots>| Hash::of(&(id, shots));
-        self.print ^= was.map_or(0, print) ^ print(&shots);
-        self.of.insert(id.clone(), shots);
     }
 }

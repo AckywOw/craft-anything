@@ -715,6 +715,98 @@ fn a_frame_costs_the_same_in_a_long_conversation() {
     assert_eq!(cost(100), (rest, came));
 }
 
+/// Saves the two pictures of a check's page, each `size` wide and high, or none.
+pub(super) fn save_pictures(ws: &Workspace, check: &CheckResult, page: &str, sizes: [Option<[u32; 2]>; 2]) {
+    use craft_anything_engine::tools::web_common::{Image, encode_png};
+    let round = ws.checks_dir().join(format!("round-{}", check.round));
+    for (folder, size) in [ws.capture_dir(), round].into_iter().zip(sizes) {
+        let Some([width, height]) = size else { continue };
+        let png = encode_png(&Image { width, height, rgba: [90, 120, 200, 255].repeat((width * height) as usize) }).expect("a picture");
+        std::fs::create_dir_all(folder.join(page)).expect("a folder");
+        std::fs::write(folder.join(page).join("screenshot-1440.png"), png).expect("saved");
+    }
+}
+
+/// Whether a worker still reads pictures of checks.
+pub(super) fn reads_pictures(app: &CraftApp) -> bool {
+    app.jobs.running().any(|job| job.title == "Load a screenshot")
+}
+
+/// A conversation full of checks whose pictures have every shape, and some of them are gone, with
+/// its project.
+fn picture_book() -> (tempfile::TempDir, Workspace, Feed) {
+    let (folder, ws) = project("Pictures");
+    let shapes = [Some([144, 90]), Some([60, 600]), None, Some([300, 40]), Some([80, 80])];
+    let mut feed = Feed::new();
+    for turn in 0..30_usize {
+        // Each has an original of its own.
+        let dir = format!("page-{turn}");
+        let pages = vec![PageLikeness { name: dir.clone(), dir: dir.clone(), similarity: 80.0 }];
+        let check = CheckResult { round: turn as u32, pages, ..check(Some(80.0)) };
+        save_pictures(&ws, &check, &dir, [shapes[turn % 5], shapes[(turn / 2) % 5]]);
+        feed.extend([you(&format!("Request {turn}")), FeedItem::Check(check), said(&format!("Turn {turn} is done."))]);
+    }
+    (folder, ws, feed)
+}
+
+/// What comes into view stays as it is while its checks' pictures are read, whatever their shape
+/// and where they are gone: after the conversation opens, and after each way to go far in it.
+#[test]
+fn no_row_moves_or_resizes_when_its_pictures_come() {
+    let size = Vec2::new(700.0, 600.0);
+    let ways: [(&str, fn(&mut Panel)); 5] = [
+        ("it opens", |_| {}),
+        ("to the start", |panel| {
+            let ctx = panel.h.ctx.clone();
+            panel.talk.borrow_mut().scroll(&ctx, Scroll::Start);
+        }),
+        ("three pages up", |panel| {
+            let ctx = panel.h.ctx.clone();
+            (0..3).for_each(|_| panel.talk.borrow_mut().scroll(&ctx, Scroll::Pages(-1.0)));
+        }),
+        ("a choice in the outline", |panel| {
+            let id = panel.app().state.feed.id(8 * 3 + 1).expect("an item");
+            panel.app().outline.goto = Some((panel.root(), id));
+        }),
+        ("far with the wheel", |panel| panel.wheel(3000.0)),
+    ];
+    let mut wrong: Vec<String> = Vec::new();
+    for (what, go) in ways {
+        let mut panel = Panel::new(size, false, mixed_feed(1));
+        let (_folder, ws, feed) = picture_book();
+        (panel.app().workspace, panel.app().state.feed) = (Some(ws), feed);
+        if what != "it opens" {
+            panel.rest();
+        }
+        go(&mut panel);
+        let mut before = panel.step();
+        let wheel = what.contains("wheel");
+        // The pictures come within these: a worker reads them.
+        for n in 0..2000 {
+            if n >= 60 && !reads_pictures(panel.app()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            let now = panel.step();
+            let resized = now.rows.iter().filter(|row| before.rows.iter().any(|was| was.0 == row.0 && was.2 != row.2)).count();
+            // The wheel goes on for some frames, up the conversation: all rows come down together.
+            let moves = if wheel {
+                let shared = before.rows.iter().any(|row| now.top(&row.0).is_some());
+                shared && shift(&before, &now).is_none_or(|by| by < 0.0)
+            } else {
+                now.rows != before.rows || !moved(&before, &now, size.y).is_empty()
+            };
+            if resized > 0 || moves {
+                wrong.push(format!("{what}, frame {n}: {resized} resized, {:?} to {:?}", before.rows, now.rows));
+            }
+            before = now;
+        }
+        assert!(!reads_pictures(panel.app()), "{what}: all were read");
+        assert!(panel.h.query_all_by_label("Your version").next().is_some(), "{what}: a check is in view");
+    }
+    assert!(wrong.is_empty(), "{} frames:\n{}", wrong.len(), wrong.join("\n"));
+}
+
 // ---- what the controls do ------------------------------------------------------------------------
 
 fn check_with_pages() -> FeedItem {

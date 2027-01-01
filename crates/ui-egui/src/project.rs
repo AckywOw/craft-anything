@@ -3988,20 +3988,31 @@ pub(crate) fn page_row(ui: &mut Ui, p: &PageLikeness, picked: bool, good_enough:
 
 /// The original's picture and the build's of `page` of a check, under their names, read on a
 /// worker; `None` when either isn't there.
-pub(crate) fn check_shots(app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace, c: &CheckResult, page: usize) -> Option<[(&'static str, Thumb); 2]> {
+fn check_shots(app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace, c: &CheckResult, page: usize) -> Option<[(&'static str, Thumb); 2]> {
+    c.similarity?;
+    let [original, built] = check_pictures(app, ctx, ws, c, page);
+    let shots = [(SHOT_NAMES[0], original), (SHOT_NAMES[1], built)];
+    Some(shots).filter(|s| !s.iter().any(|(_, t)| matches!(t, Thumb::Missing)))
+}
+
+/// What the two pictures of a check are called.
+pub(crate) const SHOT_NAMES: [&str; 2] = ["Original", "Your version"];
+
+/// The original's picture and the build's of `page` of a check, read on a worker.
+pub(crate) fn check_pictures(app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace, c: &CheckResult, page: usize) -> [Thumb; 2] {
     let dir = c.pages.get(page).map(|p| p.dir.as_str()).unwrap_or("");
     let shot = format!("screenshot-{}.png", app.settings.build.widths().first().copied().unwrap_or(1440));
     let (orig, built) = (ws.capture_dir().join(dir).join(&shot), ws.checks_dir().join(format!("round-{}", c.round)).join(dir).join(&shot));
-    let shots = c.similarity.map(|_| [("Original", app.thumb(ctx, &orig)), ("Your version", app.thumb(ctx, &built))]);
-    shots.filter(|s| !s.iter().any(|(_, t)| matches!(t, Thumb::Missing)))
+    [app.thumb(ctx, &orig), app.thumb(ctx, &built)]
 }
 
-/// One of a check's pictures `w` wide, cut where it is too tall, or the room for it until it is read.
-pub(crate) fn shot(ui: &mut Ui, thumb: &Thumb, w: f32, t: &Tokens) {
+/// One of a check's pictures `w` wide, cut where it is taller than `most`, or the room for it until
+/// it is read.
+pub(crate) fn shot(ui: &mut Ui, thumb: &Thumb, w: f32, most: f32, t: &Tokens) {
     match thumb {
         Thumb::Ready(tex) => {
             let size = tex.size_vec2();
-            let h = (w * size.y / size.x.max(1.0)).min(320.0);
+            let h = (w * size.y / size.x.max(1.0)).min(most);
             let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, (h / (w * size.y / size.x.max(1.0))).min(1.0)));
             ui.add(egui::Image::new(tex).uv(uv).fit_to_exact_size(Vec2::new(w, h)).corner_radius(t.r()));
         }
@@ -4055,7 +4066,7 @@ fn check_card(app: &mut CraftApp, ui: &mut Ui, ctx: &egui::Context, ws: &Workspa
                     ui.vertical(|ui| {
                         ui.set_width(w);
                         widgets::caption(ui, label);
-                        shot(ui, &thumb, w, &t);
+                        shot(ui, &thumb, w, 320.0, &t);
                     });
                 }
             });

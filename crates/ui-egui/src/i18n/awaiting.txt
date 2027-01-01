@@ -356,6 +356,7 @@ Loading the pictures…
 No check yet
 No checks yet
 No files changed.
+No picture
 No picture of the original was found for this check, so there's nothing to compare.
 Not checked: it names no files, or the files weren't counted.
 Not checked: the files weren't counted in this round.

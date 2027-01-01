@@ -7,9 +7,9 @@
 //! changes what a row's plan is made from, and the row is as high as its plan on the next frame.
 
 use super::around::{self, Around, Details, Finished, Wait};
-use super::digest::{Digest, Pictures};
+use super::digest::Digest;
 use super::position::{Position, Scroll, person_scrolls};
-use super::{FeedRows, Look, RowKey, Rows, Shots, dress, part};
+use super::{FeedRows, Look, RowKey, Rows, dress, part};
 use crate::i18n::{language, tr, trf};
 use crate::just_ask::Asked;
 use crate::message_actions::{self, Action};
@@ -21,7 +21,7 @@ use crate::widgets::{self, Button, ButtonKind};
 use crate::{CraftApp, activity_box, chat, feed_view, just_ask, motion, needs_you, notice};
 use craft_anything_ai::rebuild::{Note, feed::FeedId};
 use craft_anything_engine::inbox::{Answer, Request, RequestKind};
-use craft_anything_engine::workspace::{CheckResult, Workspace};
+use craft_anything_engine::workspace::Workspace;
 use craft_behavior::{BlockExtent, ContentHash, Metrics, PlanBlock, PlanExtent, PlanMemo, Reliance, RowPlan, SavedPosition, Sense};
 use craft_ui::contract::{Common, Component, Container, ContainerProps, Cx, PaintUi, Role, ShownRow};
 use craft_ui::list::{PlanSlot, RichList, RichRows};
@@ -109,7 +109,6 @@ pub struct Conversation {
     root: PathBuf,
     rows: FeedRows,
     digest: Digest,
-    shots: Pictures,
     position: Position,
     left: HashMap<PathBuf, Left>,
     places: Places,
@@ -145,7 +144,7 @@ impl Conversation {
         let Left { toggled, place } = self.left.remove(root).unwrap_or_default();
         self.rows = FeedRows::default();
         self.rows.set_toggled(toggled);
-        (self.digest, self.shots) = Default::default();
+        self.digest = Digest::default();
         self.position = Position::at(place.as_ref());
         self.places = Places::default();
         self.shown.clear();
@@ -189,17 +188,12 @@ impl Conversation {
             let button = |label: &str, icon: bool, size: ControlSize| {
                 Button::new(ButtonKind::Secondary, label).icon(icon.then_some("check")).size(size).width(&words_ui)
             };
-            for (_, id) in self.digest.refresh(&feed) {
-                self.shots.expect(id);
-            }
-            let pictures = self.ask_pictures(app, &ctx, ws, &feed);
+            self.digest.refresh(&feed);
             let page = Page::read(app, ui, ws, &self.rows, &feed, &self.digest);
-            let shots = std::mem::take(&mut self.shots);
-            let look = page.look(view.width(), asked, &shots, &button);
+            let look = page.look(view.width(), asked, &button);
             let around = page.around(waiting);
             self.rows.refresh(&feed, &look, &around);
             self.seek(app, ui, ws, &feed, &look, &around);
-            self.shots = shots;
             self.position.begin();
 
             // Under the rows: washes and the marks of find matches, known once the rows are placed.
@@ -215,7 +209,6 @@ impl Conversation {
                 rows: &self.rows,
                 places: &mut self.places,
                 page: &page,
-                pictures,
                 waiting,
                 checks: &checks,
                 view,
@@ -264,6 +257,8 @@ impl Conversation {
         if let Some(kept) = kept {
             app.asked.insert(ws.root.clone(), kept);
         }
+        #[cfg(test)]
+        assert!(drawn.is_some(), "drawing the conversation panicked");
         for act in drawn.unwrap_or_default() {
             self.perform(app, &ctx, ws, act);
         }
@@ -278,24 +273,6 @@ impl Conversation {
                 motion::next_frame(&ctx);
             }
         }
-    }
-
-    /// The pictures of the checks that were in view on the last frame, whose sizes their rows take.
-    fn ask_pictures(&mut self, app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace, feed: &Feed) -> HashMap<FeedId, Option<[(&'static str, Thumb); 2]>> {
-        let mut pictures = HashMap::new();
-        for row in &self.shown {
-            let RowKey::Item(id) = &row.key else { continue };
-            let Some(at) = self.rows.places.get(&row.key).map(|at| self.rows.items(*at).start) else { continue };
-            // The feed may have changed since.
-            let Some(FeedItem::Check(check)) = feed.get(at).filter(|_| feed.id(at).as_ref() == Some(id)) else { continue };
-            if check.similarity.is_none() {
-                continue;
-            }
-            let both = pictures_of(app, ctx, ws, check);
-            self.shots.set(id, both.as_ref().map(shots_of));
-            pictures.insert(id.clone(), both);
-        }
-        pictures
     }
 
     /// Scrolls it, when the conversation as a whole has the keyboard.
@@ -465,7 +442,7 @@ impl Page {
         }
     }
 
-    fn look<'a>(&'a self, width: f32, asked: &'a [Asked], shots: &'a Pictures, button: super::ButtonWidth<'a>) -> Look<'a> {
+    fn look<'a>(&'a self, width: f32, asked: &'a [Asked], button: super::ButtonWidth<'a>) -> Look<'a> {
         Look {
             advanced: self.advanced,
             width,
@@ -474,7 +451,6 @@ impl Page {
             in_region: &self.in_region,
             sending: &self.sending,
             retry: self.retry.clone(),
-            shots,
             language: &self.language,
             button,
         }
@@ -494,17 +470,10 @@ impl Page {
     }
 }
 
-/// The pictures of the page that is picked of `check`, under their names; `None` where it has none.
-fn pictures_of(app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace, check: &CheckResult) -> Option<[(&'static str, Thumb); 2]> {
-    #[cfg(test)]
-    super::counts::add(&super::counts::PICTURES);
-    project::check_shots(app, ctx, ws, check, project::picked_page(ctx, check))
-}
-
-/// What a row's height takes from the pictures of its check.
-fn shots_of(both: &[(&'static str, Thumb); 2]) -> Shots {
-    let size = |thumb: &Thumb| if let Thumb::Ready(picture) = thumb { Some(picture.size_vec2()) } else { None };
-    size(&both[0].1).zip(size(&both[1].1)).map_or(Shots::Loading, |(original, built)| Shots::Ready([original, built]))
+/// The rooms of a check's two pictures, side by side in `room`.
+fn halves(room: Rect) -> [Rect; 2] {
+    let wide = (room.width() - space::MD) / 2.0;
+    [room.with_max_x(room.left() + wide), room.with_min_x(room.right() - wide)]
 }
 
 /// How wide the app shows `text` on one line.
@@ -521,8 +490,6 @@ struct Stage<'a> {
     rows: &'a FeedRows,
     places: &'a mut Places,
     page: &'a Page,
-    /// The pictures of the checks in view.
-    pictures: HashMap<FeedId, Option<[(&'static str, Thumb); 2]>>,
     waiting: &'a [Note],
     checks: &'a Column,
     stars: HashSet<u64>,
@@ -675,23 +642,27 @@ impl Stage<'_> {
                 let pressed = project::page_row(ui, check.pages.get(page)?, picked, self.app.settings.build.good_enough, &t);
                 pressed.then_some(Act::Page(check.round, page))
             }
-            (part::SHOT_NAMES | part::SHOTS, FeedItem::Check(check)) => {
-                if !self.pictures.contains_key(id) {
-                    // It just came into view: what its row makes of their sizes shows next.
-                    let both = pictures_of(self.app, &ctx, self.ws, check);
-                    self.pictures.insert(id.clone(), both);
-                    motion::next_frame(&ctx);
+            (part::SHOT_NAMES, FeedItem::Check(_)) => {
+                for (name, room) in project::SHOT_NAMES.into_iter().zip(halves(slot.rect)) {
+                    widgets::caption(&mut ui.new_child(UiBuilder::new().id_salt(name).max_rect(room).layout(Layout::top_down(Align::Min))), name);
                 }
-                let both = self.pictures.get(id)?.as_ref()?;
-                let wide = (slot.rect.width() - space::MD) / 2.0;
-                for (name, picture) in both {
-                    let left = if *name == both[0].0 { 0.0 } else { wide + space::MD };
-                    let room = Rect::from_min_size(slot.rect.min + Vec2::new(left, 0.0), Vec2::new(wide, slot.rect.height()));
-                    let ui = &mut ui.new_child(UiBuilder::new().id_salt(name).max_rect(room).layout(Layout::top_down(Align::Min)));
-                    if slot.part.key == part::SHOT_NAMES {
-                        widgets::caption(ui, name);
-                    } else {
-                        project::shot(ui, picture, wide, &t);
+                None
+            }
+            (part::SHOTS, FeedItem::Check(check)) => {
+                #[cfg(test)]
+                super::counts::add(&super::counts::PICTURES);
+                // Read only now that they show; their room is the same before, after and without them.
+                let both = project::check_pictures(self.app, &ctx, self.ws, check, project::picked_page(&ctx, check));
+                for (nth, (picture, room)) in both.iter().zip(halves(slot.rect)).enumerate() {
+                    let mut ui = ui.new_child(UiBuilder::new().id_salt(nth).max_rect(room).layout(Layout::top_down(Align::Min)));
+                    if let Thumb::Ready(_) = picture {
+                        project::shot(&mut ui, picture, room.width(), room.height(), &t);
+                        continue;
+                    }
+                    ui.painter().rect_filled(room, t.r(), t.field);
+                    if let Thumb::Missing = picture {
+                        let gone = RichText::new(tr("No picture")).size(theme::CAPTION).color(t.text_dim);
+                        ui.put(room, egui::Label::new(gone).truncate());
                     }
                 }
                 None

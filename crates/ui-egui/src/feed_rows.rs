@@ -94,6 +94,8 @@ pub mod part {
     /// The names over the two pictures of a check, and the pictures.
     pub const SHOT_NAMES: PartKey = PartKey::new("shot-names");
     pub const SHOTS: PartKey = PartKey::new("shots");
+    /// Under pictures that are cut, where nothing is.
+    pub const SHOTS_CUT: PartKey = PartKey::new("shots-cut");
 
     // These have no height: what the app draws from there lies beside or under the row's words, in
     // room their insets keep.
@@ -130,8 +132,10 @@ const PARAGRAPH_LEAD: f32 = ControlSize::Small.height() - theme::BODY * LINE;
 const BUBBLE_TEXT: f32 = 560.0;
 /// The tallest a check's pictures show.
 const SHOT_MAX: f32 = 320.0;
-/// The room for them until their sizes are known.
-const SHOT_LOADING: f32 = 120.0;
+/// Each picture of a check has the room of this screen, as wide as the row lets it be, whatever its
+/// own size: that is known only after the row is there, and the file may be gone, and neither may
+/// move what is being read.
+const SHOT: Vec2 = Vec2::new(2560.0, 1600.0);
 const CARD_LINE: f32 = 1.0;
 const ASK_LINE: f32 = 1.5;
 
@@ -163,14 +167,6 @@ pub enum RowKey {
 /// The width of a button: its words (untranslated), whether it has an icon, and its size.
 pub type ButtonWidth<'a> = &'a dyn Fn(&str, bool, ControlSize) -> f32;
 
-/// The pictures of a check, once it is known that it has both.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Shots {
-    Loading,
-    /// The sizes of the original's and of the build's.
-    Ready([Vec2; 2]),
-}
-
 /// How all of the conversation is shown, where that changes a height.
 pub struct Look<'a> {
     /// Advanced mode: tool calls show, and the glossary doesn't.
@@ -187,8 +183,6 @@ pub struct Look<'a> {
     pub sending: &'a [String],
     /// The last failure offers what to do next, with these words on the last run.
     pub retry: Option<Option<String>>,
-    /// The pictures of the checks.
-    pub shots: &'a digest::Pictures,
     /// The language the words are in.
     pub language: &'a str,
     pub button: ButtonWidth<'a>,
@@ -199,14 +193,13 @@ impl Look<'_> {
     fn hash(&self, toggles: u64) -> u128 {
         let mut hash = Hash::new();
         // No `..`, so that a new input is not forgotten.
-        let Look { advanced, width, running, asked, in_region, sending, retry, shots, language, button } = self;
+        let Look { advanced, width, running, asked, in_region, sending, retry, language, button } = self;
         let beside = message_actions::beside(*width);
         // One label stands for the fonts all of them are drawn in.
         let sample = button("Allow once", false, ControlSize::Medium).to_bits();
-        let shots = shots.print();
         // These have no order.
         let in_region = in_region.iter().fold(0, |all, request| all ^ Hash::of(&request));
-        let _ = write!(hash, "{advanced}{beside}{running}{in_region}{sending:?}{retry:?}{shots}{sample}{toggles}{language}");
+        let _ = write!(hash, "{advanced}{beside}{running}{in_region}{sending:?}{retry:?}{sample}{toggles}{language}");
         // A question stays what it is, and its answer comes once.
         for asked in *asked {
             let _ = write!(hash, "{}{}{}", asked.after, asked.collapsed, asked.answer.is_some());
@@ -229,7 +222,6 @@ pub struct Shown {
     pub request: Waiting,
     /// A failure offers what to do next, with these words on the last run.
     pub retry: Option<Option<String>>,
-    pub shots: Option<Shots>,
 }
 
 /// All that the height of an item's row comes from, but for the width.
@@ -247,8 +239,8 @@ impl Measured<'_> {
         // No `..` in either, so that a new input is not forgotten: a row is measured again only
         // where this changes.
         let Measured { print, shown, language, button } = self;
-        let Shown { advanced, beside, named, toggled, request, retry, shots } = shown;
-        ContentHash(Hash::of(&((print, language, button), (advanced, beside, named, toggled), (request, retry, shots))))
+        let Shown { advanced, beside, named, toggled, request, retry } = shown;
+        ContentHash(Hash::of(&((print, language, button), (advanced, beside, named, toggled), (request, retry))))
     }
 }
 
@@ -575,21 +567,17 @@ fn check_card(blocks: &mut Blocks, check: &CheckResult, shown: &Shown) {
             blocks.gap(if at == 0 { BETWEEN + space::SM } else { BETWEEN });
             blocks.fixed(ControlSize::Medium.height(), part::PAGE.at(at as u64));
         }
-        let Some(shots) = shown.shots.filter(|_| check.similarity.is_some()) else { return };
+        if check.similarity.is_none() {
+            return;
+        }
         blocks.gap(BETWEEN + space::SM);
         blocks.fixed((theme::LABEL * LINE).round(), part::SHOT_NAMES);
         blocks.gap(BETWEEN);
-        match shots {
-            Shots::Loading => blocks.fixed(SHOT_LOADING, part::SHOTS),
-            // Both as one picture with the gap between them, cut at the height each is cut at.
-            Shots::Ready([original, built]) => {
-                let height = |of: Vec2| if of.x > 0.0 { of.y / of.x * original.x } else { 0.0 };
-                let size = Vec2::new(original.x * 2.0 + space::MD, height(original).max(height(built)));
-                let both = PlanBlock::Media { size, max: Vec2::INFINITY, part: part::SHOTS.into() };
-                let none = FixedPart { extent: 0.0, part: part::SHOTS.into() };
-                blocks.0.push(PlanBlock::Clamp { max_extent: SHOT_MAX, more: none, blocks: vec![both].into() });
-            }
-        }
+        // Both as one picture with the gap between them, cut at the height each is cut at.
+        let size = Vec2::new(SHOT.x * 2.0 + space::MD, SHOT.y);
+        let both = PlanBlock::Media { size, max: Vec2::INFINITY, part: part::SHOTS.into() };
+        let none = FixedPart { extent: 0.0, part: part::SHOTS_CUT.into() };
+        blocks.0.push(PlanBlock::Clamp { max_extent: SHOT_MAX, more: none, blocks: vec![both].into() });
     }));
 }
 
@@ -987,11 +975,10 @@ impl FeedRows {
                     None => Waiting::Card,
                 };
             }
-            FeedItem::Check(_) => shown.shots = look.shots.get(&id),
             FeedItem::Error { .. } if feed.iter().skip(at + 1).all(is_fresh_conversation_note) => {
                 shown.retry.clone_from(&look.retry);
             }
-            FeedItem::Ask { .. } | FeedItem::Error { .. } | FeedItem::Step { .. } | FeedItem::Paused | FeedItem::Work { .. } => {}
+            FeedItem::Ask { .. } | FeedItem::Error { .. } | FeedItem::Step { .. } | FeedItem::Check(_) | FeedItem::Paused | FeedItem::Work { .. } => {}
         }
         let key = RowKey::Item(id);
         shown.toggled = self.is_toggled(&key);
