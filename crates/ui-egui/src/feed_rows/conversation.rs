@@ -120,8 +120,7 @@ pub struct Conversation {
     hand: Hand,
     left: HashMap<PathBuf, Left>,
     places: Places,
-    /// Where the view starts, how wide the rows were last, and where each was.
-    top: f32,
+    /// How wide the rows were last, and where each was.
     width: f32,
     shown: Vec<ShownRow<RowKey>>,
     /// Drawing it panics.
@@ -159,19 +158,6 @@ impl Conversation {
         self.position = Position::at(place.as_ref());
         self.places = Places::default();
         self.shown.clear();
-    }
-
-    /// Opens or folds a row of `feed`.
-    fn toggle(&mut self, feed: &Feed, key: &RowKey) {
-        // A piece of work's tool calls are open until the person folds them, the others closed.
-        let starts_open = matches!(key, RowKey::Item(id) if matches!(feed.position(id).and_then(|at| feed.get(at)), Some(FeedItem::Work { .. })));
-        self.toggles(key, self.rows.is_toggled(key) == starts_open);
-        self.rows.toggle(key);
-    }
-
-    fn toggles(&mut self, key: &RowKey, opens: bool) {
-        let top = self.shown.iter().find(|row| row.key == *key).map(|row| row.rect.top());
-        self.position.toggles(key.clone(), top, opens, self.top);
     }
 
     /// The conversation of `ws`, which is the open project, in all the room of `ui`, with the notes
@@ -246,10 +232,6 @@ impl Conversation {
             self.width = shown.first().map_or(area.width(), |row| row.rect.width());
             let marks = Marks { ws, feed: &feed, rows: &self.rows, checks: &checks, view, stars: &stars, t };
             marks.show(app, ui, &shown, under, &mut acts);
-            self.top = view.top();
-            if self.position.holds(&shown, view) {
-                ctx.request_discard("what was opened or folded stays where it was pressed");
-            }
             if let Some((key, again)) = self.position.arrived(&shown, view) {
                 marks.give_keyboard(app, ui, &key, &shown);
                 if again {
@@ -310,7 +292,7 @@ impl Conversation {
         if !self.rows.has(&key)
             && let Some(run) = self.rows.row_of(at)
         {
-            self.toggle(feed, &run);
+            self.rows.toggle(&run);
             self.rows.refresh(feed, look, around);
         }
         // The match may be past where a long message is cut.
@@ -320,7 +302,7 @@ impl Conversation {
             && self.width > 0.0
             && craft_look(ui, |ui| self.places.of(ui, &source, &key, self.width)).is_some_and(|(_, placed)| placed.blocks.iter().any(is_cut));
         if cut {
-            self.toggle(feed, &key);
+            self.rows.toggle(&key);
             self.rows.refresh(feed, look, around);
         }
         self.position.show_match(key);
@@ -332,12 +314,10 @@ impl Conversation {
     /// Does what a control in a row was pressed for, by the calls the page makes for it.
     fn perform(&mut self, app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace, act: Act) {
         match act {
-            Act::Toggle(key) => self.toggle(&app.state.feed, &key),
+            Act::Toggle(key) => self.rows.toggle(&key),
             Act::ToggleAsked(nth) => {
                 if let Some(asked) = app.asked.get_mut(&ws.root).and_then(|asked| asked.get_mut(nth)) {
                     asked.collapsed = !asked.collapsed;
-                    let opens = !asked.collapsed;
-                    self.toggles(&RowKey::Asked(nth), opens);
                 }
             }
             Act::Answer((id, answer, shown)) => app.answer_request(&id, answer, shown),

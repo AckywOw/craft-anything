@@ -98,6 +98,8 @@ impl Panel {
 
     fn step(&mut self) -> Frame {
         self.h.step();
+        // A plan that panics shows a line that stands in for its row.
+        assert_eq!(self.talk.borrow_mut().position().list().take_broken(), []);
         self.frame.borrow().clone()
     }
 
@@ -509,7 +511,8 @@ fn a_long_message_opens_and_folds_from_where_it_is_read() {
     let open = panel.rest();
     assert_eq!(open.top(&long), before.top(&long), "whole, its words are where they were");
 
-    // Folded from its end, what comes after it stays where it is.
+    // Folded from its end, with its start far over the view, it shows from its start, and with it the
+    // button that was pressed.
     let next = panel.key(at + 2);
     panel.talk.borrow_mut().position().show_chosen(next.clone());
     panel.rest();
@@ -519,7 +522,9 @@ fn a_long_message_opens_and_folds_from_where_it_is_read() {
     panel.click("Show less");
     let folded = panel.rest();
     assert!(!panel.talk.borrow().rows().is_toggled(&long));
-    assert_eq!(folded.top(&next), before.top(&next));
+    assert_eq!(folded.top(&long), Some(0.0));
+    let more = panel.h.get_all_by_label("Show more").next().expect("the button").rect();
+    assert!(more.top() > 0.0 && more.bottom() < 400.0 && folded.top(&next).is_some(), "{more:?}, {:?}", folded.rows);
 }
 
 /// A step whose text takes the list longer than a frame to measure.
@@ -575,34 +580,60 @@ impl Panel {
     }
 }
 
-/// What opens stays where it was pressed also when its rows take a while to measure: the list waits
-/// for them, and holds what fills most of the view itself.
-#[test]
-fn what_was_opened_stays_in_place_once_its_rows_are_measured() {
-    let (mut panel, run, after) = with_heavy_run();
-    let before = panel.step();
-    assert!(before.top(&run).is_some_and(|top| top > 0.0) && before.top(&after).is_some(), "{:?}", before.rows);
-    panel.press_run(&run);
-    panel.step();
-    assert!(panel.waits(), "its rows are still measured");
-    let open = panel.measured();
-    assert!(open.rows.iter().any(|row| row.2 > 600.0), "the long step is there: {:?}", open.rows);
-    assert_eq!(open.top(&run), before.top(&run));
+/// So many steps of work, of one line to some.
+fn steps(many: usize) -> Vec<FeedItem> {
+    (0..many).map(|n| step(&format!("Step {n}: {}", "reading the files of the project ".repeat(1 + n % 9)))).collect()
 }
 
-/// A run of many steps pushes its line so far up that it isn't drawn, past rows whose heights are
-/// not known yet: it comes back to its very place, not near it.
+/// A run opens and folds under its line, which is there and where it was pressed on every frame,
+/// however many steps it has and also where one of them takes a while to measure: with an answer
+/// under it, and at the end that is followed.
 #[test]
-fn a_run_of_many_steps_opens_in_its_very_place() {
-    let work = (0..150).map(|n| step(&format!("Step {n}: {}", "reading the files of the project ".repeat(1 + n % 9)))).collect();
-    let (mut panel, run, after) = with_run(work);
-    let before = panel.step();
-    assert!(before.top(&run).is_some_and(|top| top > 0.0) && before.top(&after).is_some(), "{:?}", before.rows);
-    panel.press_run(&run);
-    let open = panel.measured();
-    assert!(open.top(&after).is_none(), "it opened: {:?}", open.rows);
-    let off = open.top(&run).zip(before.top(&run)).map(|(now, then)| (now - then).abs());
-    assert!(off.is_some_and(|off| off < 0.5), "it is off by {off:?}");
+fn the_line_of_a_run_stays_where_it_was_pressed_on_every_frame() {
+    let mut long = steps(15);
+    long.insert(7, heavy());
+    let works = [5, 15, 30, 100, 150, 600].map(steps).into_iter().chain([vec![step("One"), heavy()], long]);
+    let mut wrong = Vec::new();
+    for (work, at_end) in works.flat_map(|work| [(work.clone(), false), (work, true)]) {
+        let what = format!("{} steps{}{}", work.len(), if at_end { " at the end" } else { "" }, if work.contains(&heavy()) { ", a long one" } else { "" });
+        let (mut panel, run) = if at_end {
+            let mut feed = mixed_feed(3);
+            let at = feed.len() + 1;
+            feed.push(you("Go on"));
+            feed.extend(work);
+            let mut panel = Panel::new(Vec2::new(700.0, 600.0), true, feed);
+            panel.rest();
+            let run = RowKey::Run(panel.app().state.feed.id(at).expect("an item"));
+            (panel, run)
+        } else {
+            let (panel, run, _) = with_run(work);
+            (panel, run)
+        };
+        let before = panel.step();
+        let line = before.rows.iter().find(|row| row.0 == run).cloned().expect("its line is in view");
+        assert!(line.1 > 0.0 && panel.at_end() == at_end, "{what}: {:?}", before.rows);
+        for opens in [true, false] {
+            panel.press_run(&run);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let (mut frame, mut rested) = (0, 0);
+            while rested < 10 {
+                let now = panel.step();
+                // Where the end is followed the line of a folded run is the last there is, as it was.
+                if now.top(&run).is_none_or(|top| (top - line.1).abs() > 0.5) {
+                    wrong.push(format!("{what}, {}, frame {frame}: from {} to {:?}", if opens { "opens" } else { "folds" }, line.1, now.top(&run)));
+                }
+                frame += 1;
+                if panel.waits() {
+                    assert!(std::time::Instant::now() < until, "{what}: the rows were never measured");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                } else {
+                    rested += 1;
+                }
+            }
+            assert_eq!(panel.talk.borrow().rows().is_toggled(&run), opens, "{what}");
+        }
+    }
+    assert!(wrong.is_empty(), "{} frames:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// The ways a person scrolls.
@@ -651,9 +682,10 @@ impl Panel {
             By::Thumb => {
                 let list = self.talk.borrow_mut().position().list().list().offset();
                 let total = self.talk.borrow_mut().position().list().list().total();
-                let from = egui::pos2(size.x - theme::SCROLL_ROOM / 2.0, (f64::from(size.y) * (list + f64::from(size.y) / 2.0) / total) as f32);
+                let from = egui::pos2(size.x - theme::SCROLL_ROOM / 4.0, (f64::from(size.y) * (list + f64::from(size.y) / 2.0) / total) as f32);
                 let to = from - Vec2::new(0.0, 60.0);
                 self.h.event(egui::Event::PointerMoved(from));
+                self.h.step();
                 for event in [button(from, true), egui::Event::PointerMoved(to), button(to, false)] {
                     self.h.event(event);
                     self.h.step();
@@ -686,32 +718,34 @@ impl Panel {
     }
 }
 
-/// Who scrolls after opening a row goes where they scroll: the row isn't put back in its place once
-/// what opened is measured.
+/// Who scrolls right after opening a row goes as far as in a conversation in which nothing opens: the
+/// row isn't put back in its place once what opened is measured.
 #[test]
 fn scrolling_lets_go_of_a_row_that_was_opened() {
     let mut wrong = Vec::new();
-    for by in [By::Wheel, By::Touch, By::Thumb, By::PageKey, By::Step, By::ReaderPage, By::ReaderRow] {
-        let (mut panel, run, after) = with_heavy_run();
-        let before = panel.step();
-        panel.press_run(&run);
-        if by == By::PageKey {
-            let RowKey::Run(first) = &run else { panic!("{run:?} is no run") };
-            let line = egui::Id::unique(("feed-work", &panel.root(), first));
-            panel.h.ctx.memory_mut(|memory| memory.request_focus(line));
-        }
-        panel.step();
-        assert!(panel.waits(), "{by:?}: its rows are still measured");
-        panel.scrolls(by);
-        let open = panel.measured();
-        if open.top(&run) == before.top(&run) {
-            wrong.push(by);
-        } else if by == By::Wheel {
-            let went = open.top(&after).zip(before.top(&after)).map(|(now, then)| now - then);
-            assert!(went.is_some_and(|went| (went - 90.0).abs() < 1.0), "what fills the view goes with the wheel: {went:?}");
+    for by in [By::Wheel, By::Thumb, By::Step, By::ReaderRow] {
+        for work in [vec![step("One"), heavy()], steps(30)] {
+            let went = |opens: bool| {
+                let (mut panel, run, _) = with_run(work.clone());
+                let before = panel.step();
+                if opens {
+                    panel.press_run(&run);
+                    assert!(panel.talk.borrow().rows().is_toggled(&run), "{by:?}");
+                }
+                panel.step();
+                panel.scrolls(by);
+                // The line of the run may have gone out of view: the thumb goes far in a short list.
+                panel.measured().top(&run).zip(before.top(&run)).map(|(now, then)| now - then)
+            };
+            let (alone, opened) = (went(false), went(true));
+            // The thumb goes as far along its bar, which is further in a longer conversation.
+            let is_kept = if by == By::Thumb { opened != Some(0.0) } else { opened == alone };
+            if alone == Some(0.0) || !is_kept {
+                wrong.push(format!("{by:?}, {} steps: {opened:?}, and {alone:?} where nothing opens", work.len()));
+            }
         }
     }
-    assert!(wrong.is_empty(), "the row was put back after {wrong:?}");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// What the person does elsewhere while what they opened is measured is no scroll of the
@@ -754,13 +788,13 @@ fn what_goes_on_outside_the_conversation_does_not_let_go_of_a_row() {
 }
 
 /// The wheel over a box in a row that scrolls itself scrolls that alone: a row the person opened
-/// still goes back to its place.
+/// stays in its place.
 #[test]
 fn the_wheel_over_a_box_that_scrolls_itself_does_not_let_go_of_a_row() {
     use craft_anything_ai::AgentEvent;
     use craft_anything_ai::rebuild::RunEvent;
     let mut feed = mixed_feed(3);
-    feed.extend([you("Go on"), step("One"), heavy(), step("Two"), said("Done.")]);
+    feed.extend([you("Go on"), step("One"), step("Two"), said("Done.")]);
     let mut panel = Panel::new(Vec2::new(700.0, 1000.0), true, feed);
     let (root, runs) = (panel.root(), StandIns::new());
     panel.app().workspace.as_mut().expect("a project").manifest.status = Status::Stopped;
@@ -783,14 +817,15 @@ fn the_wheel_over_a_box_that_scrolls_itself_does_not_let_go_of_a_row() {
     assert!(panel.h.query_by_label_contains("line 199").is_none(), "the box went up");
     assert!(now.rows == shown.rows && panel.at_end(), "and nothing else: {:?}", now.rows.last());
 
-    // So what was opened over it goes back to its place once it is measured.
+    // So a row that is opened over it stays in its place.
     let run = now.rows.iter().rev().map(|row| row.0.clone()).find(|key| matches!(key, RowKey::Run(_)));
     let run = run.unwrap_or_else(|| panic!("a run of work: {:?}", now.rows));
     assert!(now.top(&run).is_some_and(|top| top > 0.0), "{:?}", now.rows);
     panel.press_run(&run);
     panel.step();
-    assert!(panel.waits() && panel.talk.borrow().shown().iter().any(|row| row.key == RowKey::Details), "its rows are still measured");
-    panel.wheel_at(inside, 90.0);
+    // It pushed the box down.
+    let inside = panel.talk.borrow().shown().iter().find(|row| row.key == RowKey::Details).map(|row| row.visible_rect);
+    panel.wheel_at(inside.filter(|rect| rect.height() > 100.0).expect("the box is in view").center(), 90.0);
     assert_eq!(panel.measured().top(&run), now.top(&run));
     panel.app().runs.stop_all();
 }
@@ -800,7 +835,7 @@ fn the_wheel_over_a_box_that_scrolls_itself_does_not_let_go_of_a_row() {
 #[test]
 fn scrolling_lets_go_of_a_row_that_was_chosen() {
     let mut wrong = Vec::new();
-    for by in [None, Some(By::Wheel), Some(By::Touch), Some(By::Thumb), Some(By::Step)] {
+    for by in [None, Some(By::Wheel), Some(By::Touch), Some(By::Thumb), Some(By::PageKey), Some(By::Step), Some(By::ReaderPage)] {
         let mut feed = mixed_feed(3);
         let at = feed.len();
         // A person's message is never cut.
@@ -809,6 +844,10 @@ fn scrolling_lets_go_of_a_row_that_was_chosen() {
         let mut panel = Panel::new(Vec2::new(700.0, 600.0), true, feed);
         panel.rest();
         let (root, id) = (panel.root(), panel.app().state.feed.id(at).expect("an item"));
+        if by == Some(By::PageKey) {
+            panel.h.get_by_role_and_label(egui::accesskit::Role::List, "Messages").focus();
+            panel.rest();
+        }
         panel.app().outline.goto = Some((root.clone(), id.clone()));
         // In another width, for which no row is measured ahead.
         panel.size.set(Vec2::new(640.0, 600.0));

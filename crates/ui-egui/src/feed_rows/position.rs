@@ -1,7 +1,8 @@
 //! Where a conversation is scrolled to, over craft-ui's list: it follows its end until the person
 //! goes elsewhere, and goes back with "Jump to latest"; a find match and a row chosen in the outline
 //! come into view; and each project's conversation is where it was left. The list itself keeps what
-//! is in view in its place as rows change height, come and go, and as the window is resized.
+//! is in view in its place as rows change height, come and go, and as the window is resized: the row
+//! that the person pressed or used a key on first, which so opens and folds downwards.
 
 use super::RowKey;
 use crate::feed_view::JUMP_AWAY;
@@ -97,20 +98,6 @@ impl Hand {
 pub struct Position {
     list: RichListState<RowKey>,
     chosen: Option<Chosen>,
-    pressed: Option<Pressed>,
-}
-
-/// How many times a row is brought back to where it was pressed: each comes nearer, by the heights
-/// of the rows that were drawn on the way.
-const BACK_TRIES: u8 = 8;
-
-/// The row the person opened or folded.
-struct Pressed {
-    key: RowKey,
-    /// Where its top was.
-    top: f32,
-    /// How many times it may still be brought back.
-    tries: u8,
 }
 
 impl Default for Position {
@@ -126,7 +113,7 @@ impl Position {
         if let Some(place) = place {
             list.restore(place);
         }
-        Position { list, chosen: None, pressed: None }
+        Position { list, chosen: None }
     }
 
     /// Where it is, to come back to.
@@ -144,9 +131,10 @@ impl Position {
         self.list.follows_end()
     }
 
-    /// The person scrolls: nothing is brought into view or back to its place any more.
+    /// The person scrolls: nothing is brought into view any more. The list itself lets go of the row
+    /// that it holds.
     pub(super) fn person_scrolls(&mut self) {
-        (self.chosen, self.pressed) = (None, None);
+        self.chosen = None;
     }
 
     /// "Jump to latest".
@@ -182,7 +170,6 @@ impl Position {
     /// Brings a row to the top of the view, a little of what comes before over it: one the outline
     /// chose, or a question whose answer came.
     pub fn show_chosen(&mut self, key: RowKey) {
-        self.pressed = None;
         if self.chosen.as_ref().is_none_or(|chosen| chosen.key != key) {
             self.chosen = Some(Chosen { key, asked: false });
         }
@@ -210,43 +197,5 @@ impl Position {
             self.list.list_mut().scroll_by(f64::from(-over));
         }
         Some((chosen.key, moves))
-    }
-
-    /// The person opens or folds the row `key`, whose top was at `top` in `view`: it grows and
-    /// shrinks downwards. What opens does so where the end was followed too; what folds there goes
-    /// on following it.
-    pub(super) fn toggles(&mut self, key: RowKey, top: Option<f32>, opens: bool, view_top: f32) {
-        if opens {
-            self.list.list_mut().stop_following();
-        } else if self.follows() {
-            return;
-        }
-        // Folded from its end, with its start out of view, what comes after it stays instead.
-        self.pressed = top.filter(|top| opens || *top >= view_top).map(|top| Pressed { key, top, tries: BACK_TRIES });
-    }
-
-    /// After the list was shown in `view`: whether it is to be drawn again on this frame, for the row
-    /// that was pressed to be where it was. By itself the list holds the row that takes most of the
-    /// view, which may be one below it. Where what opened is long it waits until that is measured.
-    pub(super) fn holds(&mut self, shown: &[ShownRow<RowKey>], view: Rect) -> bool {
-        if self.list.is_waiting() {
-            return false;
-        }
-        let Some(pressed) = self.pressed.take() else { return false };
-        let row = shown.iter().find(|row| row.key == pressed.key).map(|row| row.rect.top());
-        // What opened may have pushed it far out of view, where it is not drawn.
-        let list = self.list.list();
-        let far = || list.index_of(&pressed.key).map(|at| view.top() + (list.extents().start(at) - list.offset()) as f32);
-        // Far down a conversation a place is not exact to the last digit.
-        let went = row.or_else(far).map(|now| now - pressed.top).filter(|went| went.abs() > 0.1).unwrap_or(0.0);
-        // Past rows whose heights are not known yet it is only brought near, and to its very place once
-        // those are drawn. At an end of the conversation there may be no room to bring it all the way.
-        if (row.is_none() || went != 0.0) && pressed.tries > 1 {
-            self.pressed = Some(Pressed { tries: pressed.tries - 1, ..pressed });
-        }
-        if went != 0.0 {
-            self.list.list_mut().scroll_by(f64::from(went));
-        }
-        went != 0.0
     }
 }
