@@ -1463,9 +1463,9 @@ mod tests {
         renderer.update_egui_texture_from_wgpu_texture(
             &device, &other, wgpu::FilterMode::Linear, id,
         );
-        assert!(!super::reusable(renderer.texture(id).expect("rebound entry"), size));
+        assert!(!super::reusable(renderer.texture(&id).expect("rebound entry"), size));
         renderer.update_texture(&device, &queue, id, &delta);
-        assert!(super::reusable(renderer.texture(id).expect("managed entry"), size));
+        assert!(super::reusable(renderer.texture(&id).expect("managed entry"), size));
     }
 
     /// A lost device makes `write_buffer_with` return `None`, as in storytold/texturecraft#1023.
