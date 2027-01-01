@@ -3083,7 +3083,7 @@ fn draw_items(
 /// Keep which of the feed's items the keyboard is in, for "Star or unstar this message": the one
 /// holding the focused widget. Kept while the palette or a shortcut's second key is open over it;
 /// dropped once the keyboard is somewhere else.
-fn note_focused_item(
+pub(crate) fn note_focused_item(
     app: &mut CraftApp,
     ctx: &egui::Context,
     ws: &Workspace,
@@ -3533,7 +3533,7 @@ impl Pass<'_> {
         if check && selecting {
             // The room its checkbox has beside it counts as the message too.
             let reach = egui::Rect::from_min_max(row.min - Vec2::new(crate::selecting::Column::WIDTH, 0.0), row.max).intersect(self.view);
-            let (over, clicked) = row_pointer(ui, reach, actions_id);
+            let (over, clicked) = row_pointer(ui, reach, actions_id, None);
             if over {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -3605,8 +3605,9 @@ pub(crate) fn row_washes(t: &Tokens, hover: f32, ticked: f32, located: f32, foun
 /// What the pointer does on a message's `row` while messages are being selected: whether it points
 /// at it, and whether it clicked it. Its words and the room around them count, also the words
 /// that can be selected by dragging over them; the controls on it (`actions`, and whatever takes
-/// the keyboard: Show more, the checkbox) keep their own click.
-pub(crate) fn row_pointer(ui: &Ui, row: egui::Rect, actions: egui::Id) -> (bool, bool) {
+/// the keyboard: Show more, the checkbox) keep their own click, but for the row itself where it is
+/// one (`itself`).
+pub(crate) fn row_pointer(ui: &Ui, row: egui::Rect, actions: egui::Id, itself: Option<egui::Id>) -> (bool, bool) {
     if !ui.rect_contains_pointer(row) || ui.input(|i| i.pointer.is_decidedly_dragging()) {
         return (false, false);
     }
@@ -3614,7 +3615,8 @@ pub(crate) fn row_pointer(ui: &Ui, row: egui::Rect, actions: egui::Id) -> (bool,
     let control =
         |id: egui::Id| message_actions::is_one(actions, id) || ctx.read_response(id).is_some_and(|r| r.sense.senses_click() && r.sense.is_focusable());
     let (clicked, under) = ctx.interaction_snapshot(|s| (s.clicked, s.contains_pointer.iter().copied().collect::<Vec<_>>()));
-    (!under.into_iter().any(control), ui.input(|i| i.pointer.primary_clicked()) && !clicked.is_some_and(control))
+    let other = |id: egui::Id| itself != Some(id) && control(id);
+    (!under.into_iter().any(other), ui.input(|i| i.pointer.primary_clicked()) && !clicked.is_some_and(other))
 }
 
 /// What a message holding a find match is filled with; `shown`: the match the find bar is on. One

@@ -1313,7 +1313,6 @@ pub(crate) fn answer_field(ui: &mut Ui, r: &Request, text: &mut String) -> Optio
 /// Activating it (click, Enter, Space) is the caller's to act on: the keyboard goes to its entry.
 pub fn feed_row(ui: &mut Ui, title: &str, approval: bool) -> egui::Response {
     let t = Tokens::get(ui.ctx());
-    let colour = if approval { t.warning } else { t.accent };
     let icon = theme::icon::MD;
     let gap = theme::space::SM;
     let pad = theme::space::SM;
@@ -1329,15 +1328,24 @@ pub fn feed_row(ui: &mut Ui, title: &str, approval: bool) -> egui::Response {
     let galley = ui.painter().layout_job(job);
     let height = galley.size().y.max(icon) + pad * 2.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+    let first_row = galley.rows.first().map_or(icon, |r| r.height());
+    let resp = feed_row_frame(ui, resp, rect, first_row, title, approval);
+    ui.painter().galley(egui::pos2(rect.left() + pad + icon + gap, rect.top() + pad), galley, t.text);
+    resp
+}
+
+/// Everything of [`feed_row`] but its words, whose first line is `first_row` high.
+pub(crate) fn feed_row_frame(ui: &Ui, resp: egui::Response, rect: Rect, first_row: f32, title: &str, approval: bool) -> egui::Response {
+    let t = Tokens::get(ui.ctx());
+    let colour = if approval { t.warning } else { t.accent };
+    let (icon, pad) = (theme::icon::MD, theme::space::SM);
     let h = widgets::hover_t(ui, &resp);
     ui.painter().rect_filled(rect, t.r_lg(), theme::mix(t.card, t.hover, h));
     ui.painter().rect_stroke(rect, t.r_lg(), egui::Stroke::new(1.0, colour), egui::StrokeKind::Inside);
-    let first_row = galley.rows.first().map_or(icon, |r| r.height());
     let at = egui::pos2(rect.left() + pad, rect.top() + pad + (first_row - icon).max(0.0) / 2.0);
     icons::paint(ui, Rect::from_min_size(at, Vec2::splat(icon)), if approval { Meaning::Approval.icon() } else { Meaning::Question.icon() }, icon, colour);
-    ui.painter().galley(egui::pos2(rect.left() + pad + icon + gap, rect.top() + pad), galley, t.text);
     widgets::focus_ring(ui, &resp, rect);
-    let name = format!("{title}: {waiting}");
+    let name = format!("{title}: {}", tr("waiting for your answer below"));
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
