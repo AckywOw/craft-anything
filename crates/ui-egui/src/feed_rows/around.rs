@@ -4,8 +4,8 @@
 //! build is doing, and its activity. While a conversation is being read, that is said before all.
 
 use super::{
-    BETWEEN, Blocks, ButtonWidth, CARD_LINE, PARAGRAPH_LEAD, RowKey, THINKING, beside, bubble, card, fold_line, frame, ink, insets, part, prose, sized, spaced,
-    span, title,
+    BETWEEN, Blocks, ButtonWidth, CARD_LINE, PARAGRAPH_LEAD, RowKey, THINKING, beside, bubble, card, fold_line, frame, ink, insets, outlined, part, problem,
+    prose, sized, spaced, span, title,
 };
 use crate::i18n::tr;
 use crate::just_ask::{self, Asked};
@@ -102,7 +102,7 @@ pub(super) fn wait_plan(wait: &Wait) -> RowPlan {
 
 fn continue_plan((heading, body): (&str, &str), button: ButtonWidth<'_>) -> RowPlan {
     let mut blocks = Blocks::default();
-    blocks.0.push(card(frame::ASK, insets(pad::CARD, super::ASK_LINE), None, |blocks| {
+    blocks.0.push(outlined(frame::ASK, |blocks| {
         title(blocks, &tr(heading));
         blocks.gap(BETWEEN);
         blocks.text(TextSpec::spans(vec![span(&tr(body), ink::DIM)]));
@@ -190,11 +190,7 @@ pub(super) fn asked_plan(asked: &Asked, with_glossary: bool) -> RowPlan {
                 blocks.text(sized(vec![span(&just_ask::answered_by(answer), ink::FAINT)], theme::SMALL));
             }
             Some(Err(why)) => {
-                let mut inset = insets(pad::TIGHT, 0.0);
-                inset.start += icon::MD + space::SM;
-                blocks.0.push(card(frame::FAILURE, inset, None, |blocks| {
-                    blocks.text(spaced(vec![span(&just_ask::no_answer(why), ink::TEXT)], theme::SMALL));
-                }));
+                blocks.0.push(problem(|blocks| blocks.text(spaced(vec![span(&just_ask::no_answer(why), ink::TEXT)], theme::SMALL))));
             }
         }
     }));

@@ -13,7 +13,7 @@ use craft_anything_engine::feed::{PlanStatus, PlanStep};
 use craft_anything_engine::workspace::{Claim, Workspace};
 use craft_behavior::PlanMemo;
 use craft_ui::list::{RichList, RichListState};
-use craft_ui::primitives::FontsMeasure;
+use craft_ui::primitives::{FontsMeasure, MarkKind};
 use craft_ui::style::{Corners, SurfaceKind};
 use egui::{Rect, Ui};
 use egui_kittest::Harness;
@@ -764,6 +764,18 @@ fn a_message_is_parsed_once_and_few_plans_are_kept() {
     assert!(source.len() > PLANS_KEPT * 2 && rows.plans.borrow().kept.len() <= PLANS_KEPT);
     let last = source.len() - 20..source.len();
     assert_eq!(counts::of(&counts::PARSED, || last.for_each(|at| drop(source.plan(at)))), 0, "the last used are kept");
+}
+
+/// The words looked for are marked where they show, in whatever case and across a bold part, also
+/// after a letter that is longer in lower case; the match the bar is on is told from the others.
+#[test]
+fn the_words_looked_for_are_marked_where_they_show() {
+    let plan = RowPlan::new(prose("From İzmir: the **lib**rary.\n\nA LIBRARY.", false));
+    let marks = conversation::find_marks(&plan, " Library ", Some(1));
+    let said: Vec<String> = plan.texts().iter().map(|text| text.spans.iter().map(|span| &*span.text).collect()).collect();
+    let marked: Vec<(&str, bool)> = marks.iter().map(|mark| (&said[mark.text][mark.range.clone()], mark.kind == MarkKind::CurrentMatch)).collect();
+    assert_eq!(marked, [("library", false), ("LIBRARY", true)]);
+    assert_eq!(conversation::find_marks(&plan, " ", None), []);
 }
 
 // ---- the panel ----------------------------------------------------------------------------------

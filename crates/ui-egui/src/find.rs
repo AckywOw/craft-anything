@@ -45,6 +45,29 @@ pub struct Find {
     root: PathBuf,
 }
 
+/// What is looked for, and where it was found.
+#[derive(Clone, Copy)]
+pub struct LookedFor<'a> {
+    pub query: &'a str,
+    hits: &'a [usize],
+    current: usize,
+}
+
+impl Find {
+    pub fn looked_for(&self) -> LookedFor<'_> {
+        LookedFor { query: &self.query, hits: &self.hits, current: self.current }
+    }
+}
+
+impl LookedFor<'_> {
+    /// Which of the matches in `item` is the one shown, where that is in it; `None` for an item
+    /// that holds no match.
+    pub fn within(&self, item: usize) -> Option<Option<usize>> {
+        let first = self.hits.partition_point(|hit| *hit < item);
+        (self.hits.get(first) == Some(&item)).then(|| self.current.checked_sub(first).filter(|_| self.hits.get(self.current) == Some(&item)))
+    }
+}
+
 /// What an item says as the page shows it in a mode; `None` for what isn't drawn.
 fn item_text(item: &FeedItem, advanced: bool) -> Option<String> {
     Some(match item {
@@ -252,6 +275,14 @@ mod tests {
         assert_eq!(hits(&items(), "HEADER", true), [0, 1, 2, 2, 3, 3]);
         assert!(hits(&items(), "  ", true).is_empty(), "nothing looked for, nothing found");
         assert!(hits(&items(), "purple", true).is_empty());
+    }
+
+    /// The match the bar is on is told by its place in its own item.
+    #[test]
+    fn the_match_shown_is_told_by_its_place_in_its_item() {
+        let find = Find { hits: vec![0, 1, 3, 3], current: 3, ..Find::default() };
+        let within = |item| find.looked_for().within(item);
+        assert_eq!([0, 2, 3, 4].map(within), [Some(None), None, Some(Some(1)), None]);
     }
 
     /// A conversation with more matches than are counted stops at the most.

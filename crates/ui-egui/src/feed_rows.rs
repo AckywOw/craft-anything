@@ -31,6 +31,7 @@ use craft_anything_engine::inbox::{Request, RequestKind};
 use craft_anything_engine::workspace::{CheckResult, rounds};
 use craft_behavior::{ContentHash, DisplayOrder, FixedPart, FlowItem, Insets, PartRef, PlanBlock, RowPlan, TextSpan, TextSpec};
 use craft_theme::TypeRole;
+use craft_theme::variant::Tone;
 use craft_ui::list::{CardKind, CardPaint, PlanRow, RichRows};
 use craft_ui::primitives::{HAlign, PlanRecipe, SpanPaint};
 use egui::{Margin, Vec2};
@@ -65,9 +66,12 @@ pub mod frame {
     pub const BUBBLE: u32 = 1;
     pub const CODE: u32 = 2;
     pub const CARD: u32 = 3;
-    /// A question or an approval, whole or as one row.
-    pub const ASK: u32 = 4;
-    pub const FAILURE: u32 = 5;
+    /// The ground of a card that has an outline in a colour of its own, which is a frame in it.
+    pub const GROUND: u32 = 4;
+    /// The outline of what waits for the person, and that of an approval.
+    pub const ASK: u32 = 5;
+    pub const APPROVAL: u32 = 6;
+    pub const FAILURE: u32 = 7;
 }
 
 /// The parts of a row the app draws itself, in the room the plan keeps for them.
@@ -96,6 +100,21 @@ pub mod part {
     pub const SHOTS: PartKey = PartKey::new("shots");
     /// Under pictures that are cut, where nothing is.
     pub const SHOTS_CUT: PartKey = PartKey::new("shots-cut");
+    /// A block of code, by its place, where its lines are wider than its room.
+    pub const CODE: PartKey = PartKey::new("code");
+
+    // Icons before the words they go with.
+    /// Before the title of a card.
+    pub const TITLE: PartKey = PartKey::new("title");
+    /// Before what the builder is doing.
+    pub const STEP: PartKey = PartKey::new("step");
+    /// Before a failure.
+    pub const PROBLEM: PartKey = PartKey::new("problem");
+    /// Before a requirement that isn't met, one that wasn't compared, and one that is met, each by
+    /// its place.
+    pub const UNMET: PartKey = PartKey::new("unmet");
+    pub const UNKNOWN: PartKey = PartKey::new("unknown");
+    pub const MET: PartKey = PartKey::new("met");
 
     // These have no height: what the app draws from there lies beside or under the row's words, in
     // room their insets keep.
@@ -291,8 +310,8 @@ pub fn item_plan(item: &FeedItem, shown: &Shown, button: ButtonWidth<'_>) -> Opt
         FeedItem::Work { .. } if !shown.advanced => return None,
         FeedItem::User(user) => person(&mut blocks, user.text(), shown),
         FeedItem::Agent { text, streaming } => builder(&mut blocks, text, *streaming, shown),
-        FeedItem::Step { text, .. } => blocks.text(activity(text)),
-        FeedItem::Paused => blocks.text(activity(&tr("Paused."))),
+        FeedItem::Step { text, .. } => activity(&mut blocks, text),
+        FeedItem::Paused => activity(&mut blocks, &tr("Paused.")),
         FeedItem::Work { tools, notes } => work(&mut blocks, tools, notes, shown.toggled),
         FeedItem::Ask { request, answer, .. } => match &shown.request {
             Waiting::Elsewhere(title) if answer.is_none() => asked_elsewhere(&mut blocks, title),
@@ -354,12 +373,9 @@ fn builder(blocks: &mut Blocks, text: &str, streaming: bool, shown: &Shown) {
             blocks.0.extend(words);
             blocks.gap(BETWEEN);
             blocks.fixed(THINKING, part::THINKING);
-        } else if shown.toggled {
-            blocks.0.extend(words);
-            blocks.fixed(more.extent, more.part);
         } else {
             let most = (feed_view::PROSE_LINES * theme::BODY * LINE).round() + more.extent;
-            blocks.0.push(PlanBlock::Clamp { max_extent: most, more, is_open: false, blocks: words.into() });
+            blocks.0.push(PlanBlock::Clamp { max_extent: most, more, is_open: shown.toggled, blocks: words.into() });
         }
     }));
 }
@@ -416,8 +432,11 @@ pub fn prose(text: &str, with_glossary: bool) -> Vec<PlanBlock> {
 
 fn code_block(blocks: &mut Blocks, gap: &mut f32, code: &str) {
     blocks.gap(std::mem::replace(gap, BETWEEN));
+    // No two start at the same block.
+    let part = part::CODE.at(blocks.0.len() as u64);
     blocks.0.push(card(frame::CODE, insets(pad::PANEL, 0.0), None, |blocks| {
-        blocks.text(mono(code.trim_end(), theme::CAPTION, ink::TEXT));
+        // In lines as they were written: a longer one scrolls.
+        blocks.0.push(PlanBlock::Code { text: mono(code.trim_end(), theme::CAPTION, ink::TEXT), bar: theme::SCROLL_ROOM, part });
     }));
 }
 
@@ -463,10 +482,8 @@ pub fn meaning(ink: u32) -> Option<&'static str> {
 }
 
 /// A step's words, in line with the messages'.
-fn activity(text: &str) -> TextSpec {
-    let mut spec = sized(vec![span(text, ink::DIM)], theme::SMALL);
-    spec.indent = feed_view::GUTTER;
-    spec
+fn activity(blocks: &mut Blocks, text: &str) {
+    blocks.lead(icon::MD, part::STEP, feed_view::GUTTER - icon::MD, |blocks| blocks.text(sized(vec![span(text, ink::DIM)], theme::SMALL)));
 }
 
 fn work(blocks: &mut Blocks, tools: &[(String, Option<bool>)], notes: &[String], folded: bool) {
@@ -510,7 +527,7 @@ fn asked_elsewhere(blocks: &mut Blocks, title: &str) {
 
 fn ask(blocks: &mut Blocks, request: &Request, answer: Option<&str>, shown: &Shown, button: ButtonWidth<'_>) {
     let approval = request.kind == RequestKind::Approval;
-    blocks.0.push(card(frame::ASK, insets(pad::CARD, ASK_LINE), None, |blocks| {
+    blocks.0.push(outlined(if approval { frame::APPROVAL } else { frame::ASK }, |blocks| {
         title(blocks, &needs_you::heading(request));
         if !request.detail.is_empty() {
             blocks.gap(BETWEEN);
@@ -589,12 +606,10 @@ fn claims(blocks: &mut Blocks, check: &CheckResult, open: bool) {
         return;
     }
     blocks.gap(space::SM);
-    let line = |blocks: &mut Blocks, text: &str, ink: u32| {
-        let mut spec = spaced(vec![span(text, ink)], theme::SMALL);
-        spec.indent = icon::SM + space::SM;
+    let line = |blocks: &mut Blocks, mark: PartRef, text: &str, ink: u32| {
         let lead = (ControlSize::Small.height() - leading(theme::SMALL)) / 2.0;
         blocks.gap(BETWEEN + lead);
-        blocks.text(spec);
+        blocks.lead(icon::SM, mark, space::SM, |blocks| blocks.text(spaced(vec![span(text, ink)], theme::SMALL)));
         blocks.gap(lead);
     };
     let held = check.claims.iter().filter(|claim| claim.passed).count();
@@ -603,25 +618,23 @@ fn claims(blocks: &mut Blocks, check: &CheckResult, open: bool) {
         blocks.gap(BETWEEN);
         blocks.text(sized(vec![span(&words, ink::DIM)], theme::SMALL));
     }
-    for claim in check.claims.iter().filter(|claim| !claim.passed) {
-        line(blocks, &claim.words(), ink::WARNING);
+    for (at, claim) in (0..).zip(check.claims.iter().filter(|claim| !claim.passed)) {
+        line(blocks, part::UNMET.at(at), &claim.words(), ink::WARNING);
     }
-    for unknown in &check.unknowns {
-        line(blocks, &trf("Not compared yet: {what}", &[("what", unknown)]), ink::DIM);
+    for (at, unknown) in (0..).zip(&check.unknowns) {
+        line(blocks, part::UNKNOWN.at(at), &trf("Not compared yet: {what}", &[("what", unknown)]), ink::DIM);
     }
     if held > 0 {
         blocks.gap(BETWEEN);
         blocks.fixed(fold_line(theme::SMALL), part::FOLD);
-        for claim in check.claims.iter().filter(|claim| open && claim.passed) {
-            line(blocks, &claim.title, ink::DIM);
+        for (at, claim) in (0..).zip(check.claims.iter().filter(|claim| open && claim.passed)) {
+            line(blocks, part::MET.at(at), &claim.title, ink::DIM);
         }
     }
 }
 
 fn failure(blocks: &mut Blocks, message: &str, remediation: Option<&str>, log: bool, shown: &Shown, button: ButtonWidth<'_>) {
-    let mut inset = insets(pad::TIGHT, 0.0);
-    inset.start += icon::MD + space::SM;
-    blocks.0.push(card(frame::FAILURE, inset, None, |blocks| {
+    blocks.0.push(problem(|blocks| {
         blocks.text(spaced(vec![span(message, ink::TEXT)], theme::SMALL));
         if let Some(fix) = remediation {
             blocks.gap(BETWEEN);
@@ -642,15 +655,25 @@ fn failure(blocks: &mut Blocks, message: &str, remediation: Option<&str>, log: b
     }));
 }
 
-/// A card's title, in line with what its icon leaves.
+/// A card's title with its icon.
 fn title(blocks: &mut Blocks, text: &str) {
     let mut words = span(text, ink::TEXT);
     words.strong = true;
-    let mut spec = TextSpec::spans(vec![words]);
-    spec.indent = icon::LG + space::SM;
-    blocks.gap(PARAGRAPH_LEAD / 2.0);
-    blocks.text(spec);
-    blocks.gap(PARAGRAPH_LEAD / 2.0);
+    // As high as a small control, as a line beside an icon is.
+    let room = (ControlSize::Small.height() - icon::LG) / 2.0;
+    blocks.gap(room);
+    blocks.lead(icon::LG, part::TITLE, space::SM, |blocks| blocks.text(TextSpec::spans(vec![words])));
+    blocks.gap(room);
+}
+
+/// A card with an outline that says what it is.
+fn outlined(outline: u32, fill: impl FnOnce(&mut Blocks)) -> PlanBlock {
+    card(frame::GROUND, Insets::default(), None, |blocks| blocks.0.push(card(outline, insets(pad::CARD, ASK_LINE), None, fill)))
+}
+
+/// Something that went wrong, with its icon before its words and controls.
+fn problem(fill: impl FnOnce(&mut Blocks)) -> PlanBlock {
+    card(frame::FAILURE, insets(pad::TIGHT, 0.0), None, |blocks| blocks.lead(icon::MD, part::PROBLEM, space::SM, fill))
 }
 
 /// The height of a section's line that opens it, with its label at `size`: egui's own, which has a
@@ -719,6 +742,13 @@ impl Blocks {
         self.0.push(PlanBlock::Fixed(FixedPart { extent, part: part.into() }));
     }
 
+    /// An icon of `size`, and `gap` after it what `fill` adds.
+    fn lead(&mut self, size: f32, part: impl Into<PartRef>, gap: f32, fill: impl FnOnce(&mut Blocks)) {
+        let mut blocks = Blocks::default();
+        fill(&mut blocks);
+        self.0.push(PlanBlock::Lead { size: Vec2::splat(size), part: part.into(), gap, blocks: blocks.0.into() });
+    }
+
     /// Buttons side by side, by their words and whether they have an icon.
     fn buttons<'b>(&mut self, labels: impl IntoIterator<Item = (&'b str, bool)>, width: ButtonWidth<'_>) {
         let size = ControlSize::Medium;
@@ -745,14 +775,24 @@ impl Blocks {
 /// row, are its caller's.
 pub fn dress(row: PlanRow<'_>) -> PlanRow<'_> {
     row.spans(|ink| match ink {
-        ink::DIM | ink::FAINT => SpanPaint::new().muted(),
-        ink::GLOSSARY.. => SpanPaint::new().underline(),
+        ink::DIM => SpanPaint::new().muted(),
+        ink::FAINT => SpanPaint::new().shortcut(),
+        ink::BULLET => SpanPaint::new().tone(Tone::Accent),
+        ink::CODE => SpanPaint::new().tone(Tone::Accent).background(Tone::Neutral),
+        ink::WARNING => SpanPaint::new().tone(Tone::Warn),
+        ink::GLOSSARY.. => SpanPaint::new().dotted(Tone::Accent),
         _ => SpanPaint::new(),
     })
+    .tips(|ink| meaning(ink).map(tr))
+    .fades_cuts()
     .cards(|frame| match frame {
         frame::BUBBLE => CardPaint::new(CardKind::Accent).align(HAlign::End),
-        frame::CODE => CardPaint::new(CardKind::Sunken).wide(),
-        frame::CARD | frame::ASK | frame::FAILURE => CardPaint::new(CardKind::Raised).wide(),
+        frame::CODE => CardPaint::new(CardKind::Sunken).wide().bare(),
+        frame::CARD => CardPaint::new(CardKind::Raised).wide(),
+        frame::GROUND => CardPaint::new(CardKind::Raised).wide().bare(),
+        frame::ASK => CardPaint::new(CardKind::Outline).wide().tone(Tone::Accent),
+        frame::APPROVAL => CardPaint::new(CardKind::Outline).wide().tone(Tone::Warn),
+        frame::FAILURE => CardPaint::new(CardKind::Raised).wide().tone(Tone::Bad).bare(),
         _ => CardPaint::default().wide(),
     })
 }

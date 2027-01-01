@@ -443,6 +443,16 @@ fn app_look(to: &mut craft_theme::Tokens, cx: &TokenCx) {
     (line.divider, line.border, line.mark, line.focus) = (rgba(app.separator), rgba(app.card_border), rgba(app.divider), rgba(app.accent_hover));
     let accent = &mut to.color.accent;
     (accent.text, accent.on_soft, accent.soft) = (rgba(app.accent_ink), rgba(app.accent_ink), rgba(app.accent_soft));
+    accent.border = rgba(app.accent);
+    let status = &mut to.color.status;
+    for (of, ink, soft) in [
+        (&mut status.good, app.success, app.success_soft),
+        (&mut status.warn, app.warning, app.warning_soft),
+        (&mut status.bad, app.danger, app.danger_soft),
+        (&mut status.info, app.info, app.info_soft),
+    ] {
+        (of.text, of.on_neutral, of.border, of.soft) = (rgba(ink), rgba(ink), rgba(ink), rgba(soft));
+    }
     let state = &mut to.color.state;
     (state.hover, state.pressed, state.selected) = (rgba(app.hover), rgba(app.pressed), rgba(app.accent_soft));
 

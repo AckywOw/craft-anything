@@ -11,6 +11,7 @@ use super::digest::Digest;
 use super::position::{Hand, Position, Scroll};
 use super::{FeedRows, Look, RowKey, Rows, SHOT_MAX, dress, part};
 use crate::i18n::{language, tr, trf};
+use crate::icons::{self, Meaning};
 use crate::just_ask::Asked;
 use crate::message_actions::{self, Action};
 use crate::project::{self, Pressed, Thumb};
@@ -22,10 +23,10 @@ use crate::{CraftApp, activity_box, chat, feed_view, just_ask, motion, needs_you
 use craft_anything_ai::rebuild::{Note, feed::FeedId};
 use craft_anything_engine::inbox::{Answer, Request, RequestKind};
 use craft_anything_engine::workspace::Workspace;
-use craft_behavior::{BlockExtent, ContentHash, Metrics, PlanBlock, PlanExtent, PlanMemo, Reliance, RowPlan, SavedPosition, Sense};
+use craft_behavior::{BlockExtent, ContentHash, DisplayOrder as _, Metrics, PartKey, PlanBlock, PlanExtent, PlanMemo, Reliance, RowPlan, SavedPosition, Sense};
 use craft_ui::contract::{Common, Component, Container, ContainerProps, Cx, PaintUi, Role, ShownRow};
-use craft_ui::list::{PlanSlot, RichList, RichRows};
-use craft_ui::primitives::FontsMeasure;
+use craft_ui::list::{PlanMark, PlanSlot, RichList, RichRows};
+use craft_ui::primitives::{FontsMeasure, MarkKind};
 use craft_ui::style::{ComponentStyle, StyleCx};
 use egui::{Align, Color32, Id, Layout, Pos2, Rect, Response, RichText, Ui, UiBuilder, Vec2, Vec2b, pos2};
 use std::cell::RefCell;
@@ -197,6 +198,8 @@ impl Conversation {
 
             // Under the rows: washes and the marks of find matches, known once the rows are placed.
             let under = ui.painter().add(egui::Shape::Noop);
+            let find = app.state.keys.find.clone();
+            let looked_for = find.as_ref().map(crate::find::Find::looked_for);
             let stage = RefCell::new(Stage {
                 builder: app.resolve_builder(ws.manifest.builder.as_deref()).unwrap_or_else(|| tr("The builder")),
                 stars: crate::stars::of(app, &ws.root),
@@ -223,7 +226,11 @@ impl Conversation {
             let list = craft_look(&mut list_ui, |ui| {
                 RichList::new(tr("Messages"), self.position.list()).show_rows(ui, &source, |key, row| {
                     let (key, stage) = (key.clone(), &stage);
-                    dress(row).slots(move |ui, slot| stage.borrow_mut().slot(ui, &key, slot))
+                    let marks = looked_for.as_ref().zip(source.index_of(&key)).and_then(|(find, at)| {
+                        let nth = find.within(self.rows.items(at).start)?;
+                        Some(find_marks(&source.plan(at), find.query, nth))
+                    });
+                    dress(row).marks(marks.unwrap_or_default()).slots(move |ui, slot| stage.borrow_mut().slot(ui, &key, slot))
                 })
             });
             self.hand.shown(list.response.id);
@@ -342,6 +349,31 @@ impl Conversation {
 /// Whether the block, or one in it, is cut off for its "Show more".
 fn is_cut(block: &BlockExtent) -> bool {
     block.cut.is_some() || block.children.iter().any(is_cut)
+}
+
+/// Where `query` is in the texts of `plan`, ignoring case. `current` is the match the find bar is on,
+/// by its place among them.
+pub(super) fn find_marks(plan: &RowPlan, query: &str, current: Option<usize>) -> Vec<PlanMark> {
+    let query: String = query.trim().chars().flat_map(char::to_lowercase).collect();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let mut marks: Vec<PlanMark> = Vec::new();
+    for (nth, text) in plan.texts().into_iter().enumerate() {
+        let (mut lower, mut from, mut at) = (String::new(), Vec::new(), 0);
+        for c in text.spans.iter().flat_map(|span| span.text.chars()) {
+            lower.extend(c.to_lowercase());
+            // A letter can have another length in lower case.
+            from.resize(lower.len(), at..at + c.len_utf8());
+            at += c.len_utf8();
+        }
+        for (start, found) in lower.match_indices(&query) {
+            let (Some(first), Some(last)) = (from.get(start), from.get(start + found.len() - 1)) else { continue };
+            let kind = if current == Some(marks.len()) { MarkKind::CurrentMatch } else { MarkKind::Match };
+            marks.push(PlanMark::new(nth, first.start..last.end, kind));
+        }
+    }
+    marks
 }
 
 /// Where the blocks of the rows in view are, which what is drawn beside them goes by.
@@ -533,6 +565,15 @@ impl Stage<'_> {
         let nth = slot.part.index.and_then(|nth| usize::try_from(nth).ok());
         let toggle = |pressed: bool| pressed.then(|| Act::Toggle(key.clone()));
         let t = self.t;
+        if let Some((name, size, colour)) = self.icon(key, slot.part.key) {
+            icons::paint(ui, slot.rect, name, size, colour);
+            if slot.part.key == part::PROBLEM {
+                let word = notice::Kind::Danger.word();
+                ui.interact(slot.rect, ui.scope_id().with("problem"), egui::Sense::hover())
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &word));
+            }
+            return None;
+        }
         match key {
             RowKey::Run(first) => {
                 if slot.part.key == part::SPEAKER {
@@ -566,6 +607,30 @@ impl Stage<'_> {
             RowKey::Note(id) => self.note(ui, key, *id, slot),
             RowKey::Details => self.details(ui, key, slot),
         }
+    }
+
+    /// The icon that `part` of the row `key` is, its size and its colour, as the page has them.
+    fn icon(&self, key: &RowKey, part: PartKey) -> Option<(&'static str, f32, Color32)> {
+        let t = &self.t;
+        let (name, size, colour) = match part {
+            part::TITLE => {
+                let item = self.rows.places.get(key).and_then(|at| self.feed.get(self.rows.items(*at).start));
+                let (name, colour) = match item {
+                    _ if *key == RowKey::Continue => ("history", t.accent),
+                    Some(FeedItem::Ask { request, .. }) if request.kind == RequestKind::Approval => (Meaning::Approval.icon(), t.warning),
+                    Some(FeedItem::Ask { .. }) => (Meaning::Question.icon(), t.accent),
+                    _ => ("scan-search", t.accent_ink),
+                };
+                (name, theme::icon::LG, colour)
+            }
+            part::STEP => ("activity", theme::icon::SM, t.accent),
+            part::PROBLEM => (Meaning::Problem.icon(), theme::icon::MD, t.danger),
+            part::UNMET => (Meaning::Warning.icon(), theme::icon::SM, t.warning),
+            part::UNKNOWN => (Meaning::Info.icon(), theme::icon::SM, t.text_dim),
+            part::MET => (Meaning::Passed.icon(), theme::icon::SM, t.text_dim),
+            _ => return None,
+        };
+        Some((name, size, colour))
     }
 
     /// The height of the block `nth` in the first card of the row.
@@ -703,9 +768,8 @@ impl Stage<'_> {
             let width = inner.map_or(0.0, |bubble| bubble.width);
             Rect::from_min_max(pos2(rect.right() - width, rect.top()), pos2(rect.right(), rect.top() + block.extent))
         } else {
-            let more = super::BETWEEN + ControlSize::Small.height();
-            let cut = inner.and_then(|words| words.cut);
-            let height = cut.unwrap_or(if self.rows.is_toggled(key) { block.extent - more } else { block.extent });
+            // Without the button under them.
+            let height = inner.and_then(|words| words.cut).unwrap_or(block.extent);
             Rect::from_min_size(rect.min, Vec2::new(rect.width(), height))
         };
         // As `feed_view::message` has them.
