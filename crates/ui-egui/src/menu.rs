@@ -10,6 +10,7 @@ use crate::palette::{self, AppCommand};
 use crate::state::Screen;
 use craft_anything_engine::Mode;
 use craft_menu::{Builtin, Chord, CommandRef, Event, Gate, Item, ItemRole, Layout, LayoutOptions, Menu, MenuRole, ModalRules, NativeMenu, Node};
+use craft_ui::runtime::egui::input_filter as craft_menu_input;
 
 const REPO: &str = env!("CARGO_PKG_REPOSITORY");
 const NEW_ISSUE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new/choose");
@@ -45,6 +46,7 @@ enum Edit {
 /// clipboard handling, not the native backend or platform menu tree.
 pub struct MenuBar {
     driver: NativeMenu,
+    raw_menu_input: craft_menu_input::NativeMenuInput,
     pending: Vec<Action>,
     about: bool,
 }
@@ -191,7 +193,7 @@ impl MenuBar {
     pub fn install(app: &CraftApp, ctx: &egui::Context) -> Option<Self> {
         let mut driver = craft_menu::mac::install(ctx, &layout(app.settings.first_run_done, app.beginner(), app.settings.deep_mode, false).bar)?;
         driver.set_modal_rules(ModalRules::default().in_dialogs(std::iter::once("app.quit").chain(EDIT_COMMANDS.iter().map(|(id, _, _, _)| *id))));
-        Some(Self { driver, pending: Vec::new(), about: false })
+        Some(Self { driver, raw_menu_input: craft_menu_input::NativeMenuInput::default(), pending: Vec::new(), about: false })
     }
 }
 
@@ -201,7 +203,7 @@ pub fn feed(app: &mut CraftApp, ctx: &egui::Context, input: &mut egui::RawInput)
     let Some(bar) = app.menu_bar.as_mut() else { return };
     bar.driver.set_gate(Gate::default().modal(app.state.settings_open || bar.about).text_editing(ctx.text_edit_focused()));
     let mut edits = Vec::new();
-    for action in bar.driver.poll_raw_events(input).into_iter().filter_map(event_action) {
+    for action in bar.driver.poll_raw_events(|tracking| bar.raw_menu_input.dismiss(tracking, input)).into_iter().filter_map(event_action) {
         match action {
             Action::Edit(edit) => edits.push(edit),
             action => bar.pending.push(action),
