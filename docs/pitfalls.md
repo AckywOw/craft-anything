@@ -311,6 +311,12 @@ Set a person's field in a fixture with `Workspace::set_person`, and read a label
 kittest tree from its `value` (an egui label has no accessible `label`), limited to
 `Role::Label`, since each of its text runs carries the same words.
 
+**A panic that made a test pass.** One part was used twice in a row of the conversation, which
+panics in a debug build. `crate::guard` caught it, so the conversation wasn't drawn at all, and the
+tests that looked for rows out of place found none. What is drawn inside a guard asserts under
+`cfg(test)` that the guard returned something, and a test that looks for what is wrong first
+checks that what it looks at is there.
+
 **Rust edited through a PowerShell double-quoted string.** Doc comments written into a file from
 a `"…"` string lost their code marks: in PowerShell a backtick escapes the next character, so
 `` `rounds` `` became a carriage return and "ounds", `` `builder` `` a backspace and "uilder",
