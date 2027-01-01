@@ -3105,6 +3105,18 @@ pub(crate) fn items_laid_out() -> usize {
     ITEMS_LAID_OUT.with(std::cell::Cell::get)
 }
 
+/// Draws `items` alone in the width of `ui`, and gives the height of each part drawn, in order: an
+/// item, or the line a run of work folds into. What `crate::feed_rows` is held against.
+#[cfg(test)]
+pub(crate) fn drawn_heights(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, items: &Feed) -> Vec<f32> {
+    app.feed_heights = Default::default();
+    app.feed_anchor = Default::default();
+    let checks = crate::selecting::Column { open: 0.0, ticked: Default::default(), on: false };
+    let room = FeedRoom { view: ui.clip_rect(), full: ui.available_width(), checks: &checks };
+    draw_items(app, ui, ws, items, room, &mut Vec::new(), &mut false);
+    app.feed_anchor.spans.iter().map(|span| span.span()).collect()
+}
+
 /// What a press on a message's actions asks of the app (`crate::message_actions`).
 enum Pressed {
     /// Star it, or (`false`) take its star off.

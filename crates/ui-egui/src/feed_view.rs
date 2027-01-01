@@ -55,6 +55,11 @@ fn kind(item: &FeedItem, advanced: bool) -> Kind {
     }
 }
 
+/// Whether `item` is what a run of work sits between, so no run goes over it.
+pub(crate) fn breaks_work(item: &FeedItem, advanced: bool) -> bool {
+    kind(item, advanced) == Kind::Other
+}
+
 /// How the feed is drawn, in order: an item on its own, or a run of finished work folded into
 /// one line (its items' positions).
 #[derive(Clone, Debug, PartialEq, Eq)]

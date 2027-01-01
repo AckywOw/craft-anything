@@ -17,6 +17,7 @@ pub mod demo;
 pub mod detect_tabs;
 pub mod engine_ui;
 pub mod evidence_ui;
+pub mod feed_rows;
 pub mod feed_view;
 pub mod find;
 pub mod first_run;
