@@ -19,6 +19,8 @@ macOS's Metal layer), which the workspace's `unsafe_code = "forbid"` doesn't rea
 `vendor/wgpu-hal`, this is a dependency kept as published, not the project's own code. Upstream
 issues in the unchanged code are left to upstream.
 
+The refreshed source also invalidates retained sampler options when a native view is rebound to a managed ID, so the next image update cannot reuse the wrong view.
+
 ## Why
 
 wgpu 25 and later bind DX12 samplers through one sampler heap: each shader reads its sampler's index from

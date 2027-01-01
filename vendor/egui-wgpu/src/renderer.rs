@@ -713,7 +713,6 @@ impl Renderer {
                 .remove(&id)
                 .expect("Tried to update a texture that has not been allocated yet.");
             let texture = texture.expect("Tried to update user texture.");
-            let options = options.expect("Tried to update user texture.");
             let origin = wgpu::Origin3d {
                 x: pos[0] as u32,
                 y: pos[1] as u32,
@@ -725,7 +724,7 @@ impl Renderer {
                 origin,
                 // If the TextureOptions are the same as the previous ones, we can reuse the bind group. Otherwise we
                 // have to recreate it.
-                if image_delta.options == options {
+                if Some(image_delta.options) == options {
                     Some(bind_group)
                 } else {
                     None
@@ -954,6 +953,7 @@ impl Renderer {
 
         let Texture {
             bind_group: user_texture_binding,
+            options,
             ..
         } = self
             .textures
@@ -988,6 +988,9 @@ impl Renderer {
         });
 
         *user_texture_binding = bind_group;
+        // This bind group now samples a user-supplied view, not the retained managed
+        // texture. Do not reuse it when the next image delta restores managed pixels.
+        *options = None;
     }
 
     /// Uploads the uniform, vertex and index data used by the renderer.
@@ -1430,6 +1433,39 @@ mod tests {
             })
             .forget_lifetime();
         renderer.render(&mut pass, paint_jobs, &SCREEN);
+    }
+
+    #[test]
+    fn a_managed_texture_update_replaces_a_native_rebinding() {
+        let (device, queue) = noop_device();
+        let mut renderer = Renderer::new(&device, FORMAT, RendererOptions::default());
+        let id = TextureId::Managed(7);
+        let size = wgpu::Extent3d {
+            width: 4,
+            height: 4,
+            depth_or_array_layers: 1,
+        };
+        let image = epaint::ColorImage::filled([4, 4], Color32::WHITE);
+        let delta = epaint::ImageDelta::full(image, epaint::textures::TextureOptions::LINEAR);
+        renderer.update_texture(&device, &queue, id, &delta);
+        let other = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        renderer.update_egui_texture_from_wgpu_texture(
+            &device, &other, wgpu::FilterMode::Linear, id,
+        );
+        assert!(!super::reusable(renderer.texture(id).expect("rebound entry"), size));
+        renderer.update_texture(&device, &queue, id, &delta);
+        assert!(super::reusable(renderer.texture(id).expect("managed entry"), size));
     }
 
     /// A lost device makes `write_buffer_with` return `None`, as in storytold/texturecraft#1023.

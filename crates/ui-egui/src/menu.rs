@@ -201,9 +201,13 @@ impl MenuBar {
 /// using the shared native menu's event drain and dismissal filter. Other picks wait for update.
 pub fn feed(app: &mut CraftApp, ctx: &egui::Context, input: &mut egui::RawInput) {
     let Some(bar) = app.menu_bar.as_mut() else { return };
-    bar.driver.set_gate(Gate::default().modal(app.state.settings_open || bar.about).text_editing(ctx.text_edit_focused()));
+    let installing = app.updates.installing();
+    bar.driver.set_gate(Gate::default().modal(app.state.settings_open || bar.about || installing).text_editing(ctx.text_edit_focused()));
     let mut edits = Vec::new();
     for action in bar.driver.poll_raw_events(|tracking| bar.raw_menu_input.dismiss(tracking, input)).into_iter().filter_map(event_action) {
+        if installing {
+            continue;
+        }
         match action {
             Action::Edit(edit) => edits.push(edit),
             action => bar.pending.push(action),
@@ -267,7 +271,7 @@ pub fn update(app: &mut CraftApp, ctx: &egui::Context) {
         // A prior action in this batch may just have opened Settings/About. Recheck the gate at
         // execution, not only when the native bar reported the choice.
         let modal = app.state.settings_open || app.menu_bar.as_ref().is_some_and(|bar| bar.about);
-        if !action.allowed(app.settings.first_run_done, modal) {
+        if app.updates.installing() || !action.allowed(app.settings.first_run_done, modal) {
             continue;
         }
         match action {
@@ -291,7 +295,7 @@ pub fn update(app: &mut CraftApp, ctx: &egui::Context) {
             Action::Deep(on) => app.set_deep(on),
         }
     }
-    let modal = app.state.settings_open || app.menu_bar.as_ref().is_some_and(|bar| bar.about);
+    let modal = app.state.settings_open || app.menu_bar.as_ref().is_some_and(|bar| bar.about) || app.updates.installing();
     let layout = layout(app.settings.first_run_done, app.beginner(), app.settings.deep_mode, modal);
     if let Some(bar) = app.menu_bar.as_mut() {
         bar.driver.set_gate(Gate::default().modal(modal).text_editing(ctx.text_edit_focused()));
@@ -300,6 +304,11 @@ pub fn update(app: &mut CraftApp, ctx: &egui::Context) {
             log::info!("Craft Anything native menu: {clash:?}");
         }
     }
+}
+
+/// Dismiss the topmost native About dialog before any underlying Escape handling.
+pub(crate) fn dismiss_about(app: &mut CraftApp) -> bool {
+    app.menu_bar.as_mut().is_some_and(|bar| std::mem::replace(&mut bar.about, false))
 }
 
 /// About is also available during first-run setup; use the same app-name/version content as
@@ -319,9 +328,46 @@ pub fn show_about(app: &mut CraftApp, ctx: &egui::Context) {
 }
 
 #[cfg(test)]
+pub(crate) fn test_menu_with_quit() -> MenuBar {
+    struct Empty;
+    impl craft_menu::Backend for Empty {
+        fn sync(&mut self, _: &craft_menu::MenuBar) {}
+        fn drain(&mut self) -> Vec<Event> {
+            Vec::new()
+        }
+        fn attach(&mut self, _: craft_menu::Dispatch) {}
+    }
+    MenuBar {
+        driver: NativeMenu::new(Box::new(Empty)),
+        raw_menu_input: craft_menu_input::NativeMenuInput::default(),
+        pending: vec![Action::Quit],
+        about: false,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::{Action, Edit, command_held, event_action, insert, layout};
     use egui_kittest::kittest::Queryable as _;
+
+    #[test]
+    fn escape_closes_about_without_leaving_the_project() {
+        let ctx = egui::Context::default();
+        let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
+        app.state.screen = crate::state::Screen::Project;
+        let mut menu = super::test_menu_with_quit();
+        menu.pending.clear();
+        menu.about = true;
+        app.menu_bar = Some(menu);
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.shortcuts(ui.ctx()));
+        output.textures_delta.clear();
+        assert!(!app.menu_bar.as_ref().unwrap().about);
+        assert!(matches!(app.state.screen, crate::state::Screen::Project));
+    }
 
     #[test]
     fn shared_menu_keeps_first_run_gate_and_edit_equivalents() {

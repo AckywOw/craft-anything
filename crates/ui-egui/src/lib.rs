@@ -3038,6 +3038,10 @@ impl CraftApp {
             }
         }
         if esc {
+            #[cfg(target_os = "macos")]
+            if menu::dismiss_about(self) {
+                return;
+            }
             if self.state.palette.open {
                 self.state.palette.open = false;
             } else if self.state.modal.is_some() {
