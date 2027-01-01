@@ -1189,6 +1189,53 @@ fn every_control_fits_its_room() {
     assert!(over.is_empty(), "{} in {}:\n{}", over.len(), crate::i18n::language(), over.join("\n"));
 }
 
+/// The original's picture is under "Original" and the build's under "Your version", in the page's own
+/// drawing and in the rows.
+#[test]
+fn each_picture_of_a_check_is_under_its_own_name() {
+    let (size, (_folder, ws)) = (Vec2::new(700.0, 700.0), project("Notes"));
+    let (mut talk, mut first) = (Conversation::default(), Some(vec![FeedItem::Check(check(Some(80.0)))]));
+    let pictures = Rc::new(RefCell::new(Vec::new()));
+    let draw: Draw = Box::new({
+        let pictures = Rc::clone(&pictures);
+        move |app, ui| {
+            if let Some(feed) = first.take() {
+                (app.workspace, app.state.feed) = (Some(ws.clone()), feed.into());
+                for (name, folder) in [("Original", ws.capture_dir()), ("Your version", ws.checks_dir().join("round-1"))] {
+                    let picture = ui.ctx().load_texture(name, egui::ColorImage::filled([8, 5], Default::default()), Default::default());
+                    pictures.borrow_mut().push((name, picture.id()));
+                    app.thumbs.insert(folder.join("screenshot-1440.png"), project::Thumb::Ready(picture));
+                }
+            }
+            ui.ctx().options_mut(|options| options.warn_on_id_clash = false);
+            let mut half = |left: f32| {
+                let room = Rect::from_min_size(egui::pos2(left, 0.0), size);
+                ui.new_child(egui::UiBuilder::new().id_salt(left.to_bits()).max_rect(room).layout(egui::Layout::top_down(egui::Align::Min)))
+            };
+            project::drawn_whole(app, &mut half(0.0), &ws, &[]);
+            talk.show(app, &mut half(size.x), &ws, &[]);
+        }
+    });
+    let mut h = bench(Vec2::new(size.x * 2.0, size.y), ThemeKind::Studio, false, draw);
+    h.run_steps(20);
+    for (name, id) in pictures.borrow().iter() {
+        let is_it = |rect: &egui::epaint::RectShape| rect.brush.as_ref().is_some_and(|brush| brush.fill_texture_id == *id);
+        let drawn = h.output().shapes.iter().filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect) if is_it(rect) => Some(rect.rect),
+            _ => None,
+        });
+        let in_order = |mut rects: Vec<Rect>| {
+            rects.sort_by(|a, b| a.left().total_cmp(&b.left()));
+            rects
+        };
+        let (drawn, names) = (in_order(drawn.collect()), in_order(h.query_all_by_label(name).map(|node| node.rect()).collect()));
+        assert!(drawn.len() == 2 && names.len() == 2, "{name}: on the page and in the rows: {drawn:?}, {names:?}");
+        for (picture, label) in drawn.iter().zip(&names) {
+            assert!(picture.x_range().contains(label.center().x) && picture.top() >= label.center().y, "{name} at {label:?}, its picture at {picture:?}");
+        }
+    }
+}
+
 /// In a wide window too, what the controls and pictures of a row paint is in the row. The ring around
 /// what has the keyboard may reach a little over its edge.
 #[test]
