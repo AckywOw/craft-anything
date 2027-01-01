@@ -34,8 +34,15 @@ struct Panel {
     /// The room it has in the window.
     size: Rc<Cell<Vec2>>,
     waiting: Rc<RefCell<Vec<Note>>>,
+    /// Where a popup with a button lies, outside the conversation or over it.
+    beside: Rc<Cell<Option<Rect>>>,
     frame: Rc<RefCell<Frame>>,
     _folder: tempfile::TempDir,
+}
+
+/// The button of a [`Panel`]'s popup.
+fn beside_id() -> egui::Id {
+    egui::Id::unique("beside-button")
 }
 
 fn project(name: &str) -> (tempfile::TempDir, Workspace) {
@@ -50,8 +57,10 @@ impl Panel {
         let (folder, ws) = project("Notes");
         let talk = Rc::new(RefCell::new(Conversation::default()));
         let (room, waiting, frame) = (Rc::new(Cell::new(size)), Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Frame::default())));
+        let beside = Rc::new(Cell::new(None::<Rect>));
         let draw: Draw = {
             let (talk, room, waiting, frame) = (Rc::clone(&talk), Rc::clone(&room), Rc::clone(&waiting), Rc::clone(&frame));
+            let beside = Rc::clone(&beside);
             let mut first = Some((ws, feed));
             Box::new(move |app, ui| {
                 if let Some((ws, feed)) = first.take() {
@@ -67,10 +76,16 @@ impl Panel {
                 talk.show(app, &mut ui.new_child(egui::UiBuilder::new().max_rect(view)), &ws, &notes);
                 let rows = talk.shown().iter().map(|row| (row.key.clone(), f64::from(row.rect.top() - view.top()), row.rect.height())).collect();
                 *frame.borrow_mut() = Frame { rows };
+                if let Some(rect) = beside.get() {
+                    egui::Area::new(egui::Id::unique("beside")).order(egui::Order::Foreground).fixed_pos(rect.min).show(&ctx, |ui| {
+                        let (_, rect) = ui.allocate_space(rect.size());
+                        ui.interact(rect, beside_id(), egui::Sense::click());
+                    });
+                }
             })
         };
         let h = bench(size, ThemeKind::Studio, advanced, draw);
-        Panel { h, talk, size: room, waiting, frame, _folder: folder }
+        Panel { h, talk, size: room, waiting, beside, frame, _folder: folder }
     }
 
     fn app(&mut self) -> &mut CraftApp {
@@ -103,8 +118,11 @@ impl Panel {
     }
 
     fn wheel(&mut self, points: f32) {
-        let middle = (self.size.get() / 2.0).to_pos2();
-        self.h.event(egui::Event::PointerMoved(middle));
+        self.wheel_at((self.size.get() / 2.0).to_pos2(), points);
+    }
+
+    fn wheel_at(&mut self, at: egui::Pos2, points: f32) {
+        self.h.event(egui::Event::PointerMoved(at));
         self.h.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: Vec2::new(0.0, points),
@@ -575,30 +593,39 @@ enum By {
     PageKey,
     /// A key of the conversation as a whole.
     Step,
+    /// A page, from a screen reader.
+    ReaderPage,
+    /// A row that a screen reader brings into view.
+    ReaderRow,
 }
 
 impl Panel {
+    /// Two fingers that go `down` from `at`.
+    fn two_fingers(&mut self, at: egui::Pos2, down: f32) {
+        use egui::TouchPhase::{End, Move, Start};
+        for (phase, y) in [(Start, 0.0), (Move, down / 2.0), (Move, down), (End, down)] {
+            for finger in 0..2_u8 {
+                self.h.event(egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(finger.into()),
+                    phase,
+                    pos: at + Vec2::new(60.0 * f32::from(finger), y),
+                    force: None,
+                });
+            }
+            if phase != Start {
+                self.h.step();
+            }
+        }
+    }
+
     /// Scrolls up in one frame or a few.
     fn scrolls(&mut self, by: By) {
         let size = self.size.get();
         let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
         match by {
             By::Wheel => self.wheel(90.0),
-            By::Touch => {
-                let touch = |id, phase, y| egui::Event::Touch {
-                    device_id: egui::TouchDeviceId(1),
-                    id: egui::TouchId(id),
-                    phase,
-                    pos: egui::pos2(size.x / 2.0 + 60.0 * id as f32, y),
-                    force: None,
-                };
-                let y = size.y / 2.0;
-                (0..2).for_each(|finger| self.h.event(touch(finger, egui::TouchPhase::Start, y)));
-                for (phase, y) in [(egui::TouchPhase::Move, y + 45.0), (egui::TouchPhase::Move, y + 90.0), (egui::TouchPhase::End, y + 90.0)] {
-                    (0..2).for_each(|finger| self.h.event(touch(finger, phase, y)));
-                    self.h.step();
-                }
-            }
+            By::Touch => self.two_fingers((size / 2.0).to_pos2(), 90.0),
             By::Thumb => {
                 let list = self.talk.borrow_mut().position().list().list().offset();
                 let total = self.talk.borrow_mut().position().list().list().total();
@@ -619,6 +646,19 @@ impl Panel {
                 let ctx = self.h.ctx.clone();
                 self.talk.borrow_mut().scroll(&ctx, Scroll::Steps(-2.0));
             }
+            By::ReaderPage => {
+                self.h.get_by_role_and_label(egui::accesskit::Role::List, "Messages").scroll_up();
+            }
+            By::ReaderRow => {
+                // One that is over the view.
+                let row = self.talk.borrow().shown().iter().rfind(|row| row.rect.top() < 0.0).map(|row| row.id).expect("a row over the view");
+                self.h.event(egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::ScrollIntoView,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: row.accesskit_id(),
+                    data: None,
+                }));
+            }
         }
         self.h.step();
     }
@@ -629,7 +669,7 @@ impl Panel {
 #[test]
 fn scrolling_lets_go_of_a_row_that_was_opened() {
     let mut wrong = Vec::new();
-    for by in [By::Wheel, By::Touch, By::Thumb, By::PageKey, By::Step] {
+    for by in [By::Wheel, By::Touch, By::Thumb, By::PageKey, By::Step, By::ReaderPage, By::ReaderRow] {
         let (mut panel, run, after) = with_heavy_run();
         let before = panel.step();
         panel.press_run(&run);
@@ -650,6 +690,87 @@ fn scrolling_lets_go_of_a_row_that_was_opened() {
         }
     }
     assert!(wrong.is_empty(), "the row was put back after {wrong:?}");
+}
+
+/// What the person does elsewhere while what they opened is measured is no scroll of the
+/// conversation: the row still goes back to its place.
+#[test]
+fn what_goes_on_outside_the_conversation_does_not_let_go_of_a_row() {
+    let wide = 700.0;
+    let (below, popup) =
+        (Rect::from_min_size(egui::pos2(200.0, 520.0), Vec2::new(200.0, 40.0)), Rect::from_min_max(egui::pos2(600.0, 200.0), egui::pos2(wide, 300.0)));
+    let mut wrong = Vec::new();
+    for what in ["a wheel below", "two fingers below", "a page key below", "a press on a popup over the scroll bar"] {
+        let (mut panel, run, _) = with_heavy_run();
+        panel.size.set(Vec2::new(wide, 480.0));
+        let over = if what.contains("popup") { popup } else { below };
+        panel.beside.set(Some(over));
+        let before = panel.rest();
+        panel.press_run(&run);
+        panel.step();
+        assert!(panel.waits() && before.top(&run).is_some(), "{what}: its rows are still measured");
+        match what {
+            "a wheel below" => panel.wheel_at(below.center(), 90.0),
+            "two fingers below" => panel.two_fingers(below.left_top(), 30.0),
+            "a page key below" => {
+                panel.h.ctx.memory_mut(|memory| memory.request_focus(beside_id()));
+                panel.step();
+                for pressed in [true, false] {
+                    let key = egui::Key::PageUp;
+                    panel.h.event(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+                }
+            }
+            _ => panel.press_at(egui::pos2(wide - theme::SCROLL_ROOM / 2.0, popup.center().y)),
+        }
+        panel.step();
+        assert!(panel.waits(), "{what}: its rows are still measured");
+        if panel.measured().top(&run) != before.top(&run) {
+            wrong.push(what);
+        }
+    }
+    assert!(wrong.is_empty(), "the row was let go of after {wrong:?}");
+}
+
+/// The wheel over a box in a row that scrolls itself scrolls that alone: a row the person opened
+/// still goes back to its place.
+#[test]
+fn the_wheel_over_a_box_that_scrolls_itself_does_not_let_go_of_a_row() {
+    use craft_anything_ai::AgentEvent;
+    use craft_anything_ai::rebuild::RunEvent;
+    let mut feed = mixed_feed(3);
+    feed.extend([you("Go on"), step("One"), heavy(), step("Two"), said("Done.")]);
+    let mut panel = Panel::new(Vec2::new(700.0, 1000.0), true, feed);
+    let (root, runs) = (panel.root(), StandIns::new());
+    panel.app().workspace.as_mut().expect("a project").manifest.status = Status::Stopped;
+    panel.app().runs = RunSet::new(1).with_starter(runs.starter());
+    with_builder(panel.app());
+    panel.rest();
+    panel.click("Continue");
+    for n in 0..200 {
+        runs.send(&root, RunEvent::Agent(AgentEvent::Output { text: format!("line {n}") }));
+    }
+    panel.rest();
+    panel.click("More detail");
+    panel.rest();
+    panel.talk.borrow_mut().position().jump_to_latest();
+    let shown = panel.rest();
+    assert!(panel.at_end(), "{:?}", shown.rows);
+    let inside = panel.h.get_by_label_contains("line 199").rect().center();
+    panel.wheel_at(inside, 90.0);
+    let now = panel.rest();
+    assert!(panel.h.query_by_label_contains("line 199").is_none(), "the box went up");
+    assert!(now.rows == shown.rows && panel.at_end(), "and nothing else: {:?}", now.rows.last());
+
+    // So what was opened over it goes back to its place once it is measured.
+    let run = now.rows.iter().rev().map(|row| row.0.clone()).find(|key| matches!(key, RowKey::Run(_)));
+    let run = run.unwrap_or_else(|| panic!("a run of work: {:?}", now.rows));
+    assert!(now.top(&run).is_some_and(|top| top > 0.0), "{:?}", now.rows);
+    panel.press_run(&run);
+    panel.step();
+    assert!(panel.waits() && panel.talk.borrow().shown().iter().any(|row| row.key == RowKey::Details), "its rows are still measured");
+    panel.wheel_at(inside, 90.0);
+    assert_eq!(panel.measured().top(&run), now.top(&run));
+    panel.app().runs.stop_all();
 }
 
 /// Who scrolls after choosing a row in the outline is not taken back to it, nor is the keyboard,

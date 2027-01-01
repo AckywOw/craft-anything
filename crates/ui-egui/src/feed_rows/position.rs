@@ -9,7 +9,8 @@ use crate::theme::{SCROLL_ROOM, space};
 use craft_behavior::{RevealAlign, SavedPosition};
 use craft_ui::contract::ShownRow;
 use craft_ui::list::RichListState;
-use egui::{Event, Key, Rect, TouchPhase, Ui};
+use egui::accesskit::Action;
+use egui::{Event, Id, Key, Pos2, Rect, TouchPhase, Ui};
 
 /// How far one press of an arrow key scrolls.
 pub const STEP: f32 = 48.0;
@@ -34,30 +35,61 @@ struct Chosen {
     asked: bool,
 }
 
-/// Whether the person scrolls what is in `view` on this frame: with the wheel, by touch, with the
-/// scroll bar, or with a key that a control in it leaves to what it is in. The list does all of
-/// these itself and doesn't tell.
-pub(super) fn person_scrolls(ui: &Ui, view: Rect) -> bool {
-    let bar = view.with_min_x(view.max.x - SCROLL_ROOM);
-    let over = ui.rect_contains_pointer(view);
-    let by_pointer = ui.input(|input| {
-        let on_bar = input.pointer.primary_down() && input.pointer.press_origin().is_some_and(|at| bar.contains(at));
-        on_bar
-            || input.raw.events.iter().any(|event| match event {
-                Event::MouseWheel { .. } => over,
-                Event::Touch { phase: TouchPhase::Move, pos, .. } => view.contains(*pos),
-                _ => false,
-            })
-    });
-    by_pointer || {
+/// How the person scrolls the list. It does that itself and doesn't tell.
+#[derive(Default)]
+pub(super) struct Hand {
+    /// The list, once it was shown.
+    list: Option<Id>,
+    /// The scroll bar is held.
+    holds_bar: bool,
+}
+
+impl Hand {
+    /// The list was shown as `list`.
+    pub(super) fn shown(&mut self, list: Id) {
+        self.list = Some(list);
+    }
+
+    /// Whether the person scrolls the list, which shows `rows` in `view`, on this frame: with the
+    /// wheel or by touch, with the scroll bar, with a key that a control in it leaves to what it is
+    /// in, or from a screen reader.
+    pub(super) fn scrolls(&mut self, ui: &Ui, view: Rect, rows: &[ShownRow<RowKey>]) -> bool {
         let ctx = ui.ctx();
+        // None while the pointer is elsewhere, or over a box in a row that takes it.
+        let by_wheel = self.list.is_some_and(|list| craft_ui::runtime::wheel::claim_token(ctx, list).is_some());
+        let (pressed, is_down, at) = ctx.input(|input| (input.pointer.primary_pressed(), input.pointer.primary_down(), input.pointer.press_origin()));
+        if pressed {
+            let bar = view.with_min_x(view.max.x - SCROLL_ROOM);
+            // Not what lies over the bar.
+            let is_bar = |at| bar.contains(at) && ctx.layer_id_at(at).is_none_or(|layer| layer == ui.layer_id());
+            self.holds_bar = at.is_some_and(is_bar);
+        }
+        let holds_bar = std::mem::take(&mut self.holds_bar);
+        self.holds_bar = holds_bar && is_down;
         let has_keyboard = || {
             ctx.memory(|memory| memory.focused())
                 .and_then(|id| ctx.read_response(id))
                 .is_some_and(|focused| focused.layer_id == ui.layer_id() && view.intersects(focused.rect))
         };
-        let scrolls = |event: &Event| matches!(event, Event::Key { key: Key::PageUp | Key::PageDown | Key::Home | Key::End, pressed: true, .. });
-        craft_ui::runtime::keys::pass_events(ctx).iter().any(|(_, event)| scrolls(event)) && has_keyboard()
+        // Two fingers on a screen come as no wheel.
+        let touched = |at: Pos2| view.contains(at) && ctx.layer_id_at(at).is_none_or(|layer| layer == ui.layer_id());
+        let moves = |event: &Event| match event {
+            Event::Touch { phase: TouchPhase::Move, pos, .. } => touched(*pos),
+            Event::AccessKitActionRequest(request) => {
+                let is_list = self.list.is_some_and(|list| list.accesskit_id() == request.target_node);
+                match request.action {
+                    Action::ScrollUp | Action::ScrollDown | Action::SetScrollOffset => is_list,
+                    Action::ScrollIntoView => is_list || rows.iter().any(|row| row.id.accesskit_id() == request.target_node),
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        let turns_page = |event: &Event| matches!(event, Event::Key { key: Key::PageUp | Key::PageDown | Key::Home | Key::End, pressed: true, .. });
+        by_wheel
+            || holds_bar
+            || ctx.input(|input| input.raw.events.clone()).iter().any(moves)
+            || (craft_ui::runtime::keys::pass_events(ctx).iter().any(|(_, event)| turns_page(event)) && has_keyboard())
     }
 }
 

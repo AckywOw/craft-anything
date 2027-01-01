@@ -8,7 +8,7 @@
 
 use super::around::{self, Around, Details, Finished, Wait};
 use super::digest::Digest;
-use super::position::{Position, Scroll, person_scrolls};
+use super::position::{Hand, Position, Scroll};
 use super::{FeedRows, Look, RowKey, Rows, dress, part};
 use crate::i18n::{language, tr, trf};
 use crate::just_ask::Asked;
@@ -27,7 +27,7 @@ use craft_ui::contract::{Common, Component, Container, ContainerProps, Cx, Paint
 use craft_ui::list::{PlanSlot, RichList, RichRows};
 use craft_ui::primitives::FontsMeasure;
 use craft_ui::style::{ComponentStyle, StyleCx};
-use egui::{Align, Color32, Id, Layout, Pos2, Rect, Response, RichText, Ui, UiBuilder, Vec2, pos2};
+use egui::{Align, Color32, Id, Layout, Pos2, Rect, Response, RichText, Ui, UiBuilder, Vec2, Vec2b, pos2};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -49,6 +49,8 @@ struct Room {
     common: Common,
     #[container]
     props: ContainerProps,
+    /// The ways what is in it scrolls by itself: the wheel over it is not the list's.
+    scrolls: Vec2b,
 }
 
 impl Component for Room {
@@ -63,7 +65,12 @@ impl Component for Room {
     }
 
     fn sense(&self) -> Sense {
-        Sense::empty()
+        // The library takes a container's word for the wheel up and down only along with sideways.
+        match (self.scrolls.x, self.scrolls.y) {
+            (_, true) => Sense::WHEEL_X | Sense::WHEEL_Y,
+            (true, false) => Sense::WHEEL_X,
+            (false, false) => Sense::empty(),
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
@@ -110,6 +117,7 @@ pub struct Conversation {
     rows: FeedRows,
     digest: Digest,
     position: Position,
+    hand: Hand,
     left: HashMap<PathBuf, Left>,
     places: Places,
     /// Where the view starts, how wide the rows were last, and where each was.
@@ -170,7 +178,7 @@ impl Conversation {
         let ctx = ui.ctx().clone();
         let t = Tokens::get(&ctx);
         let view = ui.available_rect_before_wrap();
-        if person_scrolls(ui, view) {
+        if self.hand.scrolls(ui, view, &self.shown) {
             self.position.person_scrolls();
         }
         let checks = selecting::column(app, &ctx, &ws.root);
@@ -215,19 +223,20 @@ impl Conversation {
                 left: area.left(),
                 style: Arc::clone(ui.style()),
                 t,
+                scrolls: activity_box::scrolls(&ctx, project::run_details_box(&ws.root)),
                 name: Rect::NOTHING,
                 acts: Vec::new(),
             });
             let source = Rows { rows: &self.rows, feed: &feed, asked, button: &button };
             let mut list_ui = ui.new_child(UiBuilder::new().max_rect(area));
-            let shown = craft_look(&mut list_ui, |ui| {
-                RichList::new(tr("Messages"), self.position.list())
-                    .show_rows(ui, &source, |key, row| {
-                        let (key, stage) = (key.clone(), &stage);
-                        dress(row).slots(move |ui, slot| stage.borrow_mut().slot(ui, &key, slot))
-                    })
-                    .shown
+            let list = craft_look(&mut list_ui, |ui| {
+                RichList::new(tr("Messages"), self.position.list()).show_rows(ui, &source, |key, row| {
+                    let (key, stage) = (key.clone(), &stage);
+                    dress(row).slots(move |ui, slot| stage.borrow_mut().slot(ui, &key, slot))
+                })
             });
+            self.hand.shown(list.response.id);
+            let shown = list.shown;
             let Stage { mut acts, stars, .. } = stage.into_inner();
             self.width = shown.first().map_or(area.width(), |row| row.rect.width());
             let marks = Marks { ws, feed: &feed, rows: &self.rows, checks: &checks, view, stars: &stars, t };
@@ -502,6 +511,8 @@ struct Stage<'a> {
     /// The app's look, which its controls are drawn in.
     style: Arc<egui::Style>,
     t: Tokens,
+    /// The ways the box of the build's activity scrolls.
+    scrolls: Vec2b,
     /// The name over the message whose row is being drawn.
     name: Rect,
     acts: Vec<Act>,
@@ -510,7 +521,9 @@ struct Stage<'a> {
 impl Stage<'_> {
     /// Draws what goes in `slot` of the row `key`.
     fn slot(&mut self, ui: &mut PaintUi<'_>, key: &RowKey, slot: PlanSlot) {
-        let room = Room { common: Common::new(), props: ContainerProps::new() };
+        let is_activity = *key == RowKey::Details && slot.part.key == part::ACTIVITY;
+        let scrolls = if is_activity { self.scrolls } else { Vec2b::FALSE };
+        let room = Room { common: Common::new(), props: ContainerProps::new(), scrolls };
         let _ = ui.container(slot.part, slot.rect, room, |ui, _| {
             ui.set_style(Arc::clone(&self.style));
             let mut ui = ui.new_child(UiBuilder::new().max_rect(slot.rect).layout(Layout::top_down(Align::Min)));

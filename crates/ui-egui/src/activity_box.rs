@@ -10,7 +10,7 @@ use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, icons, widgets};
 use craft_anything_ai::rebuild::RebuildRun;
 use craft_anything_ai::rebuild::activity::{ActivityLine, LineKind};
-use egui::{Color32, Id, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{Color32, Id, RichText, Sense, Stroke, Ui, Vec2, Vec2b};
 use std::path::PathBuf;
 
 /// The height of one line that doesn't wrap. Rows are exactly this tall, or the scroll area
@@ -83,6 +83,11 @@ pub(crate) fn inline_height(ui: &Ui, run: &RebuildRun, id: Id) -> f32 {
     lines + card.total_margin().sum().y + ui.spacing().item_spacing.y + GRIP
 }
 
+/// Which ways the lines of the box `id` went beyond it when they were last drawn.
+pub(crate) fn scrolls(ctx: &egui::Context, id: Id) -> Vec2b {
+    ctx.data(|data| data.get_temp(id.with("scrolls"))).unwrap_or_default()
+}
+
 /// The lines in a scroll area `height` tall (or shorter when there are fewer, unless `fill`),
 /// kept at the bottom as lines arrive. Returns the height it took.
 fn lines(ui: &mut Ui, run: &RebuildRun, id: Id, wrap: bool, height: f32, fill: bool) -> f32 {
@@ -108,16 +113,17 @@ fn lines(ui: &mut Ui, run: &RebuildRun, id: Id, wrap: bool, height: f32, fill: b
                     row(ui, &line, &t, true);
                 }
             })
-            .inner_rect
         } else {
             area.show_rows(ui, LINE, count, |ui, range| {
                 for line in run.activity_lines(range) {
                     row(ui, &line, &t, false);
                 }
             })
-            .inner_rect
         };
-        shown.height()
+        let (all, room) = (shown.content_size, shown.inner_rect.size());
+        let beyond = Vec2b::new(!wrap && all.x > room.x + 0.5, all.y > room.y + 0.5);
+        ui.data_mut(|data| data.insert_temp(id.with("scrolls"), beyond));
+        room.y
     })
     .inner
 }
