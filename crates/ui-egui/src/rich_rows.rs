@@ -64,6 +64,10 @@ impl RichRows<usize> for Rows {
     fn content(&self, at: usize) -> ContentHash {
         self.0[at].1
     }
+
+    fn position(&self, key: &usize) -> Option<usize> {
+        self.index_of(key)
+    }
 }
 
 /// The list in all the room of `ui`, in the app's look.

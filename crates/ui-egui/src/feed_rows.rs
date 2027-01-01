@@ -359,7 +359,7 @@ fn builder(blocks: &mut Blocks, text: &str, streaming: bool, shown: &Shown) {
             blocks.fixed(more.extent, more.part);
         } else {
             let most = (feed_view::PROSE_LINES * theme::BODY * LINE).round() + more.extent;
-            blocks.0.push(PlanBlock::Clamp { max_extent: most, more, blocks: words.into() });
+            blocks.0.push(PlanBlock::Clamp { max_extent: most, more, is_open: false, blocks: words.into() });
         }
     }));
 }
@@ -578,7 +578,7 @@ fn check_card(blocks: &mut Blocks, check: &CheckResult, shown: &Shown) {
         let size = Vec2::new(SHOT.x * 2.0 + space::MD, SHOT.y);
         let both = PlanBlock::Media { size, max: Vec2::INFINITY, part: part::SHOTS.into() };
         let none = FixedPart { extent: 0.0, part: part::SHOTS_CUT.into() };
-        blocks.0.push(PlanBlock::Clamp { max_extent: SHOT_MAX, more: none, blocks: vec![both].into() });
+        blocks.0.push(PlanBlock::Clamp { max_extent: SHOT_MAX, more: none, is_open: false, blocks: vec![both].into() });
     }));
 }
 
@@ -722,10 +722,7 @@ impl Blocks {
     /// Buttons side by side, by their words and whether they have an icon.
     fn buttons<'b>(&mut self, labels: impl IntoIterator<Item = (&'b str, bool)>, width: ButtonWidth<'_>) {
         let size = ControlSize::Medium;
-        let item = |(at, (label, icon)): (usize, (&str, bool))| {
-            let size = Vec2::new(width(label, icon, size), size.height());
-            FlowItem { size, part: part::BUTTON.at(at as u64) }
-        };
+        let item = |(at, (label, icon)): (usize, (&str, bool))| FlowItem::new(Vec2::new(width(label, icon, size), size.height()), part::BUTTON.at(at as u64));
         let items: Vec<_> = labels.into_iter().enumerate().map(item).collect();
         if !items.is_empty() {
             self.0.push(PlanBlock::Flow { items, gap: BETWEEN, line_gap: BETWEEN });
@@ -1085,6 +1082,10 @@ impl RichRows<RowKey> for Rows<'_> {
 
     fn content(&self, at: usize) -> ContentHash {
         self.rows.row(at).map_or_else(|| RowPlan::default().content_hash(), |row| row.content)
+    }
+
+    fn position(&self, key: &RowKey) -> Option<usize> {
+        self.index_of(key)
     }
 
     fn recipe(&self, at: usize) -> PlanRecipe {
