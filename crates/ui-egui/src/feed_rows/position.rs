@@ -182,6 +182,7 @@ impl Position {
     /// Brings a row to the top of the view, a little of what comes before over it: one the outline
     /// chose, or a question whose answer came.
     pub fn show_chosen(&mut self, key: RowKey) {
+        self.pressed = None;
         if self.chosen.as_ref().is_none_or(|chosen| chosen.key != key) {
             self.chosen = Some(Chosen { key, asked: false });
         }

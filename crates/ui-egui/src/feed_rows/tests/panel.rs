@@ -827,6 +827,21 @@ fn scrolling_lets_go_of_a_row_that_was_chosen() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A row that is chosen in the outline while one that was opened is still measured comes: the opened
+/// one is not put back to its place instead.
+#[test]
+fn a_choice_in_the_outline_lets_go_of_a_row_that_was_opened() {
+    let (mut panel, run, _) = with_heavy_run();
+    panel.press_run(&run);
+    panel.step();
+    assert!(panel.waits(), "its rows are still measured");
+    // The second turn's request.
+    let (root, id) = (panel.root(), panel.app().state.feed.id(14 + 1).expect("an item"));
+    panel.app().outline.goto = Some((root, id.clone()));
+    let there = panel.measured();
+    assert!(there.top(&RowKey::Item(id)).is_some_and(|top| top > 0.0 && top < 60.0), "{:?}", there.rows);
+}
+
 /// A frame at rest looks at no item of the conversation but the rows it draws, and asks for the
 /// pictures of the checks in view only; one more item costs as much in a long conversation as in a
 /// short one.
