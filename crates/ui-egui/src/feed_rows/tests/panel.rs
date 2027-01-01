@@ -530,14 +530,21 @@ fn heavy() -> FeedItem {
 /// A run of work with a [`heavy`] step, under what fills the rest of the view. With the key of the
 /// run's line, and of the message after the run.
 fn with_heavy_run() -> (Panel, RowKey, RowKey) {
+    with_run(vec![step("One"), heavy()])
+}
+
+/// [`with_heavy_run`], with a run of `work`.
+fn with_run(work: Vec<FeedItem>) -> (Panel, RowKey, RowKey) {
     let mut feed = mixed_feed(3);
-    let at = feed.len();
-    feed.extend([you("Go on"), step("One"), heavy(), said(&"A line of the answer, about the library.\n\n".repeat(8))]);
+    let (at, steps) = (feed.len(), work.len());
+    feed.extend([you("Go on")]);
+    feed.extend(work);
+    feed.extend([said(&"A line of the answer, about the library.\n\n".repeat(8))]);
     feed.extend(mixed_feed(3));
     let mut panel = Panel::new(Vec2::new(700.0, 600.0), true, feed);
     panel.rest();
     let first = panel.app().state.feed.id(at + 1).expect("an item");
-    let (run, after) = (RowKey::Run(first), panel.key(at + 3));
+    let (run, after) = (RowKey::Run(first), panel.key(at + 1 + steps));
     panel.talk.borrow_mut().position().show_chosen(run.clone());
     panel.rest();
     panel.wheel(60.0);
@@ -581,6 +588,21 @@ fn what_was_opened_stays_in_place_once_its_rows_are_measured() {
     let open = panel.measured();
     assert!(open.rows.iter().any(|row| row.2 > 600.0), "the long step is there: {:?}", open.rows);
     assert_eq!(open.top(&run), before.top(&run));
+}
+
+/// A run of many steps pushes its line so far up that it isn't drawn, past rows whose heights are
+/// not known yet: it comes back to its very place, not near it.
+#[test]
+fn a_run_of_many_steps_opens_in_its_very_place() {
+    let work = (0..150).map(|n| step(&format!("Step {n}: {}", "reading the files of the project ".repeat(1 + n % 9)))).collect();
+    let (mut panel, run, after) = with_run(work);
+    let before = panel.step();
+    assert!(before.top(&run).is_some_and(|top| top > 0.0) && before.top(&after).is_some(), "{:?}", before.rows);
+    panel.press_run(&run);
+    let open = panel.measured();
+    assert!(open.top(&after).is_none(), "it opened: {:?}", open.rows);
+    let off = open.top(&run).zip(before.top(&run)).map(|(now, then)| (now - then).abs());
+    assert!(off.is_some_and(|off| off < 0.5), "it is off by {off:?}");
 }
 
 /// The ways a person scrolls.

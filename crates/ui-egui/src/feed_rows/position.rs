@@ -100,13 +100,17 @@ pub struct Position {
     pressed: Option<Pressed>,
 }
 
+/// How many times a row is brought back to where it was pressed: each comes nearer, by the heights
+/// of the rows that were drawn on the way.
+const BACK_TRIES: u8 = 8;
+
 /// The row the person opened or folded.
 struct Pressed {
     key: RowKey,
     /// Where its top was.
     top: f32,
-    /// It was brought back near its place.
-    brought: bool,
+    /// How many times it may still be brought back.
+    tries: u8,
 }
 
 impl Default for Position {
@@ -217,7 +221,7 @@ impl Position {
             return;
         }
         // Folded from its end, with its start out of view, what comes after it stays instead.
-        self.pressed = top.filter(|top| opens || *top >= view_top).map(|top| Pressed { key, top, brought: false });
+        self.pressed = top.filter(|top| opens || *top >= view_top).map(|top| Pressed { key, top, tries: BACK_TRIES });
     }
 
     /// After the list was shown in `view`: whether it is to be drawn again on this frame, for the row
@@ -232,10 +236,12 @@ impl Position {
         // What opened may have pushed it far out of view, where it is not drawn.
         let list = self.list.list();
         let far = || list.index_of(&pressed.key).map(|at| view.top() + (list.extents().start(at) - list.offset()) as f32);
-        let went = row.or_else(far).map_or(0.0, |now| now - pressed.top);
-        if row.is_none() && !pressed.brought {
-            // It is brought near first, and to its very place when it is drawn there.
-            self.pressed = Some(Pressed { brought: true, ..pressed });
+        // Far down a conversation a place is not exact to the last digit.
+        let went = row.or_else(far).map(|now| now - pressed.top).filter(|went| went.abs() > 0.1).unwrap_or(0.0);
+        // Past rows whose heights are not known yet it is only brought near, and to its very place once
+        // those are drawn. At an end of the conversation there may be no room to bring it all the way.
+        if (row.is_none() || went != 0.0) && pressed.tries > 1 {
+            self.pressed = Some(Pressed { tries: pressed.tries - 1, ..pressed });
         }
         if went != 0.0 {
             self.list.list_mut().scroll_by(f64::from(went));
