@@ -2,10 +2,12 @@
 //! takes attachments.
 //!
 //! egui-winit answers the paste shortcut (Ctrl+V, Shift+Insert on Windows, a Paste key) and a
-//! menu's Paste with the clipboard's text, else with its picture as [`egui::Event::PasteImage`],
-//! which text boxes leave alone. Since egui 0.37 that is all it sends: the shortcut's press and its
-//! release both stay with egui-winit. Before, the release came through and no picture did, so one
-//! released with no press egui saw, and nothing pasted, is a paste of something that isn't text too.
+//! menu's Paste with one event: the clipboard's text, else its picture as
+//! [`egui::Event::PasteImage`], else, as with files copied in Explorer, an empty
+//! [`egui::Event::Paste`]. Text boxes leave the last two alone. Since egui 0.37 that is all it
+//! sends: the shortcut's press and its release both stay with egui-winit. Before, the release came
+//! through instead of the last two, so one released with no press egui saw, and nothing pasted, is a
+//! paste of something that isn't text too.
 //! The clipboard is then read on a worker ([`read_pictures`]): copied picture files are attached
 //! as they are, and a copied image is saved as a PNG first.
 
@@ -20,7 +22,7 @@ struct Watch {
     /// A paste key went down where egui saw it (typing a "v"), or egui-winit made it a copy or a
     /// cut (Ctrl+Insert): its release is no paste.
     down: bool,
-    /// The clipboard's text or picture was pasted since: the key's release is no paste of its own.
+    /// What the clipboard holds was pasted since: the key's release is no paste of its own.
     pasted: bool,
     /// Ctrl (Cmd on a Mac) was held since the last paste key came up: a V released after another
     /// program's shortcut (Win+V, the clipboard history) isn't a paste.
@@ -35,8 +37,9 @@ struct Watch {
 const PASTE_KEYS: [egui::Key; 3] = [egui::Key::V, egui::Key::Insert, egui::Key::Paste];
 
 /// What `events` mean, after `before`, with `held` the modifiers this pass: a paste of something
-/// other than text happened when egui-winit sent a picture, or when a paste key came up after its
-/// shortcut's modifier was held, without egui having seen the key go down or anything pasted.
+/// other than text happened when egui-winit sent a picture or an empty paste, or when a paste key came
+/// up after its shortcut's modifier was held, without egui having seen the key go down or anything
+/// pasted.
 fn step(before: Watch, events: &[egui::Event], held: egui::Modifiers) -> Watch {
     let mut w = Watch { wanted: false, ..before };
     w.command |= held.command;
@@ -46,7 +49,7 @@ fn step(before: Watch, events: &[egui::Event], held: egui::Modifiers) -> Watch {
         match e {
             egui::Event::Key { key, pressed: true, .. } if PASTE_KEYS.contains(key) => w.down = true,
             egui::Event::Copy | egui::Event::Cut => w.down = true,
-            egui::Event::Paste(_) => w.pasted = true,
+            egui::Event::Paste(text) => (w.wanted, w.pasted) = (w.wanted || text.is_empty(), true),
             egui::Event::PasteImage(_) => (w.wanted, w.pasted) = (true, true),
             egui::Event::Key { key, pressed: false, modifiers, .. } if PASTE_KEYS.contains(key) => {
                 let shortcut = match key {
@@ -196,17 +199,24 @@ mod tests {
         egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::RED)))
     }
 
+    /// What egui-winit sends where the clipboard has neither text nor a picture: for copied files.
+    fn files() -> egui::Event {
+        egui::Event::Paste(String::new())
+    }
+
     /// egui 0.37 sends no release after a shortcut it took, so nothing ends an earlier copy, cut or
-    /// text paste before the picture comes.
+    /// text paste before the picture, or the files, come.
     #[test]
     fn a_pasted_picture_counts_once_whatever_was_copied_or_pasted_before() {
         for before in [vec![], vec![egui::Event::Copy], vec![egui::Event::Cut], vec![egui::Event::Paste("hi".into())]] {
-            let earlier = step(Watch::default(), &before, egui::Modifiers::COMMAND);
-            assert!(!earlier.wanted, "{before:?}");
-            let pasted = step(earlier, &[picture()], egui::Modifiers::COMMAND);
-            assert!(pasted.wanted, "after {before:?}");
-            assert!(!step(pasted, &[], egui::Modifiers::COMMAND).wanted, "after {before:?}");
-            assert!(!step(pasted, &[key(false)], egui::Modifiers::COMMAND).wanted, "nor by a release, after {before:?}");
+            for paste in [picture(), files()] {
+                let earlier = step(Watch::default(), &before, egui::Modifiers::COMMAND);
+                assert!(!earlier.wanted, "{before:?}");
+                let pasted = step(earlier, std::slice::from_ref(&paste), egui::Modifiers::COMMAND);
+                assert!(pasted.wanted, "{paste:?} after {before:?}");
+                assert!(!step(pasted, &[], egui::Modifiers::COMMAND).wanted, "{paste:?} after {before:?}");
+                assert!(!step(pasted, &[key(false)], egui::Modifiers::COMMAND).wanted, "nor by a release, {paste:?} after {before:?}");
+            }
         }
     }
 
@@ -242,12 +252,12 @@ mod tests {
         )
     }
 
-    /// The window answers both the shortcut and the menu's Paste with the picture itself. It goes to
-    /// the box the person was in, if that one takes pictures.
+    /// The window answers both the shortcut and the menu's Paste with the picture itself, or with an
+    /// empty paste for copied files. It goes to the box the person was in, if that one takes pictures.
     #[test]
     fn a_picture_pasted_by_shortcut_or_right_click_goes_to_the_prompt_box_it_was_meant_for() {
         for (on, attach, pastes) in [("Ask for a change", true, 1), ("Ask for a change", false, 0), ("API key", true, 0)] {
-            for menu in [false, true] {
+            for (menu, paste) in [(false, picture()), (true, picture()), (false, files()), (true, files())] {
                 let mut h = prompt_box(attach);
                 h.run();
                 if menu {
@@ -260,9 +270,9 @@ mod tests {
                     h.get_by_label(on).focus();
                     h.run();
                 }
-                h.event(picture());
+                h.event(paste.clone());
                 h.run();
-                assert_eq!(h.state(), &(String::new(), pastes), "pasted in {on}, attach: {attach}, menu: {menu}");
+                assert_eq!(h.state(), &(String::new(), pastes), "{paste:?} in {on}, attach: {attach}, menu: {menu}");
             }
         }
     }
@@ -279,9 +289,11 @@ mod tests {
         h.event(egui::Event::Paste("words".into()));
         h.run();
         assert_eq!(h.state(), &(String::new(), 0));
-        h.event(picture());
-        h.run();
-        assert_eq!(h.state(), &(String::new(), 1));
+        for (nth, paste) in [(1, picture()), (2, files())] {
+            h.event(paste);
+            h.run();
+            assert_eq!(h.state(), &(String::new(), nth));
+        }
     }
 
     #[test]
