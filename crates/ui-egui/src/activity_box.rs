@@ -72,6 +72,17 @@ pub fn inline(ui: &mut Ui, run: &RebuildRun, id: Id) -> bool {
     popped
 }
 
+/// How high [`inline`] is at most: lines that wrap are only counted when drawn, so they get the
+/// whole height the person gave the box.
+pub(crate) fn inline_height(ui: &Ui, run: &RebuildRun, id: Id) -> f32 {
+    let look = Look::of(ui.ctx(), id);
+    let most = (ui.ctx().content_rect().height() * MOST_OF_WINDOW).max(LINE * FEWEST_LINES);
+    let height = look.height.clamp(LINE * FEWEST_LINES, most);
+    let lines = if look.wrap { height } else { height.min(run.activity_len() as f32 * LINE) };
+    let card = widgets::card(&Tokens::get(ui.ctx())).inner_margin(theme::pad::TIGHT);
+    lines + card.total_margin().sum().y + ui.spacing().item_spacing.y + GRIP
+}
+
 /// The lines in a scroll area `height` tall (or shorter when there are fewer, unless `fill`),
 /// kept at the bottom as lines arrive. Returns the height it took.
 fn lines(ui: &mut Ui, run: &RebuildRun, id: Id, wrap: bool, height: f32, fill: bool) -> f32 {

@@ -36,6 +36,11 @@ impl Asked {
         self.answer = Some(answer);
         self.reveal = true;
     }
+
+    /// Whether it is to be brought into view, which it is told once.
+    pub(crate) fn take_reveal(&mut self) -> bool {
+        std::mem::take(&mut self.reveal)
+    }
 }
 
 impl From<AskedQuestion> for Asked {

@@ -1,0 +1,165 @@
+//! Where a conversation is scrolled to, over craft-ui's list: it follows its end until the person
+//! goes elsewhere, and goes back with "Jump to latest"; a find match and a row chosen in the outline
+//! come into view; and each project's conversation is where it was left. The list itself keeps what
+//! is in view in its place as rows change height, come and go, and as the window is resized.
+
+use super::RowKey;
+use crate::feed_view::JUMP_AWAY;
+use crate::theme::space;
+use craft_behavior::{RevealAlign, SavedPosition};
+use craft_ui::contract::ShownRow;
+use craft_ui::list::RichListState;
+use egui::Rect;
+
+/// How far one press of an arrow key scrolls.
+pub const STEP: f32 = 48.0;
+/// The share of the view a page is.
+const PAGE: f32 = 0.9;
+
+/// A way the keyboard scrolls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scroll {
+    /// So many steps towards the end, or the start where it is less than zero.
+    Steps(f32),
+    Pages(f32),
+    Start,
+    End,
+}
+
+/// A row on its way into view.
+#[derive(Clone, Debug, PartialEq)]
+struct Chosen {
+    key: RowKey,
+    /// The list was told.
+    asked: bool,
+}
+
+/// Where the conversation is, and where it is going.
+pub struct Position {
+    list: RichListState<RowKey>,
+    chosen: Option<Chosen>,
+    /// The row the person opened or folded, and where its top was.
+    pressed: Option<(RowKey, f32)>,
+}
+
+impl Default for Position {
+    fn default() -> Self {
+        Position::at(None)
+    }
+}
+
+impl Position {
+    /// At `place`, where the conversation was left, or at its end.
+    pub fn at(place: Option<&SavedPosition<RowKey>>) -> Self {
+        let mut list = RichListState::at_end();
+        if let Some(place) = place {
+            list.restore(place);
+        }
+        Position { list, chosen: None, pressed: None }
+    }
+
+    /// Where it is, to come back to.
+    pub fn place(&self) -> Option<SavedPosition<RowKey>> {
+        self.list.position()
+    }
+
+    /// The list's own state, to show it with.
+    pub fn list(&mut self) -> &mut RichListState<RowKey> {
+        &mut self.list
+    }
+
+    /// What is added at the end is followed.
+    pub fn follows(&self) -> bool {
+        self.list.follows_end()
+    }
+
+    /// "Jump to latest".
+    pub fn jump_to_latest(&mut self) {
+        self.chosen = None;
+        self.list.follow_end();
+    }
+
+    /// So far from the end that "Jump to latest" is of use.
+    pub fn is_away(&self) -> bool {
+        let list = self.list.list();
+        list.total() - list.offset() - list.view() > list.view() * f64::from(JUMP_AWAY)
+    }
+
+    /// The keyboard scrolls the conversation as a whole.
+    pub fn scroll(&mut self, by: Scroll) {
+        self.chosen = None;
+        let list = self.list.list_mut();
+        match by {
+            Scroll::Steps(steps) => list.scroll_by(f64::from(steps * STEP)),
+            Scroll::Pages(pages) => list.scroll_by(f64::from(pages * PAGE) * list.view()),
+            Scroll::Start => list.scroll_by(-list.total()),
+            Scroll::End => self.list.follow_end(),
+        }
+    }
+
+    /// Brings the row of a find match into the middle of the view.
+    pub fn show_match(&mut self, key: RowKey) {
+        (self.chosen, self.pressed) = (None, None);
+        self.list.reveal(key, RevealAlign::Center);
+    }
+
+    /// Brings a row to the top of the view, a little of what comes before over it: one the outline
+    /// chose, or a question whose answer came.
+    pub fn show_chosen(&mut self, key: RowKey) {
+        if self.chosen.as_ref().is_none_or(|chosen| chosen.key != key) {
+            self.chosen = Some(Chosen { key, asked: false });
+        }
+    }
+
+    /// Before the list is shown, its rows brought up to date.
+    pub(super) fn begin(&mut self) {
+        if let Some(chosen) = self.chosen.as_mut().filter(|chosen| !chosen.asked) {
+            chosen.asked = true;
+            self.list.reveal(chosen.key.clone(), RevealAlign::Start);
+        }
+    }
+
+    /// After the list was shown in `view`: the chosen row, once it is there, and whether it is to be
+    /// drawn again on this frame, for what comes before it to show.
+    pub(super) fn arrived(&mut self, shown: &[ShownRow<RowKey>], view: Rect) -> Option<(RowKey, bool)> {
+        let chosen = self.chosen.take()?;
+        let Some(row) = shown.iter().find(|row| row.key == chosen.key).filter(|_| !self.list.is_waiting()) else {
+            self.chosen = Some(chosen);
+            return None;
+        };
+        let over = space::LG - (row.rect.top() - view.top());
+        let moves = over > 0.5 && self.list.list().offset() > 0.0;
+        if moves {
+            self.list.list_mut().scroll_by(f64::from(-over));
+        }
+        Some((chosen.key, moves))
+    }
+
+    /// The person opens or folds the row `key`, whose top was at `top` in `view`: it grows and
+    /// shrinks downwards. What opens does so where the end was followed too; what folds there goes
+    /// on following it.
+    pub(super) fn toggles(&mut self, key: RowKey, top: Option<f32>, opens: bool, view_top: f32) {
+        if opens {
+            self.list.list_mut().stop_following();
+        } else if self.follows() {
+            return;
+        }
+        // Folded from its end, with its start out of view, what comes after it stays instead.
+        self.pressed = top.filter(|top| opens || *top >= view_top).map(|top| (key, top));
+    }
+
+    /// After the list was shown: whether it is to be drawn again on this frame, for the row that was
+    /// pressed to be where it was. By itself the list holds the row that takes most of the view,
+    /// which may be one below it.
+    pub(super) fn holds(&mut self, shown: &[ShownRow<RowKey>]) -> bool {
+        if self.list.is_waiting() {
+            return false;
+        }
+        let Some((key, top)) = self.pressed.take() else { return false };
+        let went = shown.iter().find(|row| row.key == key).map_or(0.0, |row| row.rect.top() - top);
+        if went != 0.0 {
+            self.list.list_mut().scroll_by(f64::from(went));
+        }
+        went != 0.0
+    }
+}

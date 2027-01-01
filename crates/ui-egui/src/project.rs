@@ -3080,6 +3080,11 @@ fn draw_items(
     questions_up_to(app, ui, usize::MAX);
 }
 
+/// The requests of the project at `root` whose answers are being saved.
+pub(crate) fn answers_on_their_way(app: &CraftApp, root: &Path) -> Vec<String> {
+    app.conversation_jobs.answers.keys().filter(|(of, _)| of == root).map(|(_, id)| id.clone()).collect()
+}
+
 /// Keep which of the feed's items the keyboard is in, for "Star or unstar this message": the one
 /// holding the focused widget. Kept while the palette or a shortcut's second key is open over it;
 /// dropped once the keyboard is somewhere else.
@@ -3155,6 +3160,15 @@ pub(crate) fn drawn_heights(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, ite
     let room = FeedRoom { view: ui.clip_rect(), full: ui.available_width(), checks: &checks };
     draw_items(app, ui, ws, items, room, &mut Vec::new(), &mut false);
     app.feed_anchor.spans.iter().map(|span| span.span()).collect()
+}
+
+/// Draws the whole conversation in the width of `ui`, with the notes `waiting`: what
+/// `crate::feed_rows::conversation` is held against.
+#[cfg(test)]
+pub(crate) fn drawn_whole(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, waiting: &[Note]) {
+    let checks = crate::selecting::Column { open: 0.0, ticked: Default::default(), on: false };
+    let room = FeedRoom { view: ui.clip_rect(), full: ui.available_width(), checks: &checks };
+    feed(app, ui, ws, waiting, room);
 }
 
 /// Does what a press on the actions of the message `id` of `items` asks for.

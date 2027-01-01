@@ -1,6 +1,7 @@
 //! The rows' plans against what the page draws for the same feed, what a row's content and key hold
 //! on to, what a refresh costs, and a panel with a real conversation in craft-ui's `RichList`.
 
+use super::around::Around;
 use super::*;
 use crate::state::UserItem;
 use crate::theme::{ThemeKind, Tokens, craft_look};
@@ -15,6 +16,9 @@ use craft_ui::primitives::FontsMeasure;
 use craft_ui::style::{Corners, SurfaceKind};
 use egui::{Rect, Ui};
 use egui_kittest::Harness;
+
+/// The whole conversation with the app's controls.
+mod panel;
 
 // ---- conversations ------------------------------------------------------------------------------
 
@@ -173,7 +177,7 @@ impl Page {
             advanced: self.advanced,
             width: self.width,
             running: self.running,
-            breaks: &[],
+            asked: &[],
             in_region: &self.in_region,
             sending: &self.sending,
             retry: self.retry.clone(),
@@ -190,7 +194,7 @@ fn some_width(label: &str, icon: bool, size: ControlSize) -> f32 {
 
 fn refreshed(feed: &Feed, page: &Page) -> FeedRows {
     let mut rows = FeedRows::default();
-    rows.refresh(feed, &page.look(&some_width));
+    rows.refresh(feed, &page.look(&some_width), &Around::default());
     rows
 }
 
@@ -289,6 +293,7 @@ fn heights(feed: &Feed, page: Page, open: bool) -> Vec<(&'static str, f32, f32)>
                 let open = match key {
                     RowKey::Run(first) => egui::Id::unique(("feed-work", &ws.root, first)),
                     RowKey::Item(id) => egui::Id::unique(("feed-prose", &ws.root, id)).with("open"),
+                    _ => continue,
                 };
                 data.insert_temp(open, true);
             }
@@ -296,8 +301,8 @@ fn heights(feed: &Feed, page: Page, open: bool) -> Vec<(&'static str, f32, f32)>
         let was = project::drawn_heights(app, &mut column(ui, 0.0, width), &ws, &feed);
         let ctx_ui = &*ui;
         let button = |label: &str, icon: bool, size: ControlSize| button_width(ctx_ui, label, icon, size);
-        rows.refresh(&feed, &page.look(&button));
-        let plans = Rows { rows: &rows, feed: &feed, button: &button };
+        rows.refresh(&feed, &page.look(&button), &Around::default());
+        let plans = Rows { rows: &rows, feed: &feed, asked: &[], button: &button };
         let plans: Vec<_> = (0..plans.len()).map(|at| plans.plan(at)).collect();
         craft_look(ui, |ui| {
             let mut measure = FontsMeasure::of(ui);
@@ -375,13 +380,13 @@ fn content_is_of_the_item_and_how_it_is_shown() {
     assert_eq!(contents(&refreshed(&feed.clone(), &page)), before, "a copy of the feed");
     // Touched, but not changed.
     feed.iter_mut().for_each(drop);
-    rows.refresh(&feed, &page.look(&some_width));
+    rows.refresh(&feed, &page.look(&some_width), &Around::default());
     assert_eq!(contents(&rows), before);
 
     let of = |item: usize| RowKey::Item(feed.id(item).expect("an item"));
     let message = of(5);
     rows.toggle(&message);
-    rows.refresh(&feed, &page.look(&some_width));
+    rows.refresh(&feed, &page.look(&some_width), &Around::default());
     let toggled = contents(&rows);
     assert_eq!(before.iter().filter(|(key, content)| toggled[*key] != **content).map(|(key, _)| key).collect::<Vec<_>>(), [&message]);
     let simple = contents(&refreshed(&feed, &Page::new(false, 820.0)));
@@ -406,7 +411,7 @@ fn what_is_only_painted_is_not_in_a_rows_content() {
     }
     let page = Page::new(false, 820.0);
     let mut rows = FeedRows::default();
-    rows.refresh(&app.state.feed, &page.look(&some_width));
+    rows.refresh(&app.state.feed, &page.look(&some_width), &Around::default());
     let (before, revision) = (contents(&rows), rows.revision);
     assert!(before.len() > 5, "the conversation is there");
 
@@ -421,7 +426,7 @@ fn what_is_only_painted_is_not_in_a_rows_content() {
     assert!(app.selecting.is_some(), "messages are being selected");
     crate::find::open(&mut app, &ctx);
     assert!(app.state.keys.find.is_some(), "the find bar is open");
-    rows.refresh(&app.state.feed, &page.look(&some_width));
+    rows.refresh(&app.state.feed, &page.look(&some_width), &Around::default());
     assert_eq!(contents(&rows), before);
     assert_eq!(rows.revision, revision, "nothing was made again");
 }
@@ -473,14 +478,14 @@ fn keys_are_unique_and_stay_with_their_rows() {
 
     // More comes, and streams.
     feed.push(FeedItem::Agent { text: "Now".into(), streaming: true });
-    rows.refresh(&feed, &page.look(&some_width));
+    rows.refresh(&feed, &page.look(&some_width), &Around::default());
     let more = unique(&rows);
     assert!(more.starts_with(&before) && more.len() == before.len() + 1);
     let content = rows.rows.last().map(|row| row.content);
     if let Some(FeedItem::Agent { text, .. }) = feed.last_mut() {
         text.push_str(" the tags are in place.");
     }
-    rows.refresh(&feed, &page.look(&some_width));
+    rows.refresh(&feed, &page.look(&some_width), &Around::default());
     assert_eq!(unique(&rows), more);
     assert_ne!(rows.rows.last().map(|row| row.content), content);
 
@@ -489,26 +494,26 @@ fn keys_are_unique_and_stay_with_their_rows() {
     let line = rows.rows[run].key.clone();
     let inside = rows.rows[run].items.len();
     rows.toggle(&line);
-    rows.refresh(&feed, &page.look(&some_width));
+    rows.refresh(&feed, &page.look(&some_width), &Around::default());
     let open = unique(&rows);
     assert_eq!(open.len(), more.len() + inside);
     assert!(open.starts_with(&more[..=run]) && open.ends_with(&more[run + 1..]));
     rows.toggle(&line);
-    rows.refresh(&feed, &page.look(&some_width));
+    rows.refresh(&feed, &page.look(&some_width), &Around::default());
     assert_eq!(unique(&rows), more);
 
     // Work shows as it happens and folds once words follow; its items had these keys all along.
     page.running = true;
     feed.extend([step("One"), tools(&["bash"], true), step("Two")]);
-    rows.refresh(&feed, &page.look(&some_width));
+    rows.refresh(&feed, &page.look(&some_width), &Around::default());
     let live = unique(&rows);
     assert_eq!(live.len(), more.len() + 3);
     feed.push(said("Done."));
-    rows.refresh(&feed, &page.look(&some_width));
+    rows.refresh(&feed, &page.look(&some_width), &Around::default());
     let folded = unique(&rows);
     assert_eq!(folded.len(), more.len() + 2);
     rows.toggle(&folded[more.len()]);
-    rows.refresh(&feed, &page.look(&some_width));
+    rows.refresh(&feed, &page.look(&some_width), &Around::default());
     assert_eq!(unique(&rows)[more.len() + 1..][..3], live[more.len()..]);
 }
 
@@ -520,7 +525,7 @@ fn a_refresh_after_each_change_comes_to_the_same_rows() {
         let mut feed = Feed::new();
         let mut rows = FeedRows::default();
         let mut same = |feed: &Feed, what: &str| {
-            rows.refresh(feed, &page.look(&some_width));
+            rows.refresh(feed, &page.look(&some_width), &Around::default());
             let all = refreshed(feed, &page);
             let of = |rows: &FeedRows| rows.rows.iter().map(|row| (row.key.clone(), row.items.clone(), row.content, row.named)).collect::<Vec<_>>();
             assert_eq!(of(&rows), of(&all), "advanced {advanced}: {what}");
@@ -555,14 +560,14 @@ fn a_change_costs_the_same_in_a_long_conversation() {
         let mut rows = refreshed(&feed, &page);
         let items = feed.len();
         assert!(counts::of(&counts::READ, || drop(refreshed(&feed, &page))) == items, "each item is read once");
-        assert_eq!(counts::of(&counts::READ, || rows.refresh(&feed, &page.look(&some_width))), 0, "nothing changed");
+        assert_eq!(counts::of(&counts::READ, || rows.refresh(&feed, &page.look(&some_width), &Around::default())), 0, "nothing changed");
         feed.push(FeedItem::Agent { text: "The library".into(), streaming: true });
-        let came = counts::of(&counts::READ, || rows.refresh(&feed, &page.look(&some_width)));
+        let came = counts::of(&counts::READ, || rows.refresh(&feed, &page.look(&some_width), &Around::default()));
         if let Some(FeedItem::Agent { text, .. }) = feed.last_mut() {
             text.push_str(" is in place.");
         }
-        let grew = counts::of(&counts::READ, || rows.refresh(&feed, &page.look(&some_width)));
-        let source = Rows { rows: &rows, feed: &feed, button: &some_width };
+        let grew = counts::of(&counts::READ, || rows.refresh(&feed, &page.look(&some_width), &Around::default()));
+        let source = Rows { rows: &rows, feed: &feed, asked: &[], button: &some_width };
         let last = source.len() - 1;
         let key = source.key(last);
         let looked = counts::of(&counts::KEYS, || assert_eq!(source.index_of(&key), Some(last)));
@@ -580,7 +585,7 @@ fn a_message_is_parsed_once_and_few_plans_are_kept() {
     let feed = mixed_feed(400);
     let page = Page::new(false, 820.0);
     let rows = refreshed(&feed, &page);
-    let source = Rows { rows: &rows, feed: &feed, button: &some_width };
+    let source = Rows { rows: &rows, feed: &feed, asked: &[], button: &some_width };
     let near = 0..40;
     let read = |count| counts::of(count, || near.clone().for_each(|at| drop(source.plan(at))));
     assert!(read(&counts::PARSED) > 0);
@@ -597,8 +602,8 @@ fn a_message_is_parsed_once_and_few_plans_are_kept() {
 fn show(ui: &mut Ui, state: &mut RichListState<RowKey>, rows: &mut FeedRows, feed: &Feed, page: &Page) {
     let ctx_ui = ui.new_child(egui::UiBuilder::new());
     let button = |label: &str, icon: bool, size: ControlSize| button_width(&ctx_ui, label, icon, size);
-    rows.refresh(feed, &page.look(&button));
-    let source = Rows { rows, feed, button: &button };
+    rows.refresh(feed, &page.look(&button), &Around::default());
+    let source = Rows { rows, feed, asked: &[], button: &button };
     craft_look(ui, |ui| {
         let _ = RichList::new(tr("Messages"), state)
             .show_rows(ui, &source, |_, row| dress(row).slots(|ui, slot| ui.draw().surface(slot.rect, SurfaceKind::Frame, Corners::All)));

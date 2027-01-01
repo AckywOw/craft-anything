@@ -1,0 +1,724 @@
+//! A conversation with the app's controls in the rows, on its own in a window: a scripted session
+//! whose every frame is checked for rows that move by themselves, where the conversation is scrolled
+//! to, what each control does, and how the rows compare with the page's own drawing.
+
+use super::*;
+use crate::feed_rows::conversation::{Conversation, fits};
+use crate::feed_rows::position::Scroll;
+use crate::just_ask;
+use craft_anything_ai::rebuild::{Note, RunSet, StandIns};
+use craft_anything_engine::workspace::{PageLikeness, Status, TargetRef};
+use craft_behavior::testing::{moved_rows, painted_rows};
+use egui_kittest::kittest::Queryable;
+use std::cell::Cell;
+use std::rc::Rc;
+
+type Draw = Box<dyn FnMut(&mut CraftApp, &mut Ui)>;
+
+/// What one frame showed: each row's top from the view's, and its height.
+#[derive(Clone, Default)]
+struct Frame {
+    rows: Vec<(RowKey, f64, f32)>,
+}
+
+impl Frame {
+    fn top(&self, key: &RowKey) -> Option<f64> {
+        self.rows.iter().find(|row| row.0 == *key).map(|row| row.1)
+    }
+}
+
+/// A conversation alone in a window.
+struct Panel {
+    h: Harness<'static, Bench<Draw>>,
+    talk: Rc<RefCell<Conversation>>,
+    /// The room it has in the window.
+    size: Rc<Cell<Vec2>>,
+    waiting: Rc<RefCell<Vec<Note>>>,
+    frame: Rc<RefCell<Frame>>,
+    _folder: tempfile::TempDir,
+}
+
+fn project(name: &str) -> (tempfile::TempDir, Workspace) {
+    let d = tempfile::tempdir().expect("a folder");
+    let mut ws = Workspace::create(d.path(), name, "A notes app", TargetRef::None).expect("a project");
+    ws.manifest.status = Status::Ready;
+    (d, ws)
+}
+
+impl Panel {
+    fn new(size: Vec2, advanced: bool, feed: Feed) -> Panel {
+        let (folder, ws) = project("Notes");
+        let talk = Rc::new(RefCell::new(Conversation::default()));
+        let (room, waiting, frame) = (Rc::new(Cell::new(size)), Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Frame::default())));
+        let draw: Draw = {
+            let (talk, room, waiting, frame) = (Rc::clone(&talk), Rc::clone(&room), Rc::clone(&waiting), Rc::clone(&frame));
+            let mut first = Some((ws, feed));
+            Box::new(move |app, ui| {
+                if let Some((ws, feed)) = first.take() {
+                    (app.workspace, app.state.feed) = (Some(ws), feed);
+                }
+                let Some(ws) = app.workspace.clone() else { return };
+                let ctx = ui.ctx().clone();
+                ui.painter().rect_filled(ctx.content_rect(), 0.0, Tokens::get(&ctx).canvas);
+                crate::find::update(app);
+                let view = Rect::from_min_size(egui::pos2(0.0, 0.0), room.get());
+                let notes = waiting.borrow().clone();
+                let mut talk = talk.borrow_mut();
+                talk.show(app, &mut ui.new_child(egui::UiBuilder::new().max_rect(view)), &ws, &notes);
+                let rows = talk.shown().iter().map(|row| (row.key.clone(), f64::from(row.rect.top() - view.top()), row.rect.height())).collect();
+                *frame.borrow_mut() = Frame { rows };
+            })
+        };
+        let h = bench(size, ThemeKind::Studio, advanced, draw);
+        Panel { h, talk, size: room, waiting, frame, _folder: folder }
+    }
+
+    fn app(&mut self) -> &mut CraftApp {
+        &mut self.h.state_mut().app
+    }
+
+    fn root(&mut self) -> std::path::PathBuf {
+        self.app().workspace.as_ref().map(|ws| ws.root.clone()).expect("a project")
+    }
+
+    fn step(&mut self) -> Frame {
+        self.h.step();
+        self.frame.borrow().clone()
+    }
+
+    /// Steps until what eases has come to rest.
+    fn rest(&mut self) -> Frame {
+        for _ in 0..40 {
+            self.h.step();
+        }
+        self.step()
+    }
+
+    fn key(&mut self, at: usize) -> RowKey {
+        RowKey::Item(self.app().state.feed.id(at).expect("an item"))
+    }
+
+    fn at_end(&self) -> bool {
+        self.talk.borrow_mut().position().list().is_at_end()
+    }
+
+    fn wheel(&mut self, points: f32) {
+        let middle = (self.size.get() / 2.0).to_pos2();
+        self.h.event(egui::Event::PointerMoved(middle));
+        self.h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, points),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+
+    fn click(&mut self, label: &str) {
+        let at = self.h.get_all_by_label(label).next().expect("the control").rect().center();
+        self.press_at(at);
+    }
+
+    fn press_at(&mut self, at: egui::Pos2) {
+        self.h.event(egui::Event::PointerMoved(at));
+        self.h.step();
+        for pressed in [true, false] {
+            self.h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            self.h.step();
+        }
+    }
+
+    fn find(&mut self, words: &str) {
+        let ctx = self.h.ctx.clone();
+        crate::find::open(self.app(), &ctx);
+        self.app().state.keys.find.as_mut().expect("the find bar").query = words.into();
+    }
+
+    fn says(&mut self, more: &str) {
+        match self.app().state.feed.last_mut() {
+            Some(FeedItem::Agent { text, streaming: true }) => text.push_str(more),
+            _ => self.app().state.feed.push(FeedItem::Agent { text: more.into(), streaming: true }),
+        }
+    }
+}
+
+/// The rows that moved between two frames though the person did nothing to them.
+fn moved(before: &Frame, after: &Frame, height: f32) -> Vec<RowKey> {
+    let rows = |frame: &Frame| painted_rows(0, frame.rows.iter().cloned());
+    moved_rows(&rows(before), &rows(after), 0.0..f64::from(height))
+}
+
+/// How far the rows in both frames went, where all went as far.
+fn shift(before: &Frame, after: &Frame) -> Option<f64> {
+    let by: Vec<f64> = before.rows.iter().filter_map(|row| after.top(&row.0).map(|top| top - row.1)).collect();
+    let first = *by.first()?;
+    by.iter().all(|by| (by - first).abs() < 0.01).then_some(first)
+}
+
+// ---- a session -----------------------------------------------------------------------------------
+
+/// A person reads back while an answer comes in, a question arrives, work is opened and folded, a
+/// word is found and the window is resized. On every frame the rows are where they were, but for
+/// what the person just did and below a row whose own content changed.
+#[test]
+fn no_row_moves_by_itself_through_a_session() {
+    let size = Vec2::new(760.0, 620.0);
+    let mut panel = Panel::new(size, true, mixed_feed(12));
+    let mut wrong: Vec<String> = Vec::new();
+    let last = panel.rest();
+    assert!(panel.at_end() && last.rows.len() > 3, "it opens at its end");
+
+    // An answer comes in at the end, which is followed: the rows go up together.
+    let mut before = last;
+    for n in 0..20 {
+        panel.says(&format!("Line {n} of the answer, about the library and its strings.\n\n"));
+        let now = panel.step();
+        let end = now.rows.last().map_or(0.0, |row| row.1 + f64::from(row.2));
+        if !panel.at_end() || (end - f64::from(size.y)).abs() > 1.0 {
+            wrong.push(format!("following, piece {n}: the end is at {end}"));
+        }
+        // All but the answer itself, which grows downwards.
+        if shift(&before, &now).is_none_or(|by| by > 0.01) {
+            wrong.push(format!("following, piece {n}: the rows went different ways"));
+        }
+        before = now;
+    }
+
+    // The person scrolls up while it goes on.
+    panel.wheel(900.0);
+    for n in 0..40 {
+        panel.says("more words ");
+        let now = panel.step();
+        if shift(&before, &now).is_none_or(|by| by < -0.01) {
+            wrong.push(format!("scrolling up, frame {n}: the rows went different ways"));
+        }
+        before = now;
+    }
+    assert!(!panel.at_end(), "no longer at the end");
+    for n in 0..20 {
+        panel.says(&format!("And line {n}.\n\n"));
+        let now = panel.step();
+        // The answer may be in view, and grows downwards.
+        let moves = moved(&before, &now, size.y);
+        if !moves.is_empty() || shift(&before, &now) != Some(0.0) {
+            wrong.push(format!("reading back, piece {n}: {moves:?}, {:?}", shift(&before, &now)));
+        }
+        before = now;
+    }
+
+    // A question arrives, and what came before it is done.
+    if let Some(FeedItem::Agent { streaming, .. }) = panel.app().state.feed.last_mut() {
+        *streaming = false;
+    }
+    panel.app().state.feed.push(asked(request("new", RequestKind::Question, "If it's yours, I can keep the original wording."), None));
+    for n in 0..10 {
+        let now = panel.step();
+        if shift(&before, &now) != Some(0.0) {
+            wrong.push(format!("a question arrives, frame {n}: {:?}", moved(&before, &now, size.y)));
+        }
+        before = now;
+    }
+
+    // A run of work opens and folds under its line.
+    let line = loop {
+        let fits = |row: &&(RowKey, f64, f32)| matches!(row.0, RowKey::Run(_)) && row.1 > 40.0 && row.1 < 300.0;
+        if let Some(row) = before.rows.iter().find(fits) {
+            break row.clone();
+        }
+        panel.wheel(200.0);
+        before = panel.rest();
+    };
+    let list = |panel: &Panel| panel.talk.borrow().shown().iter().find(|row| row.key == line.0).map(|row| row.rect);
+    for what in ["opens", "folds"] {
+        let rows = before.rows.len();
+        let rect = list(&panel).expect("the run's line");
+        // On its facts, clear of the name of the builder over them.
+        panel.press_at(egui::pos2(rect.left() + 40.0, rect.bottom() - chat::MESSAGE_GAP - BETWEEN - 8.0));
+        for n in 0..20 {
+            let now = panel.step();
+            // On the first of these its steps come or go under it, and what follows makes room;
+            // what is over it, and its line, stay. After that nothing moves.
+            let over = |frame: &Frame| frame.rows.iter().filter(|row| row.1 <= line.1 && row.1 + f64::from(row.2) > 0.0).cloned().collect::<Vec<_>>();
+            if over(&now) != over(&before) || (n > 0 && now.rows != before.rows) {
+                wrong.push(format!("a run {what}, frame {n}: its line went from {:?} to {:?}", before.top(&line.0), now.top(&line.0)));
+            }
+            if n == 0 {
+                assert!(now.rows.len() != rows || now.rows.iter().map(|row| &row.0).ne(before.rows.iter().map(|row| &row.0)), "the run {what}");
+            }
+            before = now;
+        }
+    }
+
+    // A word is found far up: its row comes into the middle of the view, and stays.
+    panel.find("Request 2.");
+    panel.rest();
+    let found = panel.key(2 * 14 + 1);
+    let mut before = panel.step();
+    let row = before.rows.iter().find(|row| row.0 == found).cloned().expect("the match is in view");
+    let middle = row.1 + f64::from(row.2) / 2.0;
+    assert!((middle - f64::from(size.y) / 2.0).abs() < f64::from(row.2).max(40.0), "about the middle: {middle}");
+    for n in 0..20 {
+        let now = panel.step();
+        if now.rows != before.rows {
+            wrong.push(format!("after the jump, frame {n}: {:?}", moved(&before, &now, size.y)));
+        }
+        before = now;
+    }
+
+    // The window gets narrower and as wide as it was, a step a frame.
+    let wide = before;
+    let widths = (1..=20).map(|n| 760.0 - 15.0 * n as f32).chain((0..=19).rev().map(|n| 760.0 - 15.0 * n as f32));
+    for width in widths {
+        panel.size.set(Vec2::new(width, size.y));
+        let now = panel.step();
+        let moves = moved(&wide, &now, size.y);
+        if !moves.is_empty() {
+            wrong.push(format!("resizing, {width} wide: {moves:?}"));
+        }
+    }
+    let back = panel.rest();
+    if back.rows != wide.rows {
+        wrong.push(format!("as wide as before: {:?}", moved(&wide, &back, size.y)));
+    }
+    assert!(wrong.is_empty(), "{} frames:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+// ---- where it is ---------------------------------------------------------------------------------
+
+/// What is added at the end is followed until the person scrolls away; "Jump to latest" shows then,
+/// goes back, and gives the keyboard to the prompt box where it was pressed with it.
+#[test]
+fn the_end_is_followed_until_the_person_scrolls_away_and_again_after_the_jump() {
+    let size = Vec2::new(700.0, 500.0);
+    let mut panel = Panel::new(size, false, mixed_feed(8));
+    panel.rest();
+    assert!(panel.h.query_by_label("Jump to latest").is_none(), "at the end there is nothing to jump to");
+    panel.wheel(1500.0);
+    let there = panel.rest();
+    panel.app().state.feed.push(said("Something new."));
+    assert!(panel.rest().rows == there.rows && !panel.at_end(), "the person's place wins");
+    let jump = panel.h.get_by_label("Jump to latest");
+    jump.focus();
+    panel.h.step();
+    panel.h.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+    panel.rest();
+    assert!(panel.at_end() && panel.h.query_by_label("Jump to latest").is_none());
+    panel.app().state.feed.push(said("And more."));
+    let now = panel.rest();
+    let newest = panel.app().state.feed.len() - 1;
+    let newest = panel.key(newest);
+    assert!(panel.at_end() && now.top(&newest).is_some(), "followed again");
+}
+
+/// The keyboard scrolls by steps, pages and to both ends.
+#[test]
+fn the_keyboard_scrolls_by_steps_pages_and_to_both_ends() {
+    let mut panel = Panel::new(Vec2::new(700.0, 500.0), false, mixed_feed(8));
+    let end = panel.rest();
+    let ctx = panel.h.ctx.clone();
+    let by = |panel: &mut Panel, by| {
+        panel.talk.borrow_mut().scroll(&ctx, by);
+        panel.rest()
+    };
+    let up = by(&mut panel, Scroll::Steps(-1.0));
+    let step = shift(&end, &up).expect("rows in both");
+    let page = shift(&up, &by(&mut panel, Scroll::Pages(-0.5))).expect("rows in both");
+    assert!(step > 10.0 && page > step * 2.0, "a step {step}, half a page {page}");
+    let start = by(&mut panel, Scroll::Start);
+    let first = start.rows.first().cloned().expect("a row");
+    assert!(first.1 == 0.0 && panel.talk.borrow().rows().places.get(&first.0) == Some(&0), "the start: {first:?}");
+    by(&mut panel, Scroll::End);
+    assert!(panel.at_end());
+}
+
+/// Find goes to matches in folded work and past the cut of a long message, which it opens, and on to
+/// the next and back.
+#[test]
+fn find_opens_what_hides_a_match_and_goes_to_the_next_and_back() {
+    let mut feed = mixed_feed(6);
+    feed.insert(3, step("Sorting the walrus notes"));
+    feed.insert(40, said(&format!("{}The walrus is at the end.", "A line of the answer.\n\n".repeat(60))));
+    let mut panel = Panel::new(Vec2::new(700.0, 500.0), false, feed);
+    panel.rest();
+    let (folded, long) = (panel.key(3), panel.key(40));
+    panel.find("walrus");
+    let shown = panel.rest();
+    assert!(shown.top(&folded).is_some_and(|top| (0.0..500.0).contains(&top)), "the step in the closed run");
+    let step = |panel: &mut Panel, forward| {
+        crate::find::step(panel.app().state.keys.find.as_mut().expect("the find bar"), forward);
+        panel.rest()
+    };
+    let shown = step(&mut panel, true);
+    assert!(shown.top(&long).is_some() && panel.talk.borrow().rows().is_toggled(&long), "the long message is whole");
+    let shown = step(&mut panel, false);
+    assert!(shown.top(&folded).is_some_and(|top| (0.0..500.0).contains(&top)), "and back");
+}
+
+/// A row chosen in the outline comes to the top of the view, a little of what is before it over it,
+/// with the keyboard on it.
+#[test]
+fn a_row_chosen_in_the_outline_comes_to_the_top_with_the_keyboard() {
+    let mut panel = Panel::new(Vec2::new(700.0, 500.0), true, mixed_feed(8));
+    panel.rest();
+    let root = panel.root();
+    // A message, and work whose line is what shows.
+    for (at, is_run) in [(2 * 14 + 1, false), (4 * 14 + 2, true)] {
+        let id = panel.app().state.feed.id(at).expect("an item");
+        panel.app().outline.goto = Some((root.clone(), id.clone()));
+        let shown = panel.rest();
+        let (key, place) = if is_run {
+            let key = panel.talk.borrow().rows().row_of(at).expect("the run's line");
+            let RowKey::Run(first) = &key else { panic!("{key:?} is no run") };
+            let place = egui::Id::unique(("feed-work", &root, first));
+            (key, place)
+        } else {
+            (RowKey::Item(id.clone()), project::item_anchor(&root, &id))
+        };
+        let top = shown.top(&key).expect("in view");
+        assert!(top > 0.0 && top < 60.0, "{key:?} at {top}");
+        assert_eq!(panel.h.ctx.memory(|m| m.focused()), Some(place), "{key:?}");
+        assert!(!panel.at_end());
+    }
+}
+
+/// Each project's conversation is where it was left, with what was opened in it, when another was
+/// open in between.
+#[test]
+fn a_conversation_is_where_it_was_left_when_its_project_comes_back() {
+    let mut panel = Panel::new(Vec2::new(700.0, 500.0), true, mixed_feed(8));
+    panel.rest();
+    panel.find("Step 3:");
+    panel.rest();
+    panel.app().state.keys.find = None;
+    let there = panel.rest();
+    assert!(!panel.at_end());
+    let (_folder, other) = project("Other");
+    let first = (panel.app().workspace.replace(other), std::mem::replace(&mut panel.app().state.feed, mixed_feed(5)));
+    panel.rest();
+    assert!(panel.at_end(), "another project's opens at its end");
+    (panel.app().workspace, panel.app().state.feed) = first;
+    let back = panel.rest();
+    assert!(back.rows == there.rows, "{:?}", moved(&there, &back, 500.0));
+}
+
+/// At its end, the conversation stays there as its room changes; a short one stays at the top.
+#[test]
+fn a_change_of_size_keeps_the_end_and_a_short_conversation_in_place() {
+    let mut panel = Panel::new(Vec2::new(760.0, 300.0), false, mixed_feed(6));
+    panel.rest();
+    for width in [700.0, 500.0, 420.0, 640.0, 760.0] {
+        panel.size.set(Vec2::new(width, 300.0));
+        let now = panel.step();
+        let end = now.rows.last().map_or(0.0, |row| row.1 + f64::from(row.2));
+        assert!(panel.at_end() && (end - 300.0).abs() < 1.0, "{width} wide: the end is at {end}");
+        // What is drawn beside the rows goes by this.
+        assert!(panel.talk.borrow().shown().iter().all(|row| row.rect.width() == width), "the rows take the whole width");
+    }
+    let mut short = Panel::new(Vec2::new(760.0, 600.0), false, vec![you("Make it blue"), said("Done.")].into());
+    let top = short.rest().rows.first().map(|row| row.1);
+    for width in [500.0, 760.0] {
+        short.size.set(Vec2::new(width, 600.0));
+        assert_eq!(short.step().rows.first().map(|row| row.1), top);
+    }
+}
+
+/// The checkboxes come and go beside the rows, which stay where they are or follow the end.
+#[test]
+fn the_rows_keep_their_place_as_the_checkboxes_come_and_go() {
+    for follows in [true, false] {
+        let mut panel = Panel::new(Vec2::new(700.0, 500.0), false, mixed_feed(8));
+        panel.rest();
+        if !follows {
+            panel.wheel(1200.0);
+        }
+        let before = panel.rest();
+        let ctx = panel.h.ctx.clone();
+        for on in [true, false] {
+            crate::selecting::toggle(panel.app(), &ctx);
+            assert_eq!(panel.app().selecting.is_some(), on);
+            for _ in 0..30 {
+                let now = panel.step();
+                if follows {
+                    assert!(panel.at_end());
+                } else {
+                    assert_eq!(moved(&before, &now, 500.0), [], "selecting {on}");
+                }
+            }
+        }
+        assert!(panel.rest().rows == before.rows);
+    }
+}
+
+/// Opening something at the followed end opens it downwards; what comes after doesn't take the
+/// person away from it. Folding goes on following.
+#[test]
+fn opening_at_the_end_shows_what_opened_and_folding_goes_on_following() {
+    let mut feed = mixed_feed(5);
+    feed.push(said("Done for now."));
+    feed.extend([step("One"), tools(&["bash", "write"], true), step("Two"), tools(&["bash"], true), step("Three"), step("Four"), step("Five")]);
+    let mut panel = Panel::new(Vec2::new(700.0, 400.0), true, feed);
+    let before = panel.rest();
+    let line = before.rows.last().cloned().expect("the last row");
+    assert!(matches!(line.0, RowKey::Run(_)), "{line:?}");
+    let press = |panel: &mut Panel| {
+        let rect = panel.talk.borrow().shown().iter().find(|row| row.key == line.0).map(|row| row.rect).expect("the line");
+        panel.press_at(egui::pos2(rect.left() + 40.0, rect.bottom() - chat::MESSAGE_GAP - BETWEEN - 8.0));
+        panel.rest()
+    };
+    let open = press(&mut panel);
+    assert!(open.top(&line.0) == Some(line.1) && !panel.at_end(), "its line is where it was: {:?}", open.top(&line.0));
+    press(&mut panel);
+    assert!(panel.at_end());
+}
+
+/// A long message whose start is over the view opens and folds from its button: what the person was
+/// reading stays.
+#[test]
+fn a_long_message_opens_and_folds_from_where_it_is_read() {
+    let mut feed = mixed_feed(4);
+    feed.push(said(&"A line of the answer, about the library.\n\n".repeat(60)));
+    feed.extend(mixed_feed(1));
+    let at = 4 * 14;
+    let mut panel = Panel::new(Vec2::new(700.0, 400.0), false, feed);
+    panel.rest();
+    let long = panel.key(at);
+    panel.talk.borrow_mut().position().show_chosen(long.clone());
+    panel.rest();
+    panel.wheel(-260.0);
+    let before = panel.rest();
+    assert!(before.top(&long).is_some_and(|top| top < -100.0), "{:?}", before.top(&long));
+    panel.click("Show more");
+    let open = panel.rest();
+    assert_eq!(open.top(&long), before.top(&long), "whole, its words are where they were");
+}
+
+// ---- what the controls do ------------------------------------------------------------------------
+
+fn check_with_pages() -> FeedItem {
+    let page = |name: &str, dir: &str| PageLikeness { name: name.into(), dir: dir.into(), similarity: 80.0 };
+    FeedItem::Check(CheckResult { pages: vec![page("start page", ""), page("/about", "routes/about")], ..check(Some(80.0)) })
+}
+
+/// Each control in a row does what it does on the page.
+#[test]
+fn the_controls_in_the_rows_do_what_they_do_on_the_page() {
+    let size = Vec2::new(900.0, 2400.0);
+    let runs = StandIns::new();
+    let failed = FeedItem::Error {
+        message: "The builder stopped.".into(),
+        remediation: Some("Run `claude auth login` in a terminal, then try again.".into()),
+        log: Some("log.txt".into()),
+    };
+    let feed = vec![you("Make a notes app"), said(REPLY), check_with_pages(), asked(request("q", RequestKind::Question, ""), None), said("Well."), failed];
+    let mut panel = Panel::new(size, false, feed.into());
+    let root = panel.root();
+    panel.rest();
+    let copied = |panel: &Panel| {
+        let copy = |command: &egui::OutputCommand| if let egui::OutputCommand::CopyText(text) = command { Some(text.clone()) } else { None };
+        panel.h.output().platform_output.commands.iter().find_map(copy)
+    };
+
+    // A page of the check, whose pictures show from then on.
+    let FeedItem::Check(both) = check_with_pages() else { return };
+    let page = panel.h.get_all_by_label_contains("/about").last().expect("the page's line").rect().center();
+    panel.press_at(page);
+    assert_eq!(project::picked_page(&panel.h.ctx, &both), 1);
+    // What the original met folds open.
+    let extent = |panel: &mut Panel, at: usize| {
+        let key = panel.key(at);
+        panel.rest().rows.iter().find(|row| row.0 == key).map(|row| row.2)
+    };
+    let closed = extent(&mut panel, 2);
+    let met = panel.h.get_all_by_label("Show the ones that are met").next().expect("its line").rect().center();
+    panel.press_at(met);
+    assert!(extent(&mut panel, 2) > closed, "the plan is higher, not only what is drawn");
+    // The command that helps.
+    panel.click("Copy the command");
+    assert_eq!(copied(&panel).as_deref(), Some("claude auth login"));
+    // A message's own actions, which show under the pointer.
+    let reply = panel.key(1);
+    let rect = panel.talk.borrow().shown().iter().find(|row| row.key == reply).map(|row| row.rect).expect("the reply");
+    panel.h.event(egui::Event::PointerMoved(rect.center()));
+    panel.rest();
+    let star = panel.h.get_all_by_label("Star").map(|node| node.rect()).find(|star| rect.contains_rect(*star)).expect("the reply's star");
+    panel.press_at(star.center());
+    let RowKey::Item(id) = &reply else { return };
+    let number = id.number().expect("kept");
+    assert!(crate::stars::of(panel.app(), &root).contains(&number));
+    // The question is answered by its button.
+    panel.click("Sync");
+    let sent = |panel: &mut Panel| {
+        let root = panel.root();
+        let app = panel.app();
+        !project::answers_on_their_way(app, &root).is_empty() || app.state.feed.iter().any(|item| matches!(item, FeedItem::Ask { answer: Some(_), .. }))
+    };
+    assert!(sent(&mut panel) || !panel.app().state.toasts.is_empty(), "the answer went to the request");
+    // A failure can be tried again: a run starts.
+    let mut panel = Panel::new(size, false, failed_feed());
+    let root = panel.root();
+    panel.app().runs = RunSet::new(1).with_starter(runs.starter());
+    with_builder(panel.app());
+    // A message says the same words.
+    let retry = panel.h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Try again").next().expect("the button").rect().center();
+    panel.press_at(retry);
+    assert_eq!(runs.started(), std::slice::from_ref(&root));
+    panel.rest();
+    panel.app().runs.stop_all();
+}
+
+/// A builder that can be started, for a [`StandIns`].
+fn with_builder(app: &mut CraftApp) {
+    use craft_anything_ai::{AiConfig, BackendConfig, BackendEntry, BackendKind};
+    let config =
+        BackendConfig { name: "Agent".into(), kind: BackendKind::AgentCli, model: "claude-code".into(), base_url: None, ssh_host: None, enabled: true };
+    let mut all = AiConfig::default();
+    all.upsert(BackendEntry { config: config.clone(), options: Default::default() });
+    app.hub.save_config(&all).expect("saved");
+    app.backends = vec![config];
+    app.settings.build.parallel = 1;
+}
+
+fn note(id: u64, shown: &str) -> Note {
+    Note { id, text: shown.into(), shown: shown.into(), pictures: Vec::new(), questions: Vec::new(), added: std::time::SystemTime::now() }
+}
+
+/// The rows that are no items: they come after the last item in the page's order, a question where
+/// it was asked, and each does what it does on the page.
+#[test]
+fn the_rows_around_the_items_are_in_their_places_and_act() {
+    let mut panel = Panel::new(Vec2::new(900.0, 1400.0), true, vec![you("Make a notes app"), said("On it."), you("Go on"), said("Done.")].into());
+    let root = panel.root();
+    let answer = just_ask::Answer { text: "In `app/src`.".into(), from_session: true, backend: "Claude".into(), cost_usd: None };
+    let mut question =
+        just_ask::Asked::from(craft_anything_engine::questions::AskedQuestion::new("Where is it?".into(), String::new(), true, "Claude".into(), None, 2));
+    question.settle(Ok(answer));
+    panel.app().asked.insert(root.clone(), vec![question]);
+    panel.app().workspace.as_mut().expect("a project").manifest.status = Status::Stopped;
+    let keys = |frame: Frame| frame.rows.into_iter().map(|row| row.0).collect::<Vec<_>>();
+    let items: Vec<RowKey> = (0..4).map(|at| panel.key(at)).collect();
+    let shown = keys(panel.rest());
+    assert_eq!(shown, [&items[0], &items[1], &RowKey::Asked(0), &items[2], &items[3], &RowKey::Continue].map(Clone::clone));
+
+    // The question opens to its answer, which is its row's own height.
+    let height = |frame: Frame| frame.rows.iter().find(|row| row.0 == RowKey::Asked(0)).map(|row| row.2);
+    let folded = height(panel.rest());
+    panel.click("Show the answer");
+    assert!(height(panel.rest()) > folded);
+
+    // Continue starts a run: its status takes the card's place, then what it does.
+    let runs = StandIns::new();
+    panel.app().runs = RunSet::new(1).with_starter(runs.starter());
+    with_builder(panel.app());
+    panel.click("Continue");
+    assert!(panel.app().running(), "{:?}", panel.app().state.toasts);
+    *panel.waiting.borrow_mut() = vec![note(7, "Make it blue"), note(8, "And larger")];
+    let shown = keys(panel.rest());
+    let tail: Vec<_> = shown.iter().filter(|key| !matches!(key, RowKey::Item(_) | RowKey::Asked(_))).cloned().collect();
+    assert!(tail.starts_with(&[RowKey::Note(7), RowKey::Note(8), RowKey::Status]), "{tail:?}");
+    // The clock ticks in its row alone.
+    let before = panel.step();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(panel.step().rows == before.rows);
+    panel.app().runs.stop_all();
+}
+
+// ---- rooms and looks -----------------------------------------------------------------------------
+
+/// One of every row with controls, in every state that has other ones.
+fn every_control() -> Feed {
+    let mut feed = mixed_feed(1);
+    feed.push(check_with_pages());
+    feed.extend(mixed_feed(1));
+    feed
+}
+
+/// Every control fits the room its row's plan keeps for it. In the language in
+/// `CRAFT_FEED_ROWS_LANGUAGE` where it is set, which is for running this test alone: the language is
+/// the whole process's.
+#[test]
+fn every_control_fits_its_room() {
+    let language = std::env::var("CRAFT_FEED_ROWS_LANGUAGE").ok();
+    let mut over: Vec<String> = Vec::new();
+    for advanced in [false, true] {
+        let mut panel = Panel::new(Vec2::new(1200.0, 5000.0), advanced, every_control());
+        if let Some(language) = &language {
+            crate::i18n::set_language(language);
+        }
+        *panel.waiting.borrow_mut() = vec![note(7, "Make it blue"), note(8, "And larger")];
+        panel.app().workspace.as_mut().expect("a project").manifest.status = Status::Stopped;
+        for width in [320.0, 400.0, 560.0, 820.0, 1200.0] {
+            panel.size.set(Vec2::new(width, 5000.0));
+            panel.rest();
+            fits::OVER.with(|over| over.borrow_mut().clear());
+            panel.h.step();
+            let mut now: Vec<_> = fits::OVER.with(|over| over.borrow_mut().drain(..).collect());
+            now.dedup_by_key(|(part, room, _)| (*part, room.y.to_bits()));
+            over.extend(now.into_iter().map(|(part, room, drawn)| {
+                format!(
+                    "{part} at {width}, {}: room {:.0}x{:.0}, drawn {:.0}x{:.0}",
+                    if advanced { "advanced" } else { "simple" },
+                    room.x,
+                    room.y,
+                    drawn.x,
+                    drawn.y
+                )
+            }));
+        }
+    }
+    over.sort();
+    over.dedup();
+    assert!(over.is_empty(), "{} in {}:\n{}", over.len(), crate::i18n::language(), over.join("\n"));
+}
+
+/// The conversation of the pictures: the demo's, with a check's pages and a failure.
+fn pictured() -> Feed {
+    let mut feed = demo_feed();
+    feed.extend([
+        you(LONG_REQUEST),
+        said(REPLY),
+        check_with_pages(),
+        asked(request("q9", RequestKind::Question, "If it's yours, I can keep the original wording."), None),
+    ]);
+    let failed = failed_feed().last().cloned();
+    feed.extend(failed);
+    feed.push(said("Everything else is in place."));
+    feed
+}
+
+/// With `CRAFT_FEED_ROWS_PICTURES` set to a folder, saves both themes there: the page's own drawing
+/// on the left and the rows with their controls on the right. With `--test-threads=1`: the graphics
+/// driver here crashed when two tests made pictures at once.
+#[test]
+fn the_rows_with_their_controls_are_drawn_in_both_themes() {
+    let (size, pictures) = (Vec2::new(640.0, 2300.0), std::env::var_os("CRAFT_FEED_ROWS_PICTURES").map(std::path::PathBuf::from));
+    for (kind, name) in [(ThemeKind::Studio, "dark"), (ThemeKind::StudioLight, "light")] {
+        let (waiting, (_folder, mut ws)) = ([note(7, "Make it blue")], project("Notes"));
+        ws.manifest.status = Status::Stopped;
+        let (mut talk, mut first) = (Conversation::default(), Some(pictured()));
+        let draw: Draw = Box::new(move |app, ui| {
+            if let Some(feed) = first.take() {
+                (app.workspace, app.state.feed) = (Some(ws.clone()), feed);
+            }
+            // The same controls are there twice.
+            ui.ctx().options_mut(|options| options.warn_on_id_clash = false);
+            ui.painter().rect_filled(ui.ctx().content_rect(), 0.0, Tokens::get(ui.ctx()).canvas);
+            let mut half = |left: f32| {
+                let room = Rect::from_min_size(egui::pos2(left, 0.0), size);
+                ui.new_child(egui::UiBuilder::new().id_salt(left.to_bits()).max_rect(room).layout(egui::Layout::top_down(egui::Align::Min)))
+            };
+            project::drawn_whole(app, &mut half(16.0), &ws, &waiting);
+            talk.show(app, &mut half(size.x + 48.0), &ws, &waiting);
+        });
+        let mut h = bench(Vec2::new(size.x * 2.0 + 64.0, size.y), kind, false, draw);
+        h.run_steps(20);
+        // What the page shows once, the rows show once more, in their half.
+        for label in ["Continue", "It's done", "Sync", "Send now", "Show the ones that are met"] {
+            let (was, now): (Vec<Rect>, Vec<Rect>) = h.query_all_by_label(label).map(|node| node.rect()).partition(|rect| rect.left() < size.x);
+            assert!(!was.is_empty() && was.len() == now.len(), "{name}: {label}: {was:?} {now:?}");
+            assert!(was.iter().zip(&now).all(|(was, now)| (was.size() - now.size()).length() < 1.0), "{name}: {label}: {was:?} {now:?}");
+        }
+        if let Some(folder) = &pictures {
+            h.render().expect("a picture").save(folder.join(format!("app-feed-rows-slots-{name}.png"))).expect("saved");
+        }
+    }
+}

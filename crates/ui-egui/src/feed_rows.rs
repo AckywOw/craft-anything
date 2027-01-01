@@ -9,8 +9,17 @@
 //! A row's content comes from its item's own words, read once when [`Feed::unchanged_since`] says
 //! the item may have changed, and from how it is shown ([`Shown`]). It doesn't need the plan, so
 //! Markdown is read and the glossary searched only for the rows a list asks to see or measure.
+//!
+//! What stands around the items (questions about the build, the Continue card, the notes that wait)
+//! has rows too: [`around`]. [`conversation`] shows all of them with the app's own controls in the
+//! rooms the plans keep, and [`position`] is where the conversation is scrolled to.
+
+pub mod around;
+pub mod conversation;
+pub mod position;
 
 use crate::i18n::{language, tr, trf};
+use crate::just_ask::Asked;
 use crate::project::{check_title, command_in, is_fresh_conversation_note};
 use crate::state::{Feed, FeedItem};
 use crate::theme::{ControlSize, icon, leading, pad, space};
@@ -84,6 +93,29 @@ pub mod part {
     /// The names over the two pictures of a check, and the pictures.
     pub const SHOT_NAMES: PartKey = PartKey::new("shot-names");
     pub const SHOTS: PartKey = PartKey::new("shots");
+
+    // These have no height: what the app draws from there lies beside or under the row's words, in
+    // room their insets keep.
+    /// Over a message: its actions and its checkbox.
+    pub const MESSAGE: PartKey = PartKey::new("message");
+    /// Over the words of a request answered in "Needs you": its frame, its icon and its click.
+    pub const ELSEWHERE: PartKey = PartKey::new("elsewhere");
+    /// Over a question about the build: its arrow, its mark and its click.
+    pub const ASKED: PartKey = PartKey::new("asked");
+    /// Over what is going on: its spinner and its clock.
+    pub const WAIT: PartKey = PartKey::new("wait");
+    /// Over what was made: its picture and the button that opens it.
+    pub const OUTCOME: PartKey = PartKey::new("outcome");
+    /// Over a waiting note: its copy button.
+    pub const NOTE: PartKey = PartKey::new("note");
+
+    /// The bar that moves while something goes on.
+    pub const WAIT_BAR: PartKey = PartKey::new("wait-bar");
+    /// The line under a waiting note, with what can be done with it.
+    pub const NOTE_LINE: PartKey = PartKey::new("note-line");
+    /// A run's activity, and the line under it.
+    pub const ACTIVITY: PartKey = PartKey::new("activity");
+    pub const ACTIVITY_FOOT: PartKey = PartKey::new("activity-foot");
 }
 
 /// How high a line of text is for its size. Figtree's own is 1.2 of it.
@@ -111,6 +143,20 @@ pub enum RowKey {
     /// The line of a run of work, by the run's first item. The items are rows of their own while the
     /// run is open.
     Run(FeedId),
+    /// A question about the build, by its place among them: more come, and none goes.
+    Asked(usize),
+    /// The conversation is being read.
+    Reading,
+    /// The card that carries a build on that stopped part-way.
+    Continue,
+    /// The card that says what was made is ready.
+    Finished,
+    /// A note the builder didn't read yet, by its id.
+    Note(u64),
+    /// What the build is doing.
+    Status,
+    /// The activity of the build's run.
+    Details,
 }
 
 /// The width of a button: its words (untranslated), whether it has an icon, and its size.
@@ -132,8 +178,8 @@ pub struct Look<'a> {
     pub width: f32,
     /// A build is going on.
     pub running: bool,
-    /// The positions a question about the build is shown before ([`feed_view::blocks`]).
-    pub breaks: &'a [usize],
+    /// The questions about the build, each before the item it was asked before.
+    pub asked: &'a [Asked],
     /// The requests "Needs you" shows, by id, with the title each has there ([`needs_you::title`]).
     pub in_region: &'a HashMap<String, String>,
     /// The requests whose answer is on its way, by id.
@@ -149,14 +195,18 @@ impl Look<'_> {
     /// All that changes many rows at once. The width counts only by where the messages' actions go.
     fn hash(&self, toggles: u64) -> u128 {
         let mut hash = Hash::new();
-        let Look { advanced, width, running, breaks, in_region, sending, retry, shots, button } = self;
+        let Look { advanced, width, running, asked, in_region, sending, retry, shots, button } = self;
         let beside = message_actions::beside(*width);
         // One label stands for the fonts all of them are drawn in.
         let sample = button("Allow once", false, ControlSize::Medium).to_bits();
         // These have no order.
         let shots = shots.iter().fold(0, |all, shot| all ^ Hash::of(&shot));
         let in_region = in_region.iter().fold(0, |all, request| all ^ Hash::of(&request));
-        let _ = write!(hash, "{advanced}{beside}{running}{breaks:?}{in_region}{sending:?}{retry:?}{shots}{sample}{toggles}{}", language());
+        let _ = write!(hash, "{advanced}{beside}{running}{in_region}{sending:?}{retry:?}{shots}{sample}{toggles}{}", language());
+        // A question stays what it is, and its answer comes once.
+        for asked in *asked {
+            let _ = write!(hash, "{}{}{}", asked.after, asked.collapsed, asked.answer.is_some());
+        }
         hash.0
     }
 }
@@ -252,11 +302,16 @@ fn run_plan(named: bool) -> RowPlan {
 fn person(blocks: &mut Blocks, text: &str, shown: &Shown) {
     blocks.fixed(if shown.beside { icon::MD } else { ControlSize::Small.height() }, part::SPEAKER);
     blocks.gap(BETWEEN);
+    blocks.fixed(0.0, part::MESSAGE);
+    // The bubble keeps clear of the actions beside it.
+    bubble(blocks, text, if shown.beside { message_actions::width() } else { 0.0 });
+}
+
+/// The person's words in their bubble, `actions` and a gap clear of the start edge.
+fn bubble(blocks: &mut Blocks, text: &str, actions: f32) {
     let bubble = card(frame::BUBBLE, insets(pad::ROW, 0.0), Some(BUBBLE_TEXT + pad::ROW.sum().x), |blocks| {
         blocks.text(TextSpec::new(text));
     });
-    // The bubble keeps clear of the actions beside it.
-    let actions = if shown.beside { message_actions::width() } else { 0.0 };
     blocks.0.push(card(frame::ROOM, beside(space::XS + actions, 0.0), None, |blocks| blocks.0.push(bubble)));
 }
 
@@ -273,6 +328,7 @@ fn builder(blocks: &mut Blocks, text: &str, streaming: bool, shown: &Shown) {
         blocks.fixed(if shown.beside { icon::MD } else { line }, part::SPEAKER);
         blocks.gap(BETWEEN);
     }
+    blocks.fixed(0.0, part::MESSAGE);
     let words = if streaming { rounds::shown_streaming(text) } else { rounds::shown_reply(text) };
     let end = if shown.beside { message_actions::width() + space::SM } else { 0.0 };
     blocks.0.push(card(frame::ROOM, beside(feed_view::GUTTER, end), None, |blocks| {
@@ -425,7 +481,9 @@ fn work(blocks: &mut Blocks, tools: &[(String, Option<bool>)], notes: &[String],
 }
 
 fn asked_elsewhere(blocks: &mut Blocks, title: &str) {
-    blocks.0.push(card(frame::ASK, Insets::uniform(space::SM), None, |blocks| {
+    blocks.fixed(0.0, part::ELSEWHERE);
+    // The app draws the frame, which shows that it can be pressed.
+    blocks.0.push(card(frame::ROOM, Insets::uniform(space::SM), None, |blocks| {
         let mut title = span(title, ink::TEXT);
         title.strong = true;
         let mut spec = TextSpec::spans(vec![title, span("  ", ink::DIM), span(&tr("waiting for your answer below"), ink::DIM)]);
@@ -662,8 +720,13 @@ impl Blocks {
     }
 
     /// A row of these, with the room before the next.
-    fn row(mut self) -> RowPlan {
-        self.gap(chat::MESSAGE_GAP + BETWEEN);
+    fn row(self) -> RowPlan {
+        self.row_before(chat::MESSAGE_GAP + BETWEEN)
+    }
+
+    /// A row of these, with `gap` under it.
+    fn row_before(mut self, gap: f32) -> RowPlan {
+        self.gap(gap);
         RowPlan::new(self.0)
     }
 }
@@ -705,6 +768,12 @@ pub struct FeedRows {
     /// What each item holds, as a hash.
     prints: Vec<u128>,
     rows: Vec<Row>,
+    /// How many questions about the build have a row, and where the rows begin that stand after
+    /// all items and questions.
+    asked: usize,
+    tail: usize,
+    /// The plans of the rows that are no items, but for the questions.
+    around: HashMap<RowKey, Arc<RowPlan>>,
     places: HashMap<RowKey, usize>,
     /// The rows the person folded or opened, and how often.
     toggled: HashSet<RowKey>,
@@ -743,13 +812,76 @@ impl FeedRows {
         self.toggled.contains(key)
     }
 
-    /// Brings the rows up to date with `feed` and `look`, at the cost of the items since the first
-    /// that changed. A look that changed goes through all rows, but reads no item again.
-    pub fn refresh(&mut self, feed: &Feed, look: &Look<'_>) {
-        let now = (feed.stamp(), look.hash(self.toggles));
-        if self.made_from == Some(now) {
+    /// What the person folded or opened, to be given to other rows of the same conversation.
+    pub fn take_toggled(&mut self) -> HashSet<RowKey> {
+        self.toggles += 1;
+        std::mem::take(&mut self.toggled)
+    }
+
+    /// Opens and folds what [`take_toggled`](Self::take_toggled) gave.
+    pub fn set_toggled(&mut self, toggled: HashSet<RowKey>) {
+        self.toggles += 1;
+        self.toggled = toggled;
+    }
+
+    /// Brings the rows up to date with `feed`, `look` and what is `around` the feed's items, at the
+    /// cost of the items since the first that changed. A look that changed goes through all rows,
+    /// but reads no item again.
+    pub fn refresh(&mut self, feed: &Feed, look: &Look<'_>, around: &around::Around<'_>) {
+        // It stands first, so its coming and going moves all rows.
+        let reading = around.reading.as_ref().map(around::wait_plan);
+        let now = (feed.stamp(), look.hash(self.toggles).wrapping_add(u128::from(reading.is_some())));
+        let tail = around.tail(look.button);
+        let contents = |rows: &[Row]| rows.iter().map(|row| (row.key.clone(), row.content)).collect::<Vec<_>>();
+        let of = |(key, plan): &(RowKey, RowPlan)| (key.clone(), plan.content_hash());
+        let feed_is_same = self.made_from == Some(now);
+        let tail_is_same = contents(self.rows.get(self.tail..).unwrap_or_default()) == tail.iter().map(of).collect::<Vec<_>>();
+        let first = reading.as_ref().map(RowPlan::content_hash);
+        if feed_is_same && tail_is_same && first.is_none_or(|content| self.rows.first().is_some_and(|row| row.content == content)) {
             return;
         }
+        self.revision += 1;
+        self.cut(self.tail);
+        if !feed_is_same {
+            self.refresh_feed(feed, look, now, reading.is_some());
+        }
+        self.tail = self.rows.len();
+        self.around.clear();
+        for (key, plan) in tail {
+            self.push_around(key, plan, feed.len());
+        }
+        if let (Some(plan), Some(row)) = (reading, self.rows.first_mut()) {
+            row.content = plan.content_hash();
+            self.around.insert(RowKey::Reading, Arc::new(plan));
+        }
+    }
+
+    fn push_around(&mut self, key: RowKey, plan: RowPlan, at: usize) {
+        let row = Row { key: key.clone(), items: at..at, shown: Shown::default(), named: self.named(), content: plan.content_hash() };
+        self.push(row);
+        self.around.insert(key, Arc::new(plan));
+    }
+
+    /// Takes away the rows from `at` on.
+    fn cut(&mut self, at: usize) {
+        for row in self.rows.drain(at.min(self.rows.len())..) {
+            self.places.remove(&row.key);
+            self.asked -= usize::from(matches!(row.key, RowKey::Asked(_)));
+        }
+    }
+
+    /// The rows of the questions asked before the item at `end`, as far as they have none yet.
+    fn questions(&mut self, look: &Look<'_>, end: usize, at: usize) {
+        while let Some(asked) = look.asked.get(self.asked).filter(|asked| asked.after <= end) {
+            let content = ContentHash(Hash::of(&("asked", &asked.question, &asked.answer, asked.collapsed, look.advanced, language())));
+            let shown = Shown { advanced: look.advanced, ..Shown::default() };
+            let row = Row { key: RowKey::Asked(self.asked), items: at..at, shown, named: self.named(), content };
+            self.asked += 1;
+            self.push(row);
+        }
+    }
+
+    fn refresh_feed(&mut self, feed: &Feed, look: &Look<'_>, now: (FeedStamp, u128), reading: bool) {
         let same = self.made_from.map_or(0, |(stamp, _)| feed.unchanged_since(stamp));
         self.prints.truncate(same);
         self.prints.extend(feed.iter().skip(self.prints.len()).map(fingerprint));
@@ -760,19 +892,35 @@ impl FeedRows {
         let after_last = |of: &dyn Fn(&FeedItem) -> bool, items: &[FeedItem]| items.iter().rposition(of).map_or(0, |at| at + 1);
         let from = after_last(&|item| feed_view::breaks_work(item, look.advanced), before);
         let from = after_last(&|item| !matches!(item, FeedItem::Error { .. }) && !is_fresh_conversation_note(item), before.get(..from).unwrap_or_default());
-        let kept = self.rows.partition_point(|row| row.items.start < from);
-        for row in self.rows.drain(kept..) {
-            self.places.remove(&row.key);
-        }
+        self.cut(self.rows.partition_point(|row| row.items.start < from));
         self.made_from = Some(now);
-        self.revision += 1;
-        let breaks: Vec<usize> = look.breaks.iter().filter_map(|at| at.checked_sub(from)).collect();
+        if reading && self.rows.is_empty() {
+            self.push_around(RowKey::Reading, RowPlan::default(), 0);
+        }
+        let breaks: Vec<usize> = look.asked.iter().filter_map(|asked| asked.after.checked_sub(from)).collect();
         for block in feed_view::blocks(feed.get(from..).unwrap_or_default(), look.advanced, &breaks, look.running) {
             match block {
-                feed_view::Block::Item(at) => self.item(feed, look, from + at),
-                feed_view::Block::Run(run) => self.run(feed, look, from + run.start..from + run.end),
+                feed_view::Block::Item(at) => {
+                    self.questions(look, from + at, from + at);
+                    self.item(feed, look, from + at);
+                }
+                feed_view::Block::Run(run) => {
+                    self.questions(look, from + run.start, from + run.start);
+                    self.run(feed, look, from + run.start..from + run.end);
+                }
             }
         }
+        self.questions(look, usize::MAX, feed.len());
+    }
+
+    /// The row that shows the item at `at` of the feed, or the line of the run it is in.
+    pub fn row_of(&self, at: usize) -> Option<RowKey> {
+        self.rows.iter().find(|row| row.items.contains(&at)).map(|row| row.key.clone())
+    }
+
+    /// Whether the row `key` is there.
+    pub fn has(&self, key: &RowKey) -> bool {
+        self.places.contains_key(key)
     }
 
     fn named(&self) -> bool {
@@ -876,6 +1024,7 @@ fn button_print(item: &FeedItem, look: &Look<'_>) -> Option<u32> {
 pub struct Rows<'a> {
     pub rows: &'a FeedRows,
     pub feed: &'a Feed,
+    pub asked: &'a [Asked],
     pub button: ButtonWidth<'a>,
 }
 
@@ -903,12 +1052,17 @@ impl DisplayOrder<RowKey> for Rows<'_> {
 impl RichRows<RowKey> for Rows<'_> {
     fn plan(&self, at: usize) -> Arc<RowPlan> {
         let Some(row) = self.rows.row(at) else { return Arc::default() };
+        if let Some(plan) = self.rows.around.get(&row.key) {
+            return Arc::clone(plan);
+        }
         if let Some(plan) = self.rows.kept(row) {
             return plan;
         }
-        let plan = match (&row.key, self.feed.get(row.items.start)) {
-            (RowKey::Item(_), Some(item)) => item_plan(item, &row.shown, self.button).unwrap_or_default(),
-            _ => run_plan(row.shown.named),
+        let plan = match &row.key {
+            RowKey::Item(_) => self.feed.get(row.items.start).and_then(|item| item_plan(item, &row.shown, self.button)).unwrap_or_default(),
+            RowKey::Run(_) => run_plan(row.shown.named),
+            RowKey::Asked(nth) => self.asked.get(*nth).map(|asked| around::asked_plan(asked, !row.shown.advanced)).unwrap_or_default(),
+            _ => RowPlan::default(),
         };
         let plan = Arc::new(plan);
         self.rows.keep(row, &plan);
@@ -921,7 +1075,7 @@ impl RichRows<RowKey> for Rows<'_> {
 
     fn recipe(&self, at: usize) -> PlanRecipe {
         // A message is read where it is measured. The rest is quick to plan, and may have buttons.
-        let message = self.rows.row(at).filter(|row| self.rows.kept(row).is_none()).and_then(|row| {
+        let message = self.rows.row(at).filter(|row| matches!(row.key, RowKey::Item(_)) && self.rows.kept(row).is_none()).and_then(|row| {
             let item = self.feed.get(row.items.start).filter(|item| matches!(item, FeedItem::Agent { .. } | FeedItem::User(_)))?;
             Some((item.clone(), row.shown.clone()))
         });
@@ -932,7 +1086,7 @@ impl RichRows<RowKey> for Rows<'_> {
     }
 
     fn guess(&self, at: usize, width: f32) -> f32 {
-        let words = self.rows.row(at).and_then(|row| self.feed.get(row.items.start)).map_or(0, |item| match item {
+        let words = self.rows.row(at).filter(|row| !row.items.is_empty()).and_then(|row| self.feed.get(row.items.start)).map_or(0, |item| match item {
             FeedItem::User(user) => user.text().len(),
             FeedItem::Agent { text, .. } => text.len(),
             _ => 0,
