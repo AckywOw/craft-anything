@@ -4022,6 +4022,11 @@ pub(crate) fn shot(ui: &mut Ui, thumb: &Thumb, w: f32, most: f32, t: &Tokens) {
     }
 }
 
+/// What stands where a picture of a check is gone.
+pub(crate) fn no_shot(t: &Tokens) -> RichText {
+    RichText::new(tr("No picture")).size(theme::CAPTION).color(t.text_dim)
+}
+
 /// A check card's title: its own number among the build's checks (a round runs several checks,
 /// so the round alone gave two cards the same title, #2814), and how alike when compared.
 pub(crate) fn check_title(c: &CheckResult) -> String {

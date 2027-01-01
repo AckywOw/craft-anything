@@ -922,8 +922,9 @@ fn picture_book() -> (tempfile::TempDir, Workspace, Feed) {
 /// and where they are gone: after the conversation opens, and after each way to go far in it.
 #[test]
 fn no_row_moves_or_resizes_when_its_pictures_come() {
+    type Way = (&'static str, fn(&mut Panel));
     let size = Vec2::new(700.0, 600.0);
-    let ways: [(&str, fn(&mut Panel)); 5] = [
+    let ways: [Way; 5] = [
         ("it opens", |_| {}),
         ("to the start", |panel| {
             let ctx = panel.h.ctx.clone();

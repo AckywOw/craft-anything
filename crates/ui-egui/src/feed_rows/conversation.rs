@@ -674,8 +674,7 @@ impl Stage<'_> {
                     }
                     ui.painter().rect_filled(room, t.r(), t.field);
                     if let Thumb::Missing = picture {
-                        let gone = RichText::new(tr("No picture")).size(theme::CAPTION).color(t.text_dim);
-                        ui.put(room, egui::Label::new(gone).truncate());
+                        ui.put(room, egui::Label::new(project::no_shot(&t)).truncate());
                     }
                 }
                 None
