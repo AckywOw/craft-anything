@@ -153,10 +153,7 @@ pub fn card(ui: &mut Ui, a: &mut Asked, glossary: bool) {
         ui.set_width(ui.available_width());
         let mut toggle = false;
         ui.horizontal(|ui| {
-            let name = if a.collapsed { "Show the answer" } else { "Hide the answer" };
-            toggle |= icons::button(ui, if a.collapsed { "chevron-right" } else { "chevron-down" }, theme::ControlSize::Small, false, name).clicked();
-            let (icon, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-            icons::paint(ui, icon, crate::icons::Meaning::Question.icon(), theme::icon::MD, t.icon);
+            toggle |= fold_button(ui, a.collapsed);
             let question = RichText::new(&a.question).font(theme::semibold(theme::BODY));
             let line = if a.collapsed {
                 ui.add(crate::tooltip::CutLabel::new(question).sense(egui::Sense::click()).selectable(false))
@@ -177,16 +174,10 @@ pub fn card(ui: &mut Ui, a: &mut Asked, glossary: bool) {
             Some(Ok(ans)) => {
                 chat::rich_text(ui, &ans.text, glossary);
                 ui.add_space(theme::space::XS);
-                let from = if ans.from_session { tr("from the builder's own memory of the build") } else { tr("from the project's files") };
-                let cost = ans.cost_usd.map(|c| format!(" · ${c:.2}")).unwrap_or_default();
-                ui.label(
-                    RichText::new(format!("{} {} · {}{cost}", tr("Just a question: nothing was changed. Answered by"), ans.backend, from))
-                        .color(t.text_faint)
-                        .size(theme::SMALL),
-                );
+                ui.label(RichText::new(answered_by(ans)).color(t.text_faint).size(theme::SMALL));
             }
             Some(Err(why)) => {
-                crate::notice::Notice::danger(&format!("{} {why}", tr("Couldn't answer:"))).show(ui);
+                crate::notice::Notice::danger(&no_answer(why)).show(ui);
             }
         }
     });
@@ -195,6 +186,28 @@ pub fn card(ui: &mut Ui, a: &mut Asked, glossary: bool) {
         ui.scroll_to_rect(shown.response.rect, Some(egui::Align::Min));
     }
     ui.add_space(chat::MESSAGE_GAP);
+}
+
+/// The arrow that folds a question's answer away or opens it, and the mark of a question. True when
+/// the arrow was pressed.
+pub(crate) fn fold_button(ui: &mut Ui, collapsed: bool) -> bool {
+    let name = if collapsed { "Show the answer" } else { "Hide the answer" };
+    let pressed = icons::button(ui, if collapsed { "chevron-right" } else { "chevron-down" }, theme::ControlSize::Small, false, name).clicked();
+    let (icon, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+    icons::paint(ui, icon, crate::icons::Meaning::Question.icon(), theme::icon::MD, Tokens::get(ui.ctx()).icon);
+    pressed
+}
+
+/// The line under an answer: who gave it, from what and for how much.
+pub(crate) fn answered_by(ans: &Answer) -> String {
+    let from = if ans.from_session { tr("from the builder's own memory of the build") } else { tr("from the project's files") };
+    let cost = ans.cost_usd.map(|c| format!(" · ${c:.2}")).unwrap_or_default();
+    format!("{} {} · {}{cost}", tr("Just a question: nothing was changed. Answered by"), ans.backend, from)
+}
+
+/// What a question without an answer says.
+pub(crate) fn no_answer(why: &str) -> String {
+    format!("{} {why}", tr("Couldn't answer:"))
 }
 
 #[cfg(test)]

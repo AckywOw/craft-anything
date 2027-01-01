@@ -19,7 +19,7 @@ use craft_anything_ai::rebuild::{self, AppKind, KindRegistry, KindWords, Note, R
 use craft_anything_engine::inbox::{Answer, Inbox, Request, RequestKind};
 use craft_anything_engine::outputs::CargoEnv;
 use craft_anything_engine::tools::project_tools::{BUILD_BUDGET_TOOL, COMMAND_LIMIT_TOOL, USAGE_RESET_TOOL};
-use craft_anything_engine::workspace::{CheckResult, Status, TargetRef, Workspace, suggest_name};
+use craft_anything_engine::workspace::{CheckResult, PageLikeness, Status, TargetRef, Workspace, suggest_name};
 use egui::{Color32, RichText, Ui, Vec2};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -2362,8 +2362,20 @@ pub(crate) fn outcome(app: &CraftApp) -> Option<Outcome> {
     (!app.running() && app.facts.program).then_some(Outcome::Program)
 }
 
+/// The build is ready and what it made can be tried: the conversation ends with a card that says so.
+pub(crate) fn is_finished(app: &CraftApp, ws: &Workspace) -> bool {
+    !app.running() && matches!(ws.manifest.status, Status::Ready) && outcome(app).is_some()
+}
+
+/// The picture on that card.
+pub(crate) fn outcome_mark(ui: &mut Ui, icon: &str, t: &Tokens) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, t.radius, t.accent_soft);
+    icons::paint(ui, rect, icon, theme::icon::XL, t.accent_ink);
+}
+
 /// The words for what was made, from its kind, so a game never gets website examples.
-fn outcome_words(kinds: &KindRegistry, ws: &Workspace) -> KindWords {
+pub(crate) fn outcome_words(kinds: &KindRegistry, ws: &Workspace) -> KindWords {
     let m = &ws.manifest;
     kinds.detect(&m.request, &m.target, &m.stack).map_or_else(|| AppKind.words(), |k| k.words())
 }
@@ -2372,16 +2384,21 @@ fn outcome_words(kinds: &KindRegistry, ws: &Workspace) -> KindWords {
 /// project bar's is the primary one; the feed's "ready" card keeps a secondary one as its record,
 /// so only one primary action shows on screen.
 pub(crate) fn outcome_button(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, size: theme::ControlSize, kind: widgets::ButtonKind) {
-    let Some(o) = outcome(app) else { return };
-    if ui.add(outcome_widget(app, ws, size, kind)).clicked() {
-        match o {
-            Outcome::Site => app.open_preview(&ui.ctx().clone()),
-            Outcome::Program => app.play(ws),
-        }
+    if outcome(app).is_some() && ui.add(outcome_widget(app, ws, size, kind)).clicked() {
+        show_outcome(app, &ui.ctx().clone(), ws);
     }
 }
 
-fn outcome_widget(app: &CraftApp, ws: &Workspace, size: theme::ControlSize, kind: widgets::ButtonKind) -> widgets::Button<'static> {
+/// Opens the site that was made, or starts the program.
+pub(crate) fn show_outcome(app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace) {
+    match outcome(app) {
+        Some(Outcome::Site) => app.open_preview(ctx),
+        Some(Outcome::Program) => app.play(ws),
+        None => {}
+    }
+}
+
+pub(crate) fn outcome_widget(app: &CraftApp, ws: &Workspace, size: theme::ControlSize, kind: widgets::ButtonKind) -> widgets::Button<'static> {
     let w = outcome_words(&app.kinds, ws);
     widgets::Button::new(kind, w.button).icon(Some(w.icon)).size(size)
 }
@@ -2512,14 +2529,12 @@ fn feed(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, waiting: &[Note], room:
         continue_card(app, ui, ws);
     }
     // The finish line: a big, plain prompt to try what was made.
-    if !app.running() && matches!(ws.manifest.status, Status::Ready) && outcome(app).is_some() {
+    if is_finished(app, ws) {
         let w = outcome_words(&app.kinds, ws);
         widgets::card(&t).inner_margin(theme::pad::CARD).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, t.radius, t.accent_soft);
-                icons::paint(ui, rect, w.icon, theme::icon::XL, t.accent_ink);
+                outcome_mark(ui, w.icon, &t);
                 ui.vertical(|ui| {
                     ui.label(theme::heading(tr(w.ready), theme::CARD));
                     ui.label(RichText::new(tr("Try it out, then ask below for any changes.")).color(t.text_dim));
@@ -2534,48 +2549,65 @@ fn feed(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, waiting: &[Note], room:
     // Waiting notes scroll with the conversation. The live activity comes after them so it
     // stays visible when the feed follows the latest work.
     waiting_notes(app, ui, waiting, &t);
-    let items = &app.state.feed;
-    // With a plan pinned below, it shows the work and the clock; one progress display, not two.
-    let pinned = plan(items).is_some();
-    let status_row =
-        app.running() && !pinned && !matches!(items.last(), Some(FeedItem::Agent { streaming: true, .. }) | Some(FeedItem::Ask { answer: None, .. }));
-    if status_row {
-        // What it's on (the latest step) and how much it has done since, so progress is visible
-        // even in Simple mode where the tool-by-tool work is hidden.
-        let step = items.iter().rposition(|i| matches!(i, FeedItem::Step { .. }));
-        // The builder's own words for the step it's on, else the workflow's stage.
-        let doing = plan(items).and_then(|p| p.iter().find(|s| s.status == PlanStatus::Doing)).map(|s| s.doing.as_str());
-        let title = doing.or_else(|| {
-            step.and_then(|s| match &items[s] {
-                FeedItem::Step { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-        });
-        let done: usize = items[step.map_or(0, |s| s + 1)..]
-            .iter()
-            .map(|i| match i {
-                FeedItem::Work { tools, .. } => tools.iter().filter(|(_, d)| d.is_some()).count(),
-                _ => 0,
-            })
-            .sum();
-        // The action under way: the command or file it's on, not only how many went before.
-        let now = app.open_run().map(RebuildRun::activity_now);
-        let detail =
-            [now.as_ref().and_then(|n| now_words(app, n)), (done > 0).then(|| crate::i18n::trf("{n} actions done so far", &[("n", &done.to_string())]))]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join("  ·  ");
-        let (began, quiet) = app.open_run().map_or((None, None), |r| (Some(r.started()), Some(r.quiet_for())));
-        widgets::working_since(ui, title.unwrap_or("Working on it"), (!detail.is_empty()).then_some(detail.as_str()), began, quiet);
+    let status = build_status(app, &app.state.feed);
+    if let Some(s) = &status {
+        widgets::working_since(ui, &s.title, s.detail.as_deref(), s.began, s.quiet);
     }
-    run_details(app, ui, status_row);
+    run_details(app, ui, status.is_some());
     for (id, a, shown) in answers {
         app.answer_request(&id, a, shown);
     }
     if retry {
         app.follow_up(None);
     }
+}
+
+/// What a build that is going on is doing, for the row that says so.
+pub(crate) struct BuildStatus {
+    /// Not translated yet.
+    pub title: String,
+    pub detail: Option<String>,
+    pub began: Option<std::time::Instant>,
+    pub quiet: Option<std::time::Duration>,
+}
+
+/// The status row of the build of the open project, whose conversation is `items`; `None` where none
+/// shows.
+pub(crate) fn build_status(app: &CraftApp, items: &[FeedItem]) -> Option<BuildStatus> {
+    // With a plan pinned below, it shows the work and the clock; one progress display, not two.
+    let pinned = plan(items).is_some();
+    let status_row =
+        app.running() && !pinned && !matches!(items.last(), Some(FeedItem::Agent { streaming: true, .. }) | Some(FeedItem::Ask { answer: None, .. }));
+    if !status_row {
+        return None;
+    }
+    // What it's on (the latest step) and how much it has done since, so progress is visible
+    // even in Simple mode where the tool-by-tool work is hidden.
+    let step = items.iter().rposition(|i| matches!(i, FeedItem::Step { .. }));
+    // The builder's own words for the step it's on, else the workflow's stage.
+    let doing = plan(items).and_then(|p| p.iter().find(|s| s.status == PlanStatus::Doing)).map(|s| s.doing.as_str());
+    let title = doing.or_else(|| {
+        step.and_then(|s| match &items[s] {
+            FeedItem::Step { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+    });
+    let done: usize = items[step.map_or(0, |s| s + 1)..]
+        .iter()
+        .map(|i| match i {
+            FeedItem::Work { tools, .. } => tools.iter().filter(|(_, d)| d.is_some()).count(),
+            _ => 0,
+        })
+        .sum();
+    // The action under way: the command or file it's on, not only how many went before.
+    let now = app.open_run().map(RebuildRun::activity_now);
+    let detail = [now.as_ref().and_then(|n| now_words(app, n)), (done > 0).then(|| crate::i18n::trf("{n} actions done so far", &[("n", &done.to_string())]))]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("  ·  ");
+    let (began, quiet) = app.open_run().map_or((None, None), |r| (Some(r.started()), Some(r.quiet_for())));
+    Some(BuildStatus { title: title.unwrap_or("Working on it").to_string(), detail: (!detail.is_empty()).then_some(detail), began, quiet })
 }
 
 /// How much of a command or a path fits on the status line; the details have the rest.
@@ -2624,29 +2656,19 @@ fn run_details(app: &mut CraftApp, ui: &mut Ui, status_row: bool) {
     if count == 0 {
         return;
     }
-    let title = if !running {
-        tr("What happened in this build")
-    } else if status_row {
-        tr("More detail")
-    } else {
-        now_words(app, &run.activity_now()).unwrap_or_else(|| tr("More detail"))
-    };
+    let title = run_details_title(app, run, status_row);
     let log = run.activity_log();
     let mut open_log = false;
     let mut pop_out = false;
     // In line with the folded work above it.
     let indent = std::mem::replace(&mut ui.spacing_mut().indent, feed_view::GUTTER);
-    egui::CollapsingHeader::new(RichText::new(title).color(t.text_dim).size(theme::CAPTION)).id_salt("run_details").icon(feed_view::gutter_arrow).show(
-        ui,
-        |ui| {
-            // Each project's box keeps its own height and wrapping.
-            pop_out = crate::activity_box::inline(ui, run, egui::Id::unique(("run_details", &root)));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("A command's output shows here when it finishes.")).color(t.text_faint).size(theme::CAPTION));
-                open_log = widgets::open_log_button(ui, &log);
-            });
-        },
-    );
+    run_details_header(title, &t).show(ui, |ui| {
+        pop_out = crate::activity_box::inline(ui, run, run_details_box(&root));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr("A command's output shows here when it finishes.")).color(t.text_faint).size(theme::CAPTION));
+            open_log = widgets::open_log_button(ui, &log);
+        });
+    });
     ui.spacing_mut().indent = indent;
     if running {
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
@@ -2657,6 +2679,27 @@ fn run_details(app: &mut CraftApp, ui: &mut Ui, status_row: bool) {
     if pop_out {
         crate::activity_box::pop_out(app, root, name);
     }
+}
+
+/// What the line over a run's activity says; `status_row`: the row above already says what it's on.
+pub(crate) fn run_details_title(app: &CraftApp, run: &RebuildRun, status_row: bool) -> String {
+    if !app.running() {
+        tr("What happened in this build")
+    } else if status_row {
+        tr("More detail")
+    } else {
+        now_words(app, &run.activity_now()).unwrap_or_else(|| tr("More detail"))
+    }
+}
+
+/// The line that opens a run's activity.
+pub(crate) fn run_details_header(title: String, t: &Tokens) -> egui::CollapsingHeader {
+    egui::CollapsingHeader::new(RichText::new(title).color(t.text_dim).size(theme::CAPTION)).id_salt("run_details").icon(feed_view::gutter_arrow)
+}
+
+/// Under what the box of a run's activity is kept: each project's has its own height and wrapping.
+pub(crate) fn run_details_box(root: &Path) -> egui::Id {
+    egui::Id::unique(("run_details", root))
 }
 
 /// Whether the project at `root` is having its conversation read, so an item not in it yet may
@@ -2894,7 +2937,7 @@ fn has_reader(ui: &Ui) -> bool {
 
 /// The Try again line: the live tally when this app saw the run, else the one saved with the
 /// project's usage so it survives a restart.
-fn last_run_words(app: &CraftApp, root: &Path) -> Option<String> {
+pub(crate) fn last_run_words(app: &CraftApp, root: &Path) -> Option<String> {
     if app.start_refused.contains(root) {
         return None;
     }
@@ -3025,11 +3068,8 @@ fn draw_items(
         let id = near.or_else(|| items.id(pass.top?));
         app.feed_anchor.at = id.and_then(|id| place(&id).map(|y| (id, y)));
     }
-    match pass.pressed.take() {
-        Some((id, Pressed::Star(on))) => app.set_star(&id, on),
-        Some((id, Pressed::Window)) => crate::message_window::open_from(app, ctx, ws, &id),
-        Some((id, Pressed::Select { range })) => crate::selecting::pressed(app, ctx, ws, items, &id, range),
-        None => {}
+    if let Some((id, pressed)) = pass.pressed.take() {
+        act_on_message(app, ctx, ws, items, &id, pressed);
     }
     if pass.revealed
         && let Some(f) = app.state.keys.find.as_mut()
@@ -3117,8 +3157,18 @@ pub(crate) fn drawn_heights(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace, ite
     app.feed_anchor.spans.iter().map(|span| span.span()).collect()
 }
 
+/// Does what a press on the actions of the message `id` of `items` asks for.
+pub(crate) fn act_on_message(app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace, items: &Feed, id: &FeedId, pressed: Pressed) {
+    match pressed {
+        Pressed::Star(on) => app.set_star(id, on),
+        Pressed::Window => crate::message_window::open_from(app, ctx, ws, id),
+        Pressed::Select { range } => crate::selecting::pressed(app, ctx, ws, items, id, range),
+    }
+}
+
 /// What a press on a message's actions asks of the app (`crate::message_actions`).
-enum Pressed {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pressed {
     /// Star it, or (`false`) take its star off.
     Star(bool),
     /// Open it in its own window.
@@ -3439,13 +3489,15 @@ impl Pass<'_> {
                         if last && !app.running() && !can_continue(app, ws) {
                             ui.add_space(theme::space::SM);
                             ui.horizontal_wrapped(|ui| {
-                                if widgets::primary_icon(ui, Some(Meaning::Retry.icon()), "Try again", true).clicked() {
+                                if retry_button(ui) {
                                     *self.retry = true;
                                 }
-                                done_button(app, ui, ws);
+                                if done_button(ui) {
+                                    finish_build(app, ws);
+                                }
                                 // A fix that names a command to run (sign in, install…) offers to copy it.
                                 if let Some(cmd) = remediation.as_deref().and_then(command_in)
-                                    && widgets::secondary(ui, Some(Meaning::Copy.icon()), "Copy the command").tip(cmd).clicked()
+                                    && copy_command_button(ui, cmd)
                                 {
                                     ui.ctx().copy_text(cmd.to_string());
                                 }
@@ -3476,10 +3528,7 @@ impl Pass<'_> {
             ui.painter().set(idx, egui::epaint::RectShape::filled(row, t.r_lg(), wash));
         }
         if located > 0.0 {
-            // A bar inside its left edge, so a located message isn't told by a tint alone, nor lost
-            // where it is ticked too. Short of the row's round corners.
-            let bar = egui::Rect::from_min_size(row.left_top(), Vec2::new(LOCATED_BAR, row.height())).shrink2(Vec2::new(0.0, theme::space::SM));
-            ui.painter().rect_filled(bar, LOCATED_BAR / 2.0, t.located.gamma_multiply(located));
+            ui.painter().add(located_bar(&t, row, located));
         }
         if check && selecting {
             // The room its checkbox has beside it counts as the message too.
@@ -3495,14 +3544,7 @@ impl Pass<'_> {
             }
             if clicked && !toggled {
                 toggled = true;
-                // A click on words puts egui's text cursor there: a later Shift+click would select
-                // the text from there to it. A second click still selects its word.
-                if ui
-                    .input(|i| !i.pointer.button_double_clicked(egui::PointerButton::Primary) && !i.pointer.button_triple_clicked(egui::PointerButton::Primary))
-                    && let Some(text) = ui.ctx().plugin_opt::<egui::text_selection::LabelSelectionState>()
-                {
-                    text.lock().clear_selection();
-                }
+                drop_text_cursor(ui);
             }
         }
         if toggled {
@@ -3536,21 +3578,7 @@ impl Pass<'_> {
             }
         }
         if let Some(idx) = backdrop {
-            let rect = drawn.response.rect.expand2(Vec2::new(theme::space::XS, theme::space::XXS));
-            let fill = match_fill(&t, target, ticked || located > 0.0);
-            let shape: egui::Shape = if target {
-                egui::epaint::RectShape::new(rect, t.radius_sm, fill, egui::Stroke::new(1.5, t.accent_ink), egui::StrokeKind::Outside).into()
-            } else {
-                // A bar down its left edge, so a match isn't told by a tint alone, nor lost where
-                // the message is ticked.
-                let bar = egui::Rect::from_x_y_ranges(rect.left() - theme::space::XXS..=rect.left(), rect.y_range());
-                vec![
-                    egui::epaint::RectShape::filled(rect, t.radius_sm, fill).into(),
-                    egui::epaint::RectShape::filled(bar, theme::space::XXS / 2.0, t.accent_ink).into(),
-                ]
-                .into()
-            };
-            ui.painter().set(idx, shape);
+            ui.painter().set(idx, match_mark(&t, drawn.response.rect, target, ticked || located > 0.0));
         }
         // Brought into view once it is drawn at its full height.
         if target && self.reveal && !moving && !self.moving_run {
@@ -3578,7 +3606,7 @@ pub(crate) fn row_washes(t: &Tokens, hover: f32, ticked: f32, located: f32, foun
 /// at it, and whether it clicked it. Its words and the room around them count, also the words
 /// that can be selected by dragging over them; the controls on it (`actions`, and whatever takes
 /// the keyboard: Show more, the checkbox) keep their own click.
-fn row_pointer(ui: &Ui, row: egui::Rect, actions: egui::Id) -> (bool, bool) {
+pub(crate) fn row_pointer(ui: &Ui, row: egui::Rect, actions: egui::Id) -> (bool, bool) {
     if !ui.rect_contains_pointer(row) || ui.input(|i| i.pointer.is_decidedly_dragging()) {
         return (false, false);
     }
@@ -3600,10 +3628,41 @@ pub(crate) fn match_fill(t: &Tokens, shown: bool, washed: bool) -> egui::Color32
     }
 }
 
+/// The mark of a message at `rect` that holds a find match; `shown` and `washed`: see [`match_fill`].
+pub(crate) fn match_mark(t: &Tokens, rect: egui::Rect, shown: bool, washed: bool) -> egui::Shape {
+    let rect = rect.expand2(Vec2::new(theme::space::XS, theme::space::XXS));
+    let fill = match_fill(t, shown, washed);
+    if shown {
+        return egui::epaint::RectShape::new(rect, t.radius_sm, fill, egui::Stroke::new(1.5, t.accent_ink), egui::StrokeKind::Outside).into();
+    }
+    // A bar down its left edge, so a match isn't told by a tint alone, nor lost where the message
+    // is ticked.
+    let bar = egui::Rect::from_x_y_ranges(rect.left() - theme::space::XXS..=rect.left(), rect.y_range());
+    vec![egui::epaint::RectShape::filled(rect, t.radius_sm, fill).into(), egui::epaint::RectShape::filled(bar, theme::space::XXS / 2.0, t.accent_ink).into()]
+        .into()
+}
+
+/// A bar inside the left edge of the `row` of a located message, so it isn't told by a tint alone,
+/// nor lost where it is ticked too. Short of the row's round corners.
+pub(crate) fn located_bar(t: &Tokens, row: egui::Rect, located: f32) -> egui::Shape {
+    let bar = egui::Rect::from_min_size(row.left_top(), Vec2::new(LOCATED_BAR, row.height())).shrink2(Vec2::new(0.0, theme::space::SM));
+    egui::epaint::RectShape::filled(bar, LOCATED_BAR / 2.0, t.located.gamma_multiply(located)).into()
+}
+
+/// A click on words puts egui's text cursor there: a later Shift+click would select the text from
+/// there to it. A second click still selects its word.
+pub(crate) fn drop_text_cursor(ui: &Ui) {
+    if ui.input(|i| !i.pointer.button_double_clicked(egui::PointerButton::Primary) && !i.pointer.button_triple_clicked(egui::PointerButton::Primary))
+        && let Some(text) = ui.ctx().plugin_opt::<egui::text_selection::LabelSelectionState>()
+    {
+        text.lock().clear_selection();
+    }
+}
+
 /// A message's checkbox in the column `checks`, before the messages that start at `at`, its middle
 /// level with `at`: all of them on one vertical, however wide a message is. True when it was
 /// pressed. Once messages aren't being selected any more it is only a picture that goes.
-fn selection_checkbox(ui: &mut Ui, checks: &crate::selecting::Column, at: egui::Pos2, id: egui::Id, ticked: bool, words: &str) -> bool {
+pub(crate) fn selection_checkbox(ui: &mut Ui, checks: &crate::selecting::Column, at: egui::Pos2, id: egui::Id, ticked: bool, words: &str) -> bool {
     let side = theme::ControlSize::Small.height();
     let rect = egui::Rect::from_min_size(egui::pos2(at.x - crate::selecting::Column::GAP - side, at.y - side / 2.0), Vec2::splat(side));
     // A child that takes no room.
@@ -3617,48 +3676,55 @@ fn selection_checkbox(ui: &mut Ui, checks: &crate::selecting::Column, at: egui::
 }
 
 fn work(ui: &mut Ui, tools: &[(String, Option<bool>)], notes: &[String], advanced: bool, t: &Tokens) {
-    let running = tools.iter().any(|(_, d)| d.is_none());
     let failed = tools.iter().filter(|(_, d)| *d == Some(false)).count();
+    // The notes in the body wrap inside the window (#666).
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+    // Its arrow under the run's own, its words in line with the messages'.
+    ui.spacing_mut().indent = feed_view::GUTTER;
+    work_header(tools, notes, t).default_open(advanced).show(ui, |ui| {
+        // One list: its lines sit close together, no taller than their words.
+        ui.spacing_mut().interact_size.y = theme::leading(theme::CODE);
+        ui.spacing_mut().item_spacing.y = theme::space::XS;
+        for (tool, done) in tools {
+            tool_line(ui, tool, *done, t);
+        }
+        for n in notes {
+            ui.label(RichText::new(n).italics().color(t.text_faint).size(theme::CAPTION));
+        }
+        if failed > 0 {
+            ui.label(
+                RichText::new(trf("{n} step(s) didn't work and were retried or skipped.", &[("n", &failed.to_string())]))
+                    .color(t.text_faint)
+                    .size(theme::CAPTION),
+            );
+        }
+    });
+}
+
+/// The line a piece of work folds into: how many tool calls it made. A collapsing header's title
+/// never wraps (egui lays it out on one line), so with no tool it is the last note's first line.
+pub(crate) fn work_header(tools: &[(String, Option<bool>)], notes: &[String], t: &Tokens) -> egui::CollapsingHeader {
+    let running = tools.iter().any(|(_, d)| d.is_none());
     let title = if tools.is_empty() {
         one_line(notes.last().map(String::as_str).unwrap_or_default())
     } else {
         let n = tools.len().to_string();
         if running { trf("Working… ({n} steps so far)", &[("n", &n)]) } else { trf("Worked through {n} steps", &[("n", &n)]) }
     };
-    // The notes in the body wrap inside the window (#666). A collapsing header's title never wraps
-    // (egui lays it out on one line), so with no tool the title is the note's first line only.
-    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-    // Its arrow under the run's own, its words in line with the messages'.
-    ui.spacing_mut().indent = feed_view::GUTTER;
-    egui::CollapsingHeader::new(RichText::new(title).color(t.text_dim).size(theme::CAPTION)).default_open(advanced).icon(feed_view::gutter_arrow).show(
-        ui,
-        |ui| {
-            // One list: its lines sit close together, no taller than their words.
-            ui.spacing_mut().interact_size.y = theme::leading(theme::CODE);
-            ui.spacing_mut().item_spacing.y = theme::space::XS;
-            for (tool, done) in tools {
-                ui.horizontal(|ui| {
-                    let (icon, col) = match done {
-                        None => ("loader", t.text_faint),
-                        Some(true) => (crate::icons::Meaning::Passed.icon(), t.success),
-                        Some(false) => (crate::icons::Meaning::Failed.icon(), t.warning),
-                    };
-                    icons::show(ui, icon, theme::icon::XS, col);
-                    ui.label(RichText::new(tool.replace('_', " ")).font(theme::mono(theme::CODE)).color(t.text_dim));
-                });
-            }
-            for n in notes {
-                ui.label(RichText::new(n).italics().color(t.text_faint).size(theme::CAPTION));
-            }
-            if failed > 0 {
-                ui.label(
-                    RichText::new(trf("{n} step(s) didn't work and were retried or skipped.", &[("n", &failed.to_string())]))
-                        .color(t.text_faint)
-                        .size(theme::CAPTION),
-                );
-            }
-        },
-    );
+    egui::CollapsingHeader::new(RichText::new(title).color(t.text_dim).size(theme::CAPTION)).icon(feed_view::gutter_arrow)
+}
+
+/// One tool call and whether it worked (`None`: it's still going).
+pub(crate) fn tool_line(ui: &mut Ui, tool: &str, done: Option<bool>, t: &Tokens) {
+    ui.horizontal(|ui| {
+        let (icon, col) = match done {
+            None => ("loader", t.text_faint),
+            Some(true) => (crate::icons::Meaning::Passed.icon(), t.success),
+            Some(false) => (crate::icons::Meaning::Failed.icon(), t.warning),
+        };
+        icons::show(ui, icon, theme::icon::XS, col);
+        ui.label(RichText::new(tool.replace('_', " ")).font(theme::mono(theme::CODE)).color(t.text_dim));
+    });
 }
 
 /// A note's first line, cut to a length a header title can show on one line (#666).
@@ -3689,14 +3755,7 @@ pub fn can_continue(app: &CraftApp, ws: &Workspace) -> bool {
 /// at the end of the feed.
 fn continue_card(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
     let t = Tokens::get(ui.ctx());
-    let (title, body) = if interrupted(app, ws) {
-        (
-            "This build stopped part-way",
-            "Craft Anything or the computer closed while it was working. Everything so far is kept; Continue picks up where it stopped.",
-        )
-    } else {
-        ("Paused", "Everything so far is kept. Continue picks up where it stopped.")
-    };
+    let (title, body) = continue_words(app, ws);
     let mut go = false;
     egui::Frame::new().fill(t.card).stroke(egui::Stroke::new(1.5, t.accent)).corner_radius(t.r_lg()).inner_margin(theme::pad::CARD).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -3707,8 +3766,10 @@ fn continue_card(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
         ui.add(egui::Label::new(RichText::new(tr(body)).color(t.text_dim)).wrap());
         ui.add_space(theme::space::SM);
         ui.horizontal(|ui| {
-            go = widgets::primary_icon(ui, Some(crate::icons::Meaning::Continue.icon()), "Continue", true).clicked();
-            done_button(app, ui, ws);
+            go = continue_button(ui);
+            if done_button(ui) {
+                finish_build(app, ws);
+            }
         });
     });
     ui.add_space(chat::MESSAGE_GAP);
@@ -3717,15 +3778,42 @@ fn continue_card(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
     }
 }
 
-/// "It's done": the person is happy with the build as it is, so it stops offering to carry on
-/// (#210). Shown only when nothing is running.
-fn done_button(app: &mut CraftApp, ui: &mut Ui, ws: &Workspace) {
-    if widgets::secondary(ui, Some(crate::icons::Meaning::Chosen.icon()), "It's done")
-        .tip(tr("Keep the build as it is and stop offering to carry on."))
-        .clicked()
-    {
-        app.act("project_build_finish", serde_json::json!({"project": ws.root}), tr("Call the build done"));
+/// The Continue card's title and the words under it, not translated yet.
+pub(crate) fn continue_words(app: &CraftApp, ws: &Workspace) -> (&'static str, &'static str) {
+    if interrupted(app, ws) {
+        (
+            "This build stopped part-way",
+            "Craft Anything or the computer closed while it was working. Everything so far is kept; Continue picks up where it stopped.",
+        )
+    } else {
+        ("Paused", "Everything so far is kept. Continue picks up where it stopped.")
     }
+}
+
+/// "Continue" on that card. True when it was pressed.
+pub(crate) fn continue_button(ui: &mut Ui) -> bool {
+    widgets::primary_icon(ui, Some(crate::icons::Meaning::Continue.icon()), "Continue", true).clicked()
+}
+
+/// "Try again" under a failure. True when it was pressed.
+pub(crate) fn retry_button(ui: &mut Ui) -> bool {
+    widgets::primary_icon(ui, Some(Meaning::Retry.icon()), "Try again", true).clicked()
+}
+
+/// "Copy the command" under a failure whose fix names `cmd`. True when it was pressed.
+pub(crate) fn copy_command_button(ui: &mut Ui, cmd: &str) -> bool {
+    widgets::secondary(ui, Some(Meaning::Copy.icon()), "Copy the command").tip(cmd).clicked()
+}
+
+/// "It's done": the person is happy with the build as it is ([`finish_build`]). Shown only when
+/// nothing is running. True when it was pressed.
+pub(crate) fn done_button(ui: &mut Ui) -> bool {
+    widgets::secondary(ui, Some(crate::icons::Meaning::Chosen.icon()), "It's done").tip(tr("Keep the build as it is and stop offering to carry on.")).clicked()
+}
+
+/// The build is done as it is, so it stops offering to carry on (#210).
+pub(crate) fn finish_build(app: &mut CraftApp, ws: &Workspace) {
+    app.act("project_build_finish", serde_json::json!({"project": ws.root}), tr("Call the build done"));
 }
 
 fn ask_card(app: &mut CraftApp, ui: &mut Ui, r: &Request, answered: Option<&str>) -> Option<(String, Answer, String)> {
@@ -3741,12 +3829,9 @@ fn ask_card(app: &mut CraftApp, ui: &mut Ui, r: &Request, answered: Option<&str>
         });
         if !r.detail.is_empty() {
             if approval {
-                egui::CollapsingHeader::new(RichText::new(tr("Details")).color(t.text_faint).size(theme::CAPTION))
-                    .id_salt(("detail", &r.id))
-                    .icon(widgets::disclosure_icon)
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(&r.detail).font(theme::mono(theme::CODE)).color(t.text_dim));
-                    });
+                details_header(r, &t).show(ui, |ui| {
+                    ui.label(RichText::new(&r.detail).font(theme::mono(theme::CODE)).color(t.text_dim));
+                });
             } else {
                 ui.add(egui::Label::new(RichText::new(&r.detail).color(t.text_dim)).wrap());
             }
@@ -3775,6 +3860,11 @@ fn ask_card(app: &mut CraftApp, ui: &mut Ui, r: &Request, answered: Option<&str>
         out = crate::needs_you::question_controls(ui, r, app.state.answers.entry(r.id.clone()).or_default());
     });
     out
+}
+
+/// The line that opens what exactly an approval is for.
+pub(crate) fn details_header(r: &Request, t: &Tokens) -> egui::CollapsingHeader {
+    egui::CollapsingHeader::new(RichText::new(tr("Details")).color(t.text_faint).size(theme::CAPTION)).id_salt(("detail", &r.id)).icon(widgets::disclosure_icon)
 }
 
 /// The command a fix tells the person to run: the first `quoted` span that reads like one
@@ -3813,14 +3903,64 @@ fn claims_list(ui: &mut Ui, c: &CheckResult, t: &Tokens) {
         row(ui, crate::icons::Meaning::Info.icon(), t.text_dim, trf("Not compared yet: {what}", &[("what", u)]));
     }
     if c.claims.iter().any(|x| x.passed) {
-        egui::CollapsingHeader::new(RichText::new(tr("Show the ones that are met")).size(theme::SMALL))
-            .id_salt(("claims", c.round))
-            .icon(widgets::disclosure_icon)
-            .show(ui, |ui| {
-                for claim in c.claims.iter().filter(|x| x.passed) {
-                    row(ui, crate::icons::Meaning::Passed.icon(), t.text_dim, claim.title.clone());
-                }
-            });
+        met_header(c).show(ui, |ui| {
+            for claim in c.claims.iter().filter(|x| x.passed) {
+                row(ui, crate::icons::Meaning::Passed.icon(), t.text_dim, claim.title.clone());
+            }
+        });
+    }
+}
+
+/// The line that opens the requirements that hold.
+pub(crate) fn met_header(c: &CheckResult) -> egui::CollapsingHeader {
+    egui::CollapsingHeader::new(RichText::new(tr("Show the ones that are met")).size(theme::SMALL)).id_salt(("claims", c.round)).icon(widgets::disclosure_icon)
+}
+
+/// The page whose pictures a check shows: the one the person picked, else the first.
+pub(crate) fn picked_page(ctx: &egui::Context, c: &CheckResult) -> usize {
+    let picked: usize = ctx.data(|d| d.get_temp(picked_page_id(c.round))).unwrap_or(0);
+    if c.pages.len() > 1 { picked.min(c.pages.len() - 1) } else { picked }
+}
+
+/// Shows the pictures of `page` of the check of `round` from now on.
+pub(crate) fn pick_page(ctx: &egui::Context, round: u32, page: usize) {
+    ctx.data_mut(|d| d.insert_temp(picked_page_id(round), page));
+}
+
+fn picked_page_id(round: u32) -> egui::Id {
+    egui::Id::unique(("check-page", round))
+}
+
+/// One page of a check and how alike it is; one under `good_enough` is in the warning colour. True
+/// when it was clicked.
+pub(crate) fn page_row(ui: &mut Ui, p: &PageLikeness, picked: bool, good_enough: f64, t: &Tokens) -> bool {
+    let text = format!("{}  {:.0}%", if p.dir.is_empty() { tr("start page") } else { p.name.clone() }, p.similarity);
+    let colour = if p.similarity >= good_enough { t.text_dim } else { t.warning };
+    ui.selectable_label(picked, RichText::new(text).font(theme::mono(theme::CODE)).color(colour)).clicked()
+}
+
+/// The original's picture and the build's of `page` of a check, under their names, read on a
+/// worker; `None` when either isn't there.
+pub(crate) fn check_shots(app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace, c: &CheckResult, page: usize) -> Option<[(&'static str, Thumb); 2]> {
+    let dir = c.pages.get(page).map(|p| p.dir.as_str()).unwrap_or("");
+    let shot = format!("screenshot-{}.png", app.settings.build.widths().first().copied().unwrap_or(1440));
+    let (orig, built) = (ws.capture_dir().join(dir).join(&shot), ws.checks_dir().join(format!("round-{}", c.round)).join(dir).join(&shot));
+    let shots = c.similarity.map(|_| [("Original", app.thumb(ctx, &orig)), ("Your version", app.thumb(ctx, &built))]);
+    shots.filter(|s| !s.iter().any(|(_, t)| matches!(t, Thumb::Missing)))
+}
+
+/// One of a check's pictures `w` wide, cut where it is too tall, or the room for it until it is read.
+pub(crate) fn shot(ui: &mut Ui, thumb: &Thumb, w: f32, t: &Tokens) {
+    match thumb {
+        Thumb::Ready(tex) => {
+            let size = tex.size_vec2();
+            let h = (w * size.y / size.x.max(1.0)).min(320.0);
+            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, (h / (w * size.y / size.x.max(1.0))).min(1.0)));
+            ui.add(egui::Image::new(tex).uv(uv).fit_to_exact_size(Vec2::new(w, h)).corner_radius(t.r()));
+        }
+        Thumb::Loading | Thumb::Missing => {
+            ui.allocate_exact_size(Vec2::new(w, 120.0), egui::Sense::hover());
+        }
     }
 }
 
@@ -3850,26 +3990,17 @@ fn check_card(app: &mut CraftApp, ui: &mut Ui, ctx: &egui::Context, ws: &Workspa
         }
         claims_list(ui, c, &t);
         // Several pages: each one's likeness; clicking one shows its pictures below.
-        let picked_id = egui::Id::unique(("check-page", c.round));
-        let mut picked: usize = ui.data(|d| d.get_temp(picked_id)).unwrap_or(0);
+        let mut picked = picked_page(ctx, c);
         if c.pages.len() > 1 {
-            picked = picked.min(c.pages.len() - 1);
             ui.add_space(theme::space::SM);
             for (i, p) in c.pages.iter().enumerate() {
-                let text = format!("{}  {:.0}%", if p.dir.is_empty() { tr("start page") } else { p.name.clone() }, p.similarity);
-                let colour = if p.similarity >= app.settings.build.good_enough { t.text_dim } else { t.warning };
-                if ui.selectable_label(i == picked, RichText::new(text).font(theme::mono(theme::CODE)).color(colour)).clicked() {
+                if page_row(ui, p, i == picked, app.settings.build.good_enough, &t) {
                     picked = i;
-                    ui.data_mut(|d| d.insert_temp(picked_id, i));
+                    pick_page(ctx, c.round, i);
                 }
             }
         }
-        let dir = c.pages.get(picked).map(|p| p.dir.as_str()).unwrap_or("");
-        let shot = format!("screenshot-{}.png", app.settings.build.widths().first().copied().unwrap_or(1440));
-        let (orig, built) = (ws.capture_dir().join(dir).join(&shot), ws.checks_dir().join(format!("round-{}", c.round)).join(dir).join(&shot));
-        // Both pictures, read on a worker; nothing when either isn't there.
-        let shots = c.similarity.map(|_| [("Original", app.thumb(ctx, &orig)), ("Your version", app.thumb(ctx, &built))]);
-        if let Some(shots) = shots.filter(|s| !s.iter().any(|(_, t)| matches!(t, Thumb::Missing))) {
+        if let Some(shots) = check_shots(app, ctx, ws, c, picked) {
             ui.add_space(theme::space::SM);
             let w = (ui.available_width() - 12.0) / 2.0;
             ui.horizontal(|ui| {
@@ -3877,17 +4008,7 @@ fn check_card(app: &mut CraftApp, ui: &mut Ui, ctx: &egui::Context, ws: &Workspa
                     ui.vertical(|ui| {
                         ui.set_width(w);
                         widgets::caption(ui, label);
-                        match thumb {
-                            Thumb::Ready(tex) => {
-                                let size = tex.size_vec2();
-                                let h = (w * size.y / size.x.max(1.0)).min(320.0);
-                                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, (h / (w * size.y / size.x.max(1.0))).min(1.0)));
-                                ui.add(egui::Image::new(&tex).uv(uv).fit_to_exact_size(Vec2::new(w, h)).corner_radius(t.r()));
-                            }
-                            Thumb::Loading | Thumb::Missing => {
-                                ui.allocate_exact_size(Vec2::new(w, 120.0), egui::Sense::hover());
-                            }
-                        }
+                        shot(ui, &thumb, w, &t);
                     });
                 }
             });
@@ -3902,20 +4023,15 @@ fn waiting_notes(app: &mut CraftApp, ui: &mut Ui, waiting: &[Note], t: &Tokens) 
         ui.push_id(("waiting-note", note.id), |ui| {
             chat::user_bubble(ui, &note.shown, false);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icons::button(ui, Meaning::TakeBack.icon(), theme::ControlSize::Small, false, "Take back: puts it in the box again").clicked() {
+                if take_back_button(ui) {
                     take_back = Some(note.id);
                 }
                 // Said once, under the last note.
                 if i + 1 == waiting.len() {
-                    if widgets::link_sized(ui, "Send now", theme::SMALL).tip(tr("Stops the current step and sends your notes straight away.")).clicked() {
+                    if send_now_link(ui) {
                         app.pause();
                     }
-                    let line = if waiting.len() == 1 {
-                        tr("Waiting: the builder reads it at its next step. Up arrow to edit.")
-                    } else {
-                        tr("Waiting: the builder reads these at its next step. Up arrow to edit the last.")
-                    };
-                    ui.label(RichText::new(line).color(t.text_dim).size(theme::SMALL));
+                    ui.label(RichText::new(waiting_words(waiting.len())).color(t.text_dim).size(theme::SMALL));
                 }
             });
         });
@@ -3923,6 +4039,25 @@ fn waiting_notes(app: &mut CraftApp, ui: &mut Ui, waiting: &[Note], t: &Tokens) 
     }
     if let Some(id) = take_back {
         app.unsend(id);
+    }
+}
+
+/// The button that takes a waiting note back. True when it was pressed.
+pub(crate) fn take_back_button(ui: &mut Ui) -> bool {
+    icons::button(ui, Meaning::TakeBack.icon(), theme::ControlSize::Small, false, "Take back: puts it in the box again").clicked()
+}
+
+/// The link that sends the waiting notes now. True when it was pressed.
+pub(crate) fn send_now_link(ui: &mut Ui) -> bool {
+    widgets::link_sized(ui, "Send now", theme::SMALL).tip(tr("Stops the current step and sends your notes straight away.")).clicked()
+}
+
+/// What `n` waiting notes wait for.
+pub(crate) fn waiting_words(n: usize) -> String {
+    if n == 1 {
+        tr("Waiting: the builder reads it at its next step. Up arrow to edit.")
+    } else {
+        tr("Waiting: the builder reads these at its next step. Up arrow to edit the last.")
     }
 }
 

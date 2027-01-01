@@ -183,12 +183,7 @@ impl<'a> Notice<'a> {
                     }
                     if let Some((icon, label)) = action {
                         ui.add_space(theme::space::XS);
-                        let pressed = ui.add(Button::new(ButtonKind::Secondary, label).icon(icon).size(ControlSize::Small));
-                        let pressed = match tip {
-                            Some(tip) => pressed.tip(tip),
-                            None => pressed,
-                        };
-                        out.action = pressed.clicked();
+                        out.action = action_button(ui, icon, label, tip);
                     }
                     more(ui);
                 });
@@ -199,6 +194,16 @@ impl<'a> Notice<'a> {
         });
         out
     }
+}
+
+/// The button of a notice's action. True when it was pressed.
+pub(crate) fn action_button(ui: &mut Ui, icon: Option<&str>, label: &str, tip: Option<&str>) -> bool {
+    let pressed = ui.add(Button::new(ButtonKind::Secondary, label).icon(icon).size(ControlSize::Small));
+    let pressed = match tip {
+        Some(tip) => pressed.tip(tip),
+        None => pressed,
+    };
+    pressed.clicked()
 }
 
 /// A failure in a conversation or a project's feed: what went wrong, what to do about it, and a

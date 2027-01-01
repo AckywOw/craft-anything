@@ -294,32 +294,60 @@ fn small_choices(ui: &mut Ui, r: &Request) -> Option<(String, Answer, String)> {
 
 /// `short`: "Always for this project" shows its first word.
 fn choices_sized(ui: &mut Ui, r: &Request, size: theme::ControlSize, short: bool) -> Option<(String, Answer, String)> {
-    use widgets::ButtonKind::{Primary, Secondary};
     let mut out = None;
     ui.horizontal_wrapped(|ui| {
-        if ui.add(widgets::Button::new(Primary, "Allow once").size(size)).clicked() {
-            out = Some((r.id.clone(), Answer { allow: Some(true), ..Default::default() }, tr("Allowed once")));
-        }
-        // An approval with no kind of action (going past a spending limit) has nothing to
-        // remember for the project, so it's only allowed once.
-        if r.action.is_some() {
-            let button = if short {
-                let whole = tr("Always for this project");
-                let button = ui.add(widgets::Button::new(Secondary, "Always").size(size));
-                ui.ctx().accesskit_node_builder(button.id, |n| n.set_label(whole.clone()));
-                button.tip(Tip::titled(whole))
-            } else {
-                ui.add(widgets::Button::new(Secondary, "Always for this project").size(size))
-            };
-            if button.clicked() {
-                out = Some((r.id.clone(), Answer { allow: Some(true), always: true, ..Default::default() }, tr("Allowed for this project")));
-            }
-        }
-        if ui.add(widgets::Button::new(Secondary, "Don't allow").size(size)).clicked() {
-            out = Some((r.id.clone(), Answer { allow: Some(false), ..Default::default() }, tr("Not allowed")));
+        for choice in approval_choices(r) {
+            out = approval_button(ui, r, choice, size, short).or(out.take());
         }
     });
     out
+}
+
+/// A way to answer an approval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Once,
+    Always,
+    No,
+}
+
+impl Choice {
+    /// What its button says, not translated yet.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Choice::Once => "Allow once",
+            Choice::Always => "Always for this project",
+            Choice::No => "Don't allow",
+        }
+    }
+}
+
+/// The ways to answer the approval `r`, in the order of their buttons. One with no kind of action
+/// (going past a spending limit) has nothing to remember for the project, so it's only allowed once.
+pub fn approval_choices(r: &Request) -> impl Iterator<Item = Choice> {
+    let always = r.action.is_some();
+    [Choice::Once, Choice::Always, Choice::No].into_iter().filter(move |choice| always || *choice != Choice::Always)
+}
+
+/// The button of one of them, and the answer when it was pressed; `short` as in [`choices_sized`].
+pub(crate) fn approval_button(ui: &mut Ui, r: &Request, choice: Choice, size: theme::ControlSize, short: bool) -> Option<(String, Answer, String)> {
+    let kind = if choice == Choice::Once { widgets::ButtonKind::Primary } else { widgets::ButtonKind::Secondary };
+    let button = if short && choice == Choice::Always {
+        let whole = tr("Always for this project");
+        let button = ui.add(widgets::Button::new(kind, "Always").size(size));
+        ui.ctx().accesskit_node_builder(button.id, |n| n.set_label(whole.clone()));
+        button.tip(Tip::titled(whole))
+    } else {
+        ui.add(widgets::Button::new(kind, choice.label()).size(size))
+    };
+    button.clicked().then(|| {
+        let (answer, said) = match choice {
+            Choice::Once => (Answer { allow: Some(true), ..Default::default() }, tr("Allowed once")),
+            Choice::Always => (Answer { allow: Some(true), always: true, ..Default::default() }, tr("Allowed for this project")),
+            Choice::No => (Answer { allow: Some(false), ..Default::default() }, tr("Not allowed")),
+        };
+        (r.id.clone(), answer, said)
+    })
 }
 
 /// The height the region needs, frame and all, to show the most urgent thing it holds and what
@@ -1247,24 +1275,36 @@ pub fn question_controls(ui: &mut Ui, r: &Request, text: &mut String) -> Option<
     let mut out = None;
     ui.horizontal_wrapped(|ui| {
         for c in &r.choices {
-            if widgets::secondary(ui, None, c).clicked() {
-                out = Some((r.id.clone(), Answer { choice: Some(c.clone()), ..Default::default() }, c.clone()));
-            }
+            out = answer_button(ui, r, c).or(out.take());
         }
     });
     if r.allow_text {
         ui.add_space(theme::space::XS);
-        ui.horizontal(|ui| {
-            let w = ui.available_width() - 120.0;
-            let resp = ui.add(widgets::field(ui, text, "Or type your answer…").desired_width(w));
-            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let ready = !text.trim().is_empty();
-            if (widgets::primary_icon(ui, Some(crate::icons::Meaning::Send.icon()), "Send", ready).clicked() || enter) && ready {
-                let v = text.trim().to_string();
-                out = Some((r.id.clone(), Answer { text: Some(v.clone()), ..Default::default() }, v));
-            }
-        });
+        out = answer_field(ui, r, text).or(out);
     }
+    out
+}
+
+/// The button of the choice `c` of a question, and the answer when it was pressed.
+pub(crate) fn answer_button(ui: &mut Ui, r: &Request, c: &str) -> Option<(String, Answer, String)> {
+    let pressed = widgets::secondary(ui, None, c).clicked();
+    pressed.then(|| (r.id.clone(), Answer { choice: Some(c.to_string()), ..Default::default() }, c.to_string()))
+}
+
+/// The field a question is answered in with the person's own `text`, and its Send; the answer when it
+/// was sent.
+pub(crate) fn answer_field(ui: &mut Ui, r: &Request, text: &mut String) -> Option<(String, Answer, String)> {
+    let mut out = None;
+    ui.horizontal(|ui| {
+        let w = ui.available_width() - 120.0;
+        let resp = ui.add(widgets::field(ui, text, "Or type your answer…").desired_width(w));
+        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let ready = !text.trim().is_empty();
+        if (widgets::primary_icon(ui, Some(crate::icons::Meaning::Send.icon()), "Send", ready).clicked() || enter) && ready {
+            let v = text.trim().to_string();
+            out = Some((r.id.clone(), Answer { text: Some(v.clone()), ..Default::default() }, v));
+        }
+    });
     out
 }
 

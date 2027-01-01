@@ -462,7 +462,7 @@ pub fn prose(ui: &mut Ui, id: egui::Id, text: &str, streaming: bool, glossary: b
 
 /// "Show more" under a cut message, "Show less" once it's whole: a quiet button that reports
 /// whether the message is expanded.
-fn more_button(ui: &mut Ui, id: egui::Id, open: bool) -> egui::Response {
+pub(crate) fn more_button(ui: &mut Ui, id: egui::Id, open: bool) -> egui::Response {
     let t = Tokens::get(ui.ctx());
     let size = ControlSize::Small;
     let (label, icon) = if open { (tr("Show less"), "chevron-up") } else { (tr("Show more"), "chevron-down") };

@@ -1446,18 +1446,9 @@ pub fn working(ui: &mut Ui, title: &str, detail: Option<&str>) {
 /// says so plainly, because a calm note can't tell a long step from one that has stopped.
 pub fn working_since(ui: &mut Ui, title: &str, detail: Option<&str>, began: Option<std::time::Instant>, quiet: Option<std::time::Duration>) {
     let t = Tokens::get(ui.ctx());
-    let now = ui.input(|i| i.time);
-    let frame = ui.ctx().cumulative_frame_nr();
-    // The clock restarts when the row wasn't there a moment ago. Frames can be a second apart
-    // (scrolled out of view, or behind other windows): one that follows the last doesn't restart it.
-    let id = ui.scope_id().with("working-since");
-    let (since, seen, last) = ui.data(|d| d.get_temp::<(f64, f64, u64)>(id)).unwrap_or((now, now, frame));
-    let since = if now - seen > 1.0 && frame > last + 1 { now } else { since };
-    ui.data_mut(|d| d.insert_temp(id, (since, now, frame)));
-    let secs = began.map_or((now - since) as u64, |b| b.elapsed().as_secs());
-    let note = wait_note(secs, quiet);
-    let sub = [detail.map(str::to_string), note].into_iter().flatten().collect::<Vec<_>>().join("  ·  ");
-    let clock = RichText::new(crate::usage::duration_words(std::time::Duration::from_secs(secs))).font(theme::mono(theme::CODE)).color(t.text_faint);
+    let secs = waited(ui, ui.scope_id().with("working-since"), began);
+    let sub = wait_words(secs, detail, quiet);
+    let clock = wait_clock(secs, &t);
     // The words wrap before the clock, never under it: a right-to-left layout doesn't make room
     // for what's already on the row.
     let clock_width =
@@ -1465,14 +1456,7 @@ pub fn working_since(ui: &mut Ui, title: &str, detail: Option<&str>, began: Opti
     let shown = card(&t).inner_margin(theme::pad::ROW).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
-            let (c, radius) = (r.center(), 9.0);
-            ui.painter().circle_stroke(c, radius, Stroke::new(2.5, t.separator));
-            let spin = motion::clock(ui.ctx());
-            let start = (spin * 4.0) as f32;
-            let sweep = std::f32::consts::PI * (0.9 + 0.5 * (spin * 1.7).sin() as f32);
-            let arc = (0..=20).map(|i| c + radius * Vec2::angled(start + sweep * i as f32 / 20.0)).collect();
-            ui.painter().add(egui::Shape::line(arc, Stroke::new(2.5, t.accent)));
+            wait_arc(ui, &t);
             ui.add_space(theme::space::XS);
             ui.vertical(|ui| {
                 ui.set_max_width((ui.available_width() - clock_width - ui.spacing().item_spacing.x).max(0.0));
@@ -1485,12 +1469,51 @@ pub fn working_since(ui: &mut Ui, title: &str, detail: Option<&str>, began: Opti
                 ui.label(clock);
             });
         });
-        // An indeterminate sweep along the bottom: movement even when nothing new has arrived.
         ui.add_space(theme::space::MD);
-        let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 2.0), Sense::hover());
-        sweep(ui.painter(), bar, motion::clock(ui.ctx()), t.separator, t.accent);
+        wait_bar(ui, &t);
     });
     motion::endless_at(ui, shown.response.rect);
+}
+
+/// How many seconds a wait takes: since `began`, or since what keeps its clock at `id` was first
+/// asked on the frames up to now.
+pub(crate) fn waited(ui: &Ui, id: egui::Id, began: Option<std::time::Instant>) -> u64 {
+    let now = ui.input(|i| i.time);
+    let frame = ui.ctx().cumulative_frame_nr();
+    // The clock restarts when the row wasn't there a moment ago. Frames can be a second apart
+    // (scrolled out of view, or behind other windows): one that follows the last doesn't restart it.
+    let (since, seen, last) = ui.data(|d| d.get_temp::<(f64, f64, u64)>(id)).unwrap_or((now, now, frame));
+    let since = if now - seen > 1.0 && frame > last + 1 { now } else { since };
+    ui.data_mut(|d| d.insert_temp(id, (since, now, frame)));
+    began.map_or((now - since) as u64, |b| b.elapsed().as_secs())
+}
+
+/// The words under the title of a wait of `secs`.
+pub(crate) fn wait_words(secs: u64, detail: Option<&str>, quiet: Option<std::time::Duration>) -> String {
+    [detail.map(str::to_string), wait_note(secs, quiet)].into_iter().flatten().collect::<Vec<_>>().join("  ·  ")
+}
+
+/// How long a wait has taken.
+pub(crate) fn wait_clock(secs: u64, t: &Tokens) -> RichText {
+    RichText::new(crate::usage::duration_words(std::time::Duration::from_secs(secs))).font(theme::mono(theme::CODE)).color(t.text_faint)
+}
+
+/// The spinning arc before a wait's words.
+pub(crate) fn wait_arc(ui: &mut Ui, t: &Tokens) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+    let (c, radius) = (r.center(), 9.0);
+    ui.painter().circle_stroke(c, radius, Stroke::new(2.5, t.separator));
+    let spin = motion::clock(ui.ctx());
+    let start = (spin * 4.0) as f32;
+    let sweep = std::f32::consts::PI * (0.9 + 0.5 * (spin * 1.7).sin() as f32);
+    let arc = (0..=20).map(|i| c + radius * Vec2::angled(start + sweep * i as f32 / 20.0)).collect();
+    ui.painter().add(egui::Shape::line(arc, Stroke::new(2.5, t.accent)));
+}
+
+/// An indeterminate sweep along the bottom of a wait: movement even when nothing new has arrived.
+pub(crate) fn wait_bar(ui: &mut Ui, t: &Tokens) {
+    let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 2.0), Sense::hover());
+    sweep(ui.painter(), bar, motion::clock(ui.ctx()), t.separator, t.accent);
 }
 
 /// The button that opens a failure's log; hovering shows where the log is. True when clicked.
