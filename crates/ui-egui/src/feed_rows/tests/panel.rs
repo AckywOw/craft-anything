@@ -715,6 +715,32 @@ fn a_frame_costs_the_same_in_a_long_conversation() {
     assert_eq!(cost(100), (rest, came));
 }
 
+/// A picture of a check that comes, goes or is read again has no row made again, in a long
+/// conversation or a short one; a word that comes has as many made in both.
+#[test]
+fn a_picture_that_changes_makes_no_row_again() {
+    let cost = |turns: usize| {
+        let mut feed = mixed_feed(turns);
+        feed.extend([you("Check it again"), check_with_pages(), said("It's fine.")]);
+        let mut panel = Panel::new(Vec2::new(700.0, 600.0), true, feed);
+        panel.rest();
+        let of_last = std::path::Path::new("checks").join("round-1").join("screenshot-1440.png");
+        let path = panel.app().thumbs.keys().find(|path| path.ends_with(&of_last)).cloned().expect("it was asked for");
+        let image = egui::ColorImage::filled([8, 5], egui::Color32::WHITE);
+        let picture = panel.h.ctx.load_texture("a picture", image, egui::TextureOptions::LINEAR);
+        let states = [project::Thumb::Ready(picture), project::Thumb::Loading, project::Thumb::Missing];
+        let pictures = states.map(|state| {
+            panel.app().thumbs.insert(path.clone(), state);
+            counts::of(&counts::MADE, || (0..3).for_each(|_| drop(panel.step())))
+        });
+        panel.says("One more.");
+        (pictures, counts::of(&counts::MADE, || drop(panel.step())))
+    };
+    let (pictures, word) = cost(3);
+    assert!(pictures == [0; 3] && word > 0, "{pictures:?}, {word}");
+    assert_eq!(cost(100), (pictures, word));
+}
+
 /// Saves the two pictures of a check's page, each `size` wide and high, or none.
 pub(super) fn save_pictures(ws: &Workspace, check: &CheckResult, page: &str, sizes: [Option<[u32; 2]>; 2]) {
     use craft_anything_engine::tools::web_common::{Image, encode_png};

@@ -940,6 +940,8 @@ impl FeedRows {
     }
 
     fn push(&mut self, row: Row) {
+        #[cfg(test)]
+        counts::add(&counts::MADE);
         self.places.insert(row.key.clone(), self.rows.len());
         self.rows.push(row);
     }
@@ -1117,6 +1119,8 @@ mod counts {
     thread_local! {
         /// Items whose words were read for their hash.
         pub static READ: Cell<usize> = const { Cell::new(0) };
+        /// Rows made, or made again.
+        pub static MADE: Cell<usize> = const { Cell::new(0) };
         /// Messages whose Markdown was read.
         pub static PARSED: Cell<usize> = const { Cell::new(0) };
         /// Pieces of text the glossary was searched for.
