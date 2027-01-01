@@ -157,6 +157,52 @@ mod tests {
         assert!(!selected(&h));
     }
 
+    /// A drop-down and a menu that were opened with the mouse while nothing had the keyboard are
+    /// gone through with the arrow keys and Tab, and Enter picks the row it is on.
+    #[test]
+    fn a_list_opened_with_the_mouse_is_driven_from_the_keyboard() {
+        let mut wrong = Vec::new();
+        for (is_menu, key) in [(false, Key::ArrowDown), (false, Key::Tab), (true, Key::ArrowDown), (true, Key::Tab)] {
+            let mut is_installed = false;
+            let show = move |ui: &mut egui::Ui, picked: &mut Option<usize>| {
+                if !std::mem::replace(&mut is_installed, true) {
+                    super::install(ui.ctx());
+                }
+                let rows = |ui: &mut egui::Ui| {
+                    for n in 1..4 {
+                        if ui.button(format!("Row {n}")).clicked() {
+                            *picked = Some(n);
+                        }
+                    }
+                };
+                if is_menu {
+                    ui.menu_button("Open", rows);
+                } else {
+                    egui::ComboBox::from_label("Open").show_ui(ui, rows);
+                }
+            };
+            let mut h = Harness::builder().with_size(egui::vec2(400.0, 400.0)).build_ui_state(show, None);
+            let opens = if is_menu { h.get_by_label("Open") } else { h.get_by_role(egui::accesskit::Role::ComboBox) }.rect().center();
+            h.hover_at(opens);
+            h.step();
+            h.drag_at(opens);
+            h.step();
+            h.drop_at(opens);
+            h.run_steps(4);
+            assert!(h.query_by_label("Row 1").is_some() && h.ctx.memory(|m| m.focused().is_none()));
+            for key in [key, key, Key::Enter] {
+                for pressed in [true, false] {
+                    h.event(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+                    h.run_steps(2);
+                }
+            }
+            if h.state().is_none() {
+                wrong.push((if is_menu { "menu" } else { "drop-down" }, key));
+            }
+        }
+        assert!(wrong.is_empty(), "nothing was picked in {wrong:?}");
+    }
+
     /// The library's shortcuts are off, and what egui itself did with a key it still does: the quit shortcut asks the
     /// window to close, and Ctrl with the wheel is a zoom gesture that leaves the app's own zoom alone.
     #[test]
