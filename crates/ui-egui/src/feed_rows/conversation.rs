@@ -7,7 +7,7 @@
 //! changes what a row's plan is made from, and the row is as high as its plan on the next frame.
 
 use super::around::{self, Around, Details, Finished, Wait};
-use super::position::{Position, Scroll};
+use super::position::{Position, Scroll, person_scrolls};
 use super::{FeedRows, Look, RowKey, Rows, Shots, dress, part};
 use crate::i18n::{language, tr, trf};
 use crate::just_ask::Asked;
@@ -167,6 +167,9 @@ impl Conversation {
         let ctx = ui.ctx().clone();
         let t = Tokens::get(&ctx);
         let view = ui.available_rect_before_wrap();
+        if person_scrolls(ui, view) {
+            self.position.person_scrolls();
+        }
         let checks = selecting::column(app, &ctx, &ws.root);
         let area = view.with_min_x((view.min.x + checks.width()).min(view.max.x));
         let page = Page::read(app, ui, ws, &self.rows);

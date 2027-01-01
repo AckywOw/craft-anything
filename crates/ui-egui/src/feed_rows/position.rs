@@ -5,11 +5,11 @@
 
 use super::RowKey;
 use crate::feed_view::JUMP_AWAY;
-use crate::theme::space;
+use crate::theme::{SCROLL_ROOM, space};
 use craft_behavior::{RevealAlign, SavedPosition};
 use craft_ui::contract::ShownRow;
 use craft_ui::list::RichListState;
-use egui::Rect;
+use egui::{Event, Key, Rect, TouchPhase, Ui};
 
 /// How far one press of an arrow key scrolls.
 pub const STEP: f32 = 48.0;
@@ -32,6 +32,33 @@ struct Chosen {
     key: RowKey,
     /// The list was told.
     asked: bool,
+}
+
+/// Whether the person scrolls what is in `view` on this frame: with the wheel, by touch, with the
+/// scroll bar, or with a key that a control in it leaves to what it is in. The list does all of
+/// these itself and doesn't tell.
+pub(super) fn person_scrolls(ui: &Ui, view: Rect) -> bool {
+    let bar = view.with_min_x(view.max.x - SCROLL_ROOM);
+    let over = ui.rect_contains_pointer(view);
+    let by_pointer = ui.input(|input| {
+        let on_bar = input.pointer.primary_down() && input.pointer.press_origin().is_some_and(|at| bar.contains(at));
+        on_bar
+            || input.raw.events.iter().any(|event| match event {
+                Event::MouseWheel { .. } => over,
+                Event::Touch { phase: TouchPhase::Move, pos, .. } => view.contains(*pos),
+                _ => false,
+            })
+    });
+    by_pointer || {
+        let ctx = ui.ctx();
+        let has_keyboard = || {
+            ctx.memory(|memory| memory.focused())
+                .and_then(|id| ctx.read_response(id))
+                .is_some_and(|focused| focused.layer_id == ui.layer_id() && view.intersects(focused.rect))
+        };
+        let scrolls = |event: &Event| matches!(event, Event::Key { key: Key::PageUp | Key::PageDown | Key::Home | Key::End, pressed: true, .. });
+        craft_ui::runtime::keys::pass_events(ctx).iter().any(|(_, event)| scrolls(event)) && has_keyboard()
+    }
 }
 
 /// Where the conversation is, and where it is going.
@@ -81,9 +108,14 @@ impl Position {
         self.list.follows_end()
     }
 
+    /// The person scrolls: nothing is brought into view or back to its place any more.
+    pub(super) fn person_scrolls(&mut self) {
+        (self.chosen, self.pressed) = (None, None);
+    }
+
     /// "Jump to latest".
     pub fn jump_to_latest(&mut self) {
-        self.chosen = None;
+        self.person_scrolls();
         self.list.follow_end();
     }
 
@@ -95,7 +127,7 @@ impl Position {
 
     /// The keyboard scrolls the conversation as a whole.
     pub fn scroll(&mut self, by: Scroll) {
-        self.chosen = None;
+        self.person_scrolls();
         let list = self.list.list_mut();
         match by {
             Scroll::Steps(steps) => list.scroll_by(f64::from(steps * STEP)),
@@ -107,7 +139,7 @@ impl Position {
 
     /// Brings the row of a find match into the middle of the view.
     pub fn show_match(&mut self, key: RowKey) {
-        (self.chosen, self.pressed) = (None, None);
+        self.person_scrolls();
         self.list.reveal(key, RevealAlign::Center);
     }
 
