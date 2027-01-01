@@ -1834,6 +1834,11 @@ the raw key went deaf then, egui's own among them: `Modal::should_close`, and th
 selected in labels. Read Esc through `keys::escape_pressed`, `take_escape` or `dialog_closes`, and
 clipboard events with `runtime::clipboard_events` added, and test each key with nothing focused too.
 
+**A shared library taken without the fixes it builds with.** craft-libs patches some of its own
+dependencies, and a git dependency's `[patch.crates-io]` doesn't reach the app: it built and passed
+its tests with an skrifa that a Hebrew letter could hang. When a craft-libs `rev` moves, compare the
+patches in its root `Cargo.toml` with ours, for each crate and version in our `Cargo.lock`.
+
 **A view that asked to be scrolled on every frame.** The command palette called `scroll_to_me` on
 the selected row each frame, so the wheel's scroll was pulled back to it at once and the list
 kept jumping to the top (#584). Scroll something into view on the frame it changed (a key, a new

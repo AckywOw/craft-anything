@@ -5236,8 +5236,7 @@ dependencies = [
 [[package]]
 name = "kurbo"
 version = "0.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4b60dfc32f652b926df6192e55525b16d186c69d47876c3ead4da5cc9f8450e2"
+source = "git+https://github.com/storytold/craft-libs?rev=9363a34561930724f1f17604319a2c64d45789ca#9363a34561930724f1f17604319a2c64d45789ca"
 dependencies = [
  "arrayvec",
  "euclid",
@@ -8378,8 +8377,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 [[package]]
 name = "simplecss"
 version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a9c6883ca9c3c7c90e888de77b7a5c849c779d25d74a1269b0218b14e8b136c"
+source = "git+https://github.com/storytold/craft-libs?rev=9363a34561930724f1f17604319a2c64d45789ca#9363a34561930724f1f17604319a2c64d45789ca"
 dependencies = [
  "log",
 ]
@@ -8393,8 +8391,7 @@ checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 [[package]]
 name = "skrifa"
 version = "0.44.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
+source = "git+https://github.com/storytold/craft-libs?rev=9363a34561930724f1f17604319a2c64d45789ca#9363a34561930724f1f17604319a2c64d45789ca"
 dependencies = [
  "bytemuck",
  "read-fonts 0.41.0",
@@ -9197,8 +9194,7 @@ dependencies = [
 [[package]]
 name = "usvg"
 version = "0.48.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "977d0a4abdef933f424a99fe09f95576e089b90aebc6f016a3bc813762493e91"
+source = "git+https://github.com/storytold/craft-libs?rev=9363a34561930724f1f17604319a2c64d45789ca#9363a34561930724f1f17604319a2c64d45789ca"
 dependencies = [
  "data-url",
  "imagesize 0.15.0",

@@ -151,6 +151,13 @@ wgpu-hal = { path = "vendor/wgpu-hal" }
 # craft-ui's icons go through craft-pathops, which needs craft-libs' own fixes to linesweeper; a git
 # dependency's patches don't reach us, so it asks each app for this entry. Moves with the craft-libs rev.
 linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "9363a34561930724f1f17604319a2c64d45789ca" }
+# The same for the font, curve and SVG crates under craft-ui. skrifa's is the one that matters most:
+# a Hebrew letter of a TrueType font without hinting instructions could hang its hinter. craft-libs
+# also patches vello_common and vello_cpu 0.0.8; only 0.2 is used here, so those have no entry.
+skrifa = { git = "https://github.com/storytold/craft-libs", rev = "9363a34561930724f1f17604319a2c64d45789ca" }
+kurbo = { git = "https://github.com/storytold/craft-libs", rev = "9363a34561930724f1f17604319a2c64d45789ca" }
+usvg = { git = "https://github.com/storytold/craft-libs", rev = "9363a34561930724f1f17604319a2c64d45789ca" }
+simplecss = { git = "https://github.com/storytold/craft-libs", rev = "9363a34561930724f1f17604319a2c64d45789ca" }
 # storytold/winit (matching storytold/egui and craft-libs).
 winit = { git = "https://github.com/storytold/winit.git", rev = "b760984a9ed185e0ad3458b5f958f03a05a4cc61" }
 # egui 0.37 from storytold/egui (HarfRust text shaping and Indic script support).
