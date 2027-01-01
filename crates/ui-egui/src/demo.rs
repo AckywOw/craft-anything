@@ -135,6 +135,8 @@ pub fn deep(app: &mut CraftApp) {
 
 /// A headless app over `engine` (no disk writes, no dialogs).
 pub fn app(engine: Arc<Engine>) -> CraftApp {
+    // No test and no picture may pass on a part that wasn't drawn.
+    crate::let_guarded_panics_through(true);
     // AI changes made in a demo or a test (adding, turning off, removing one) go to a folder of
     // its own, never the person's settings or system keychain.
     let store = isolated_demo_dir("app");

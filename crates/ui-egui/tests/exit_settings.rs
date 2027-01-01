@@ -34,6 +34,7 @@ fn exit_save_preserves_latest_ai_and_pending_app_settings() {
         options: BackendOptions { cli_model: Some("test/old".into()), cli_thinking: Some(Effort::Low), ..Default::default() },
     };
     hub.add_backend_with(entry.clone(), None).unwrap();
+    craft_anything_ui_egui::let_guarded_panics_through(true);
     let mut app = CraftApp::new(engine.clone(), hub.clone());
     app.settings.mode = Mode::Experienced;
     app.settings.language = "de".into();

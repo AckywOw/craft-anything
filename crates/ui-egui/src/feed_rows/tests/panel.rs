@@ -827,6 +827,25 @@ fn scrolling_lets_go_of_a_row_that_was_chosen() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Where drawing the conversation panics, the person is told so in its place, and it is there again
+/// once it can be drawn. In a test the panic goes on.
+#[test]
+fn a_conversation_that_cannot_be_drawn_says_so() {
+    let mut panel = Panel::new(Vec2::new(700.0, 600.0), true, mixed_feed(2));
+    let before = panel.rest();
+    let says_so = |panel: &Panel| panel.h.query_by_label_contains("hit a bug and was skipped").is_some();
+    assert!(!says_so(&panel));
+    panel.talk.borrow_mut().breaks = true;
+    let was = crate::let_guarded_panics_through(false);
+    panel.step();
+    assert!(says_so(&panel));
+    panel.talk.borrow_mut().breaks = false;
+    assert!(panel.rest().rows == before.rows && !says_so(&panel), "it is there again");
+    crate::let_guarded_panics_through(was);
+    panel.talk.borrow_mut().breaks = true;
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| panel.step())).is_err(), "a test sees the panic");
+}
+
 /// A row that is chosen in the outline while one that was opened is still measured comes: the opened
 /// one is not put back to its place instead.
 #[test]

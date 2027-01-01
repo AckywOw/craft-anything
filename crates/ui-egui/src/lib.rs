@@ -3238,22 +3238,41 @@ impl CraftApp {
     }
 }
 
+thread_local! {
+    /// What [`guard`] catches on this thread goes on.
+    static GUARD_LETS_THROUGH: std::cell::Cell<bool> = const { std::cell::Cell::new(cfg!(test)) };
+}
+
+/// Whether a panic under [`guard`] goes on on this thread, so a test fails where the app would show
+/// less. It does in the unit tests and once [`demo::app`] made an app. Returns what it was.
+pub fn let_guarded_panics_through(through: bool) -> bool {
+    GUARD_LETS_THROUGH.replace(through)
+}
+
 pub fn guard<R>(what: &str, f: impl FnOnce() -> R) -> Option<R> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(r) => Some(r),
         Err(p) => {
             let msg = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
             log::error!("{what} panicked: {msg}");
+            if GUARD_LETS_THROUGH.get() {
+                std::panic::resume_unwind(p);
+            }
             None
         }
     }
+}
+
+/// Stands where a part of the screen panicked.
+pub(crate) fn skipped_part(ui: &mut egui::Ui) {
+    notice::Notice::danger(&tr("Part of this screen hit a bug and was skipped. Your work is safe.")).show(ui);
 }
 
 /// Draw part of the UI; a panic shows a calm notice in its place instead of crashing.
 pub fn guard_ui(ui: &mut egui::Ui, what: &str, f: impl FnOnce(&mut egui::Ui)) {
     let ok = guard(what, || f(ui)).is_some();
     if !ok {
-        notice::Notice::danger(&tr("Part of this screen hit a bug and was skipped. Your work is safe.")).show(ui);
+        skipped_part(ui);
     }
 }
 

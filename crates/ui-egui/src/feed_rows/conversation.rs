@@ -124,6 +124,9 @@ pub struct Conversation {
     top: f32,
     width: f32,
     shown: Vec<ShownRow<RowKey>>,
+    /// Drawing it panics.
+    #[cfg(test)]
+    pub(super) breaks: bool,
 }
 
 impl Conversation {
@@ -192,6 +195,8 @@ impl Conversation {
         let asked = &*asked;
         let feed = std::mem::take(&mut app.state.feed);
         let drawn = crate::guard("conversation", || {
+            #[cfg(test)]
+            assert!(!self.breaks, "the conversation breaks");
             let words_ui = ui.new_child(UiBuilder::new());
             let button = |label: &str, icon: bool, size: ControlSize| {
                 Button::new(ButtonKind::Secondary, label).icon(icon.then_some("check")).size(size).width(&words_ui)
@@ -266,8 +271,9 @@ impl Conversation {
         if let Some(kept) = kept {
             app.asked.insert(ws.root.clone(), kept);
         }
-        #[cfg(test)]
-        assert!(drawn.is_some(), "drawing the conversation panicked");
+        if drawn.is_none() {
+            crate::skipped_part(&mut ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Min))));
+        }
         for act in drawn.unwrap_or_default() {
             self.perform(app, &ctx, ws, act);
         }
