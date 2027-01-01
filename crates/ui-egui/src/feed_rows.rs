@@ -16,6 +16,7 @@
 
 pub mod around;
 pub mod conversation;
+pub mod digest;
 pub mod position;
 
 use crate::i18n::{tr, trf};
@@ -187,7 +188,7 @@ pub struct Look<'a> {
     /// The last failure offers what to do next, with these words on the last run.
     pub retry: Option<Option<String>>,
     /// The pictures of the checks.
-    pub shots: &'a HashMap<FeedId, Shots>,
+    pub shots: &'a digest::Pictures,
     /// The language the words are in.
     pub language: &'a str,
     pub button: ButtonWidth<'a>,
@@ -202,8 +203,8 @@ impl Look<'_> {
         let beside = message_actions::beside(*width);
         // One label stands for the fonts all of them are drawn in.
         let sample = button("Allow once", false, ControlSize::Medium).to_bits();
+        let shots = shots.print();
         // These have no order.
-        let shots = shots.iter().fold(0, |all, shot| all ^ Hash::of(&shot));
         let in_region = in_region.iter().fold(0, |all, request| all ^ Hash::of(&request));
         let _ = write!(hash, "{advanced}{beside}{running}{in_region}{sending:?}{retry:?}{shots}{sample}{toggles}{language}");
         // A question stays what it is, and its answer comes once.
@@ -986,7 +987,7 @@ impl FeedRows {
                     None => Waiting::Card,
                 };
             }
-            FeedItem::Check(_) => shown.shots = look.shots.get(&id).copied(),
+            FeedItem::Check(_) => shown.shots = look.shots.get(&id),
             FeedItem::Error { .. } if feed.iter().skip(at + 1).all(is_fresh_conversation_note) => {
                 shown.retry.clone_from(&look.retry);
             }
@@ -1133,6 +1134,10 @@ mod counts {
         pub static PARSED: Cell<usize> = const { Cell::new(0) };
         /// Pieces of text the glossary was searched for.
         pub static SEARCHED: Cell<usize> = const { Cell::new(0) };
+        /// Items looked at for what the rows need to know of the whole conversation.
+        pub static VISITED: Cell<usize> = const { Cell::new(0) };
+        /// Checks whose pictures were asked for.
+        pub static PICTURES: Cell<usize> = const { Cell::new(0) };
         /// Rows whose key was asked for.
         pub static KEYS: Cell<usize> = const { Cell::new(0) };
     }

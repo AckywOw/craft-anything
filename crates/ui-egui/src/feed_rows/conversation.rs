@@ -7,6 +7,7 @@
 //! changes what a row's plan is made from, and the row is as high as its plan on the next frame.
 
 use super::around::{self, Around, Details, Finished, Wait};
+use super::digest::{Digest, Pictures};
 use super::position::{Position, Scroll, person_scrolls};
 use super::{FeedRows, Look, RowKey, Rows, Shots, dress, part};
 use crate::i18n::{language, tr, trf};
@@ -107,6 +108,8 @@ struct Left {
 pub struct Conversation {
     root: PathBuf,
     rows: FeedRows,
+    digest: Digest,
+    shots: Pictures,
     position: Position,
     left: HashMap<PathBuf, Left>,
     places: Places,
@@ -142,6 +145,7 @@ impl Conversation {
         let Left { toggled, place } = self.left.remove(root).unwrap_or_default();
         self.rows = FeedRows::default();
         self.rows.set_toggled(toggled);
+        (self.digest, self.shots) = Default::default();
         self.position = Position::at(place.as_ref());
         self.places = Places::default();
         self.shown.clear();
@@ -172,7 +176,6 @@ impl Conversation {
         }
         let checks = selecting::column(app, &ctx, &ws.root);
         let area = view.with_min_x((view.min.x + checks.width()).min(view.max.x));
-        let page = Page::read(app, ui, ws, &self.rows);
         // None where the project's questions were not read yet.
         let mut kept = app.asked.remove(&ws.root);
         let asked = kept.as_deref_mut().unwrap_or_default();
@@ -186,10 +189,17 @@ impl Conversation {
             let button = |label: &str, icon: bool, size: ControlSize| {
                 Button::new(ButtonKind::Secondary, label).icon(icon.then_some("check")).size(size).width(&words_ui)
             };
-            let look = page.look(view.width(), asked, &button);
+            for (_, id) in self.digest.refresh(&feed) {
+                self.shots.expect(id);
+            }
+            let pictures = self.ask_pictures(app, &ctx, ws, &feed);
+            let page = Page::read(app, ui, ws, &self.rows, &feed, &self.digest);
+            let shots = std::mem::take(&mut self.shots);
+            let look = page.look(view.width(), asked, &shots, &button);
             let around = page.around(waiting);
             self.rows.refresh(&feed, &look, &around);
             self.seek(app, ui, ws, &feed, &look, &around);
+            self.shots = shots;
             self.position.begin();
 
             // Under the rows: washes and the marks of find matches, known once the rows are placed.
@@ -205,6 +215,7 @@ impl Conversation {
                 rows: &self.rows,
                 places: &mut self.places,
                 page: &page,
+                pictures,
                 waiting,
                 checks: &checks,
                 view,
@@ -267,6 +278,24 @@ impl Conversation {
                 motion::next_frame(&ctx);
             }
         }
+    }
+
+    /// The pictures of the checks that were in view on the last frame, whose sizes their rows take.
+    fn ask_pictures(&mut self, app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace, feed: &Feed) -> HashMap<FeedId, Option<[(&'static str, Thumb); 2]>> {
+        let mut pictures = HashMap::new();
+        for row in &self.shown {
+            let RowKey::Item(id) = &row.key else { continue };
+            let Some(at) = self.rows.places.get(&row.key).map(|at| self.rows.items(*at).start) else { continue };
+            // The feed may have changed since.
+            let Some(FeedItem::Check(check)) = feed.get(at).filter(|_| feed.id(at).as_ref() == Some(id)) else { continue };
+            if check.similarity.is_none() {
+                continue;
+            }
+            let both = pictures_of(app, ctx, ws, check);
+            self.shots.set(id, both.as_ref().map(shots_of));
+            pictures.insert(id.clone(), both);
+        }
+        pictures
     }
 
     /// Scrolls it, when the conversation as a whole has the keyboard.
@@ -377,8 +406,6 @@ struct Page {
     in_region: HashMap<String, String>,
     sending: Vec<String>,
     retry: Option<Option<String>>,
-    shots: HashMap<FeedId, Shots>,
-    pictures: HashMap<FeedId, [(&'static str, Thumb); 2]>,
     reading: Option<(Wait, u64)>,
     status: Option<(Wait, u64)>,
     carry_on: Option<(&'static str, &'static str)>,
@@ -390,32 +417,12 @@ struct Page {
 }
 
 impl Page {
-    fn read(app: &mut CraftApp, ui: &Ui, ws: &Workspace, rows: &FeedRows) -> Page {
+    /// What `app` says beside its conversation, which is `feed` with its `digest`.
+    fn read(app: &CraftApp, ui: &Ui, ws: &Workspace, rows: &FeedRows, feed: &Feed, digest: &Digest) -> Page {
         let ctx = ui.ctx();
         let (advanced, running) = (!app.beginner(), app.running());
-        let checks: Vec<(FeedId, CheckResult)> = {
-            let compared = |check: &CheckResult| check.similarity.is_some();
-            let entries = app.state.feed.entries();
-            entries
-                .filter_map(|entry| matches!(entry.item, FeedItem::Check(check) if compared(check)).then(|| (entry.id, entry.item)))
-                .filter_map(check_of)
-                .collect()
-        };
-        let (mut shots, mut pictures) = (HashMap::new(), HashMap::new());
-        for (id, check) in checks {
-            let page = project::picked_page(ctx, &check);
-            let Some(both) = project::check_shots(app, ctx, ws, &check, page) else { continue };
-            let size = |thumb: &Thumb| if let Thumb::Ready(picture) = thumb { Some(picture.size_vec2()) } else { None };
-            let sizes = size(&both[0].1).zip(size(&both[1].1));
-            shots.insert(id.clone(), sizes.map_or(Shots::Loading, |(original, built)| Shots::Ready([original, built])));
-            pictures.insert(id, both);
-        }
         let shown_there = ctx.data(|d| d.get_temp::<Vec<String>>(Id::unique(("needs-you-in-region", &ws.root)))).unwrap_or_default();
         let registry = app.engine.registry();
-        let waits = app.state.feed.iter().rev().filter_map(|item| match item {
-            FeedItem::Ask { request, answer: None, .. } => Some(request),
-            _ => None,
-        });
         let title = |request: &Request| match request.kind {
             RequestKind::Approval => needs_you::title(request, needs_you::Asked::of(request, |id| registry.get(id).map(|spec| spec.effects))),
             _ => request.title.clone(),
@@ -423,7 +430,7 @@ impl Page {
         let in_region = if shown_there.is_empty() {
             HashMap::new()
         } else {
-            waits.filter(|request| shown_there.contains(&request.id)).map(|request| (request.id.clone(), title(request))).collect()
+            digest.open(feed).rev().filter(|request| shown_there.contains(&request.id)).map(|request| (request.id.clone(), title(request))).collect()
         };
         let can_continue = project::can_continue(app, ws);
         let t = Tokens::get(ctx);
@@ -431,11 +438,12 @@ impl Page {
             let seconds = widgets::waited(ui, Id::unique((id, &ws.root)), began);
             (Wait { title: tr(title), words: widgets::wait_words(seconds, detail, quiet), clock: text_width(ui, widgets::wait_clock(seconds, &t)) }, seconds)
         };
-        let status = project::build_status(app, &app.state.feed).map(|s| wait("feed-status", &s.title, s.detail.as_deref(), s.began, s.quiet));
+        let status = project::shows_status(app, feed.last()).then(|| digest.told(feed)).and_then(|told| project::status_of(app, &told));
+        let status = status.map(|s| wait("feed-status", &s.title, s.detail.as_deref(), s.began, s.quiet));
         let details = app.open_run().filter(|run| run.activity_len() > 0).map(|run| {
             let open = rows.is_toggled(&RowKey::Details);
             let height = open.then(|| activity_box::inline_height(ui, run, project::run_details_box(&ws.root)));
-            (project::run_details_title(app, run, status.is_some()), height)
+            (project::run_details_title(app, run, status.is_some(), || digest.open(feed).next()), height)
         });
         let finished = project::is_finished(app, ws).then(|| Finished {
             ready: project::outcome_words(&app.kinds, ws).ready,
@@ -447,8 +455,6 @@ impl Page {
             in_region,
             sending: project::answers_on_their_way(app, &ws.root),
             retry: (!running && !can_continue).then(|| project::last_run_words(app, &ws.root)),
-            shots,
-            pictures,
             reading: project::reading_conversation(app, &ws.root).then(|| wait("feed-reading", "Reading the conversation", None, None, None)),
             status,
             carry_on: can_continue.then(|| project::continue_words(app, ws)),
@@ -459,7 +465,7 @@ impl Page {
         }
     }
 
-    fn look<'a>(&'a self, width: f32, asked: &'a [Asked], button: super::ButtonWidth<'a>) -> Look<'a> {
+    fn look<'a>(&'a self, width: f32, asked: &'a [Asked], shots: &'a Pictures, button: super::ButtonWidth<'a>) -> Look<'a> {
         Look {
             advanced: self.advanced,
             width,
@@ -468,7 +474,7 @@ impl Page {
             in_region: &self.in_region,
             sending: &self.sending,
             retry: self.retry.clone(),
-            shots: &self.shots,
+            shots,
             language: &self.language,
             button,
         }
@@ -488,11 +494,17 @@ impl Page {
     }
 }
 
-fn check_of((id, item): (FeedId, &FeedItem)) -> Option<(FeedId, CheckResult)> {
-    match item {
-        FeedItem::Check(check) => Some((id, check.clone())),
-        _ => None,
-    }
+/// The pictures of the page that is picked of `check`, under their names; `None` where it has none.
+fn pictures_of(app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace, check: &CheckResult) -> Option<[(&'static str, Thumb); 2]> {
+    #[cfg(test)]
+    super::counts::add(&super::counts::PICTURES);
+    project::check_shots(app, ctx, ws, check, project::picked_page(ctx, check))
+}
+
+/// What a row's height takes from the pictures of its check.
+fn shots_of(both: &[(&'static str, Thumb); 2]) -> Shots {
+    let size = |thumb: &Thumb| if let Thumb::Ready(picture) = thumb { Some(picture.size_vec2()) } else { None };
+    size(&both[0].1).zip(size(&both[1].1)).map_or(Shots::Loading, |(original, built)| Shots::Ready([original, built]))
 }
 
 /// How wide the app shows `text` on one line.
@@ -509,6 +521,8 @@ struct Stage<'a> {
     rows: &'a FeedRows,
     places: &'a mut Places,
     page: &'a Page,
+    /// The pictures of the checks in view.
+    pictures: HashMap<FeedId, Option<[(&'static str, Thumb); 2]>>,
     waiting: &'a [Note],
     checks: &'a Column,
     stars: HashSet<u64>,
@@ -560,7 +574,7 @@ impl Stage<'_> {
                 toggle(feed_view::work_row(ui, id, &facts, self.rows.is_toggled(key)).clicked())
             }
             RowKey::Item(id) => {
-                let item = self.feed.get(self.feed.position(id)?)?;
+                let item = self.rows.places.get(key).and_then(|at| self.feed.get(self.rows.items(*at).start))?;
                 self.item(ui, key, id, item, slot, nth)
             }
             RowKey::Asked(nth) => self.asked(ui, key, *nth, slot),
@@ -661,8 +675,14 @@ impl Stage<'_> {
                 let pressed = project::page_row(ui, check.pages.get(page)?, picked, self.app.settings.build.good_enough, &t);
                 pressed.then_some(Act::Page(check.round, page))
             }
-            (part::SHOT_NAMES | part::SHOTS, FeedItem::Check(_)) => {
-                let both = self.page.pictures.get(id)?;
+            (part::SHOT_NAMES | part::SHOTS, FeedItem::Check(check)) => {
+                if !self.pictures.contains_key(id) {
+                    // It just came into view: what its row makes of their sizes shows next.
+                    let both = pictures_of(self.app, &ctx, self.ws, check);
+                    self.pictures.insert(id.clone(), both);
+                    motion::next_frame(&ctx);
+                }
+                let both = self.pictures.get(id)?.as_ref()?;
                 let wide = (slot.rect.width() - space::MD) / 2.0;
                 for (name, picture) in both {
                     let left = if *name == both[0].0 { 0.0 } else { wide + space::MD };

@@ -2,6 +2,7 @@
 //! on to, what a refresh costs, and a panel with a real conversation in craft-ui's `RichList`.
 
 use super::around::Around;
+use super::digest::{Digest, Pictures};
 use super::*;
 use crate::state::UserItem;
 use crate::theme::{ThemeKind, Tokens, craft_look};
@@ -164,7 +165,7 @@ struct Page {
     in_region: HashMap<String, String>,
     sending: Vec<String>,
     retry: Option<Option<String>>,
-    shots: HashMap<FeedId, Shots>,
+    shots: Pictures,
     asked: Vec<Asked>,
     language: String,
 }
@@ -178,7 +179,7 @@ impl Page {
             in_region: HashMap::new(),
             sending: Vec::new(),
             retry: Some(None),
-            shots: HashMap::new(),
+            shots: Pictures::default(),
             asked: Vec::new(),
             language: crate::i18n::language(),
         }
@@ -484,8 +485,8 @@ fn a_row_whose_plan_changes_has_another_content_and_the_rows_another_revision() 
         ("a request in Needs you", Box::new(|page| page.in_region.extend([("q".into(), "Sync?".into())])), usual),
         ("no way to go on from a failure", Box::new(|page| page.retry = None), usual),
         ("the words on the last run", Box::new(|page| page.retry = Some(Some("It took 2 minutes.".into()))), usual),
-        ("pictures on their way", Box::new(|page| page.shots.extend([(check.clone(), Shots::Loading)])), usual),
-        ("pictures", Box::new(|page| page.shots.extend([(check.clone(), Shots::Ready([Vec2::new(100.0, 70.0); 2]))])), usual),
+        ("pictures on their way", Box::new(|page| page.shots.set(&check, Some(Shots::Loading))), usual),
+        ("pictures", Box::new(|page| page.shots.set(&check, Some(Shots::Ready([Vec2::new(100.0, 70.0); 2])))), usual),
         ("a question that opens or folds", Box::new(|page| page.asked[0].collapsed ^= true), usual),
         ("a question without its answer", Box::new(|page| page.asked[0].answer = None), usual),
         ("the buttons' width", Box::new(|_| {}), large),
@@ -677,7 +678,13 @@ fn a_refresh_after_each_change_comes_to_the_same_rows() {
         let page = Page::new(advanced, 820.0);
         let mut feed = Feed::new();
         let mut rows = FeedRows::default();
+        let mut digest = Digest::default();
         let mut same = |feed: &Feed, what: &str| {
+            let mut afresh = Digest::default();
+            digest.refresh(feed);
+            afresh.refresh(feed);
+            assert_eq!(digest, afresh, "{what}");
+            assert_eq!(digest.told(feed), project::Told::of(feed), "{what}");
             rows.refresh(feed, &page.look(&some_width), &Around::default());
             let all = refreshed(feed, &page);
             let of = |rows: &FeedRows| rows.rows.iter().map(|row| (row.key.clone(), row.items.clone(), row.content, row.named)).collect::<Vec<_>>();
@@ -729,6 +736,26 @@ fn a_change_costs_the_same_in_a_long_conversation() {
     };
     assert_eq!(cost(3), [1, 1, 0, 0, 0, 0]);
     assert_eq!(cost(300), cost(3));
+}
+
+/// The rows are told of the checks' pictures whatever order those came in, and a picture that is
+/// read again leaves its row as high as it was.
+#[test]
+fn pictures_have_no_order_and_keep_their_sizes_while_they_are_read_again() {
+    let feed = mixed_feed(2);
+    let (one, two) = (feed.id(8).expect("a check"), feed.id(22).expect("a check"));
+    let ready = Some(Shots::Ready([Vec2::new(100.0, 70.0); 2]));
+    let (mut first, mut second) = (Pictures::default(), Pictures::default());
+    first.set(&one, ready);
+    let before = first.print();
+    first.set(&two, None);
+    second.set(&two, None);
+    second.set(&one, Some(Shots::Loading));
+    assert_ne!(first.print(), second.print());
+    second.set(&one, ready);
+    assert!(first.print() == second.print() && first.print() != before);
+    second.set(&one, Some(Shots::Loading));
+    assert_eq!((second.get(&one), second.print()), (ready, first.print()));
 }
 
 /// A message's Markdown is read, and the glossary searched for it, once for as long as it is the

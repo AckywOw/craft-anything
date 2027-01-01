@@ -684,6 +684,37 @@ fn scrolling_lets_go_of_a_row_that_was_chosen() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A frame at rest looks at no item of the conversation but the rows it draws, and asks for the
+/// pictures of the checks in view only; one more item costs as much in a long conversation as in a
+/// short one.
+#[test]
+fn a_frame_costs_the_same_in_a_long_conversation() {
+    let cost = |turns: usize| {
+        let mut feed = mixed_feed(turns);
+        // Two checks that are in view at the end, whatever comes before.
+        feed.extend([you("Check it again"), check_with_pages(), check_with_pages(), said("Both are fine.")]);
+        let mut panel = Panel::new(Vec2::new(700.0, 600.0), true, feed);
+        panel.rest();
+        let all = [&counts::VISITED, &counts::READ, &counts::PICTURES];
+        let of = |panel: &mut Panel, run: &dyn Fn(&mut Panel)| {
+            let before = all.map(|count| count.with(Cell::get));
+            run(panel);
+            let after = all.map(|count| count.with(Cell::get));
+            [0, 1, 2].map(|nth| after[nth] - before[nth])
+        };
+        let rest = of(&mut panel, &|panel| drop(panel.step()));
+        let came = of(&mut panel, &|panel| {
+            panel.says("One more.");
+            panel.step();
+        });
+        (rest, came)
+    };
+    let (rest, came) = cost(3);
+    assert!(rest[..2] == [0, 0] && rest[2] > 0, "{rest:?}");
+    assert!(came[0] > 0 && came[1] > 0, "{came:?}");
+    assert_eq!(cost(100), (rest, came));
+}
+
 // ---- what the controls do ------------------------------------------------------------------------
 
 fn check_with_pages() -> FeedItem {

@@ -2571,41 +2571,74 @@ pub(crate) struct BuildStatus {
     pub quiet: Option<std::time::Duration>,
 }
 
+/// What the status row of a build is made from, of its conversation.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Told<'a> {
+    /// The checklist that is pinned over the prompt box.
+    pub plan: Option<&'a [PlanStep]>,
+    /// The words of the last step.
+    pub step: Option<&'a str>,
+    /// How many tool calls finished since.
+    pub done: usize,
+    /// The first request without an answer.
+    pub open: Option<&'a Request>,
+}
+
+impl<'a> Told<'a> {
+    pub(crate) fn of(items: &'a [FeedItem]) -> Self {
+        let step = items.iter().rposition(|i| matches!(i, FeedItem::Step { .. }));
+        let done = items[step.map_or(0, |s| s + 1)..]
+            .iter()
+            .map(|i| match i {
+                FeedItem::Work { tools, .. } => tools.iter().filter(|(_, d)| d.is_some()).count(),
+                _ => 0,
+            })
+            .sum();
+        let step = step.and_then(|s| match &items[s] {
+            FeedItem::Step { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        Told { plan: plan(items), step, done, open: open_request(items) }
+    }
+}
+
+/// The first request of a conversation that has no answer.
+fn open_request(items: &[FeedItem]) -> Option<&Request> {
+    items.iter().find_map(|i| match i {
+        FeedItem::Ask { request, answer: None, .. } => Some(request),
+        _ => None,
+    })
+}
+
 /// The status row of the build of the open project, whose conversation is `items`; `None` where none
 /// shows.
-pub(crate) fn build_status(app: &CraftApp, items: &[FeedItem]) -> Option<BuildStatus> {
+fn build_status(app: &CraftApp, items: &[FeedItem]) -> Option<BuildStatus> {
+    shows_status(app, items.last()).then(|| Told::of(items)).and_then(|told| status_of(app, &told))
+}
+
+/// Whether the build of the open project has a status row after the item `last`, where no
+/// checklist is pinned.
+pub(crate) fn shows_status(app: &CraftApp, last: Option<&FeedItem>) -> bool {
+    app.running() && !matches!(last, Some(FeedItem::Agent { streaming: true, .. }) | Some(FeedItem::Ask { answer: None, .. }))
+}
+
+/// The status row of a build that [shows](shows_status) one.
+pub(crate) fn status_of(app: &CraftApp, told: &Told<'_>) -> Option<BuildStatus> {
     // With a plan pinned below, it shows the work and the clock; one progress display, not two.
-    let pinned = plan(items).is_some();
-    let status_row =
-        app.running() && !pinned && !matches!(items.last(), Some(FeedItem::Agent { streaming: true, .. }) | Some(FeedItem::Ask { answer: None, .. }));
-    if !status_row {
+    if told.plan.is_some() {
         return None;
     }
     // What it's on (the latest step) and how much it has done since, so progress is visible
     // even in Simple mode where the tool-by-tool work is hidden.
-    let step = items.iter().rposition(|i| matches!(i, FeedItem::Step { .. }));
-    // The builder's own words for the step it's on, else the workflow's stage.
-    let doing = plan(items).and_then(|p| p.iter().find(|s| s.status == PlanStatus::Doing)).map(|s| s.doing.as_str());
-    let title = doing.or_else(|| {
-        step.and_then(|s| match &items[s] {
-            FeedItem::Step { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-    });
-    let done: usize = items[step.map_or(0, |s| s + 1)..]
-        .iter()
-        .map(|i| match i {
-            FeedItem::Work { tools, .. } => tools.iter().filter(|(_, d)| d.is_some()).count(),
-            _ => 0,
-        })
-        .sum();
+    let (title, done) = (told.step, told.done);
     // The action under way: the command or file it's on, not only how many went before.
     let now = app.open_run().map(RebuildRun::activity_now);
-    let detail = [now.as_ref().and_then(|n| now_words(app, n)), (done > 0).then(|| crate::i18n::trf("{n} actions done so far", &[("n", &done.to_string())]))]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("  ·  ");
+    let detail =
+        [now.as_ref().and_then(|n| now_words(app, n, told.open)), (done > 0).then(|| crate::i18n::trf("{n} actions done so far", &[("n", &done.to_string())]))]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("  ·  ");
     let (began, quiet) = app.open_run().map_or((None, None), |r| (Some(r.started()), Some(r.quiet_for())));
     Some(BuildStatus { title: title.unwrap_or("Working on it").to_string(), detail: (!detail.is_empty()).then_some(detail), began, quiet })
 }
@@ -2613,8 +2646,9 @@ pub(crate) fn build_status(app: &CraftApp, items: &[FeedItem]) -> Option<BuildSt
 /// How much of a command or a path fits on the status line; the details have the rest.
 const NOW_LENGTH: usize = 90;
 
-/// "Now: Running cargo test (42s)", or what finished last between actions.
-fn now_words(app: &CraftApp, now: &ActivityNow) -> Option<String> {
+/// "Now: Running cargo test (42s)", or what finished last between actions. `open` is the request
+/// that waits for an answer.
+fn now_words(app: &CraftApp, now: &ActivityNow, open: Option<&Request>) -> Option<String> {
     let short = |w: String| match w.char_indices().nth(NOW_LENGTH) {
         Some((end, _)) => format!("{}…", w.get(..end).unwrap_or_default()),
         None => w,
@@ -2625,10 +2659,6 @@ fn now_words(app: &CraftApp, now: &ActivityNow) -> Option<String> {
     };
     // A card waiting for the person holds the action back: it hasn't started. A request can
     // come before its action is recorded; the card's own title says what it waits on then.
-    let open = app.state.feed.iter().find_map(|i| match i {
-        FeedItem::Ask { request, answer: None, .. } => Some(request),
-        _ => None,
-    });
     if let Some(request) = open {
         let what = now.current.as_ref().map_or_else(|| short(request.title.clone()), |(a, _)| words(a));
         return Some(trf("Waiting for your answer: {what}", &[("what", &what)]));
@@ -2656,7 +2686,7 @@ fn run_details(app: &mut CraftApp, ui: &mut Ui, status_row: bool) {
     if count == 0 {
         return;
     }
-    let title = run_details_title(app, run, status_row);
+    let title = run_details_title(app, run, status_row, || open_request(&app.state.feed));
     let log = run.activity_log();
     let mut open_log = false;
     let mut pop_out = false;
@@ -2682,13 +2712,14 @@ fn run_details(app: &mut CraftApp, ui: &mut Ui, status_row: bool) {
 }
 
 /// What the line over a run's activity says; `status_row`: the row above already says what it's on.
-pub(crate) fn run_details_title(app: &CraftApp, run: &RebuildRun, status_row: bool) -> String {
+/// `open` gives the request that waits for an answer.
+pub(crate) fn run_details_title<'a>(app: &CraftApp, run: &RebuildRun, status_row: bool, open: impl FnOnce() -> Option<&'a Request>) -> String {
     if !app.running() {
         tr("What happened in this build")
     } else if status_row {
         tr("More detail")
     } else {
-        now_words(app, &run.activity_now()).unwrap_or_else(|| tr("More detail"))
+        now_words(app, &run.activity_now(), open()).unwrap_or_else(|| tr("More detail"))
     }
 }
 
