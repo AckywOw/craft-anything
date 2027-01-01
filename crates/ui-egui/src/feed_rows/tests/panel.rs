@@ -1155,6 +1155,38 @@ fn every_control_fits_its_room() {
     assert!(over.is_empty(), "{} in {}:\n{}", over.len(), crate::i18n::language(), over.join("\n"));
 }
 
+/// In a wide window too, what the controls and pictures of a row paint is in the row. The ring around
+/// what has the keyboard may reach a little over its edge.
+#[test]
+fn nothing_is_painted_outside_its_row() {
+    let (_folder, ws, pictures) = picture_book();
+    let high = 20_000.0;
+    let mut panels = [every_control(), pictures].map(|feed| Panel::new(Vec2::new(1700.0, high), true, feed));
+    panels[1].app().workspace = Some(ws);
+    let mut out = Vec::new();
+    for (nth, width) in [(0, 1300.0), (0, 1700.0), (1, 1300.0), (1, 1700.0)] {
+        let panel = &mut panels[nth];
+        panel.size.set(Vec2::new(width, high));
+        panel.rest();
+        while reads_pictures(panel.app()) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            panel.step();
+        }
+        fits::PAINTED.with(|painted| painted.borrow_mut().clear());
+        panel.step();
+        let rows: std::collections::HashMap<_, _> = panel.talk.borrow().shown().iter().map(|row| (row.key.clone(), row.rect)).collect();
+        let painted = fits::PAINTED.with(|painted| painted.take());
+        assert!(painted.iter().any(|(_, part, _)| *part == "shots"), "{width}: pictures are in view");
+        for (key, part, shows) in painted {
+            let row = rows[&key];
+            if !row.expand(space::XS).contains_rect(shows) {
+                out.push(format!("{part} at {width}: {shows:?} of {row:?}"));
+            }
+        }
+    }
+    assert!(out.is_empty(), "{}:\n{}", out.len(), out.join("\n"));
+}
+
 /// The conversation of the pictures: the demo's, with a check's pages and a failure.
 fn pictured() -> Feed {
     let mut feed = demo_feed();

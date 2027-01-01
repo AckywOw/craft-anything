@@ -9,7 +9,7 @@
 use super::around::{self, Around, Details, Finished, Wait};
 use super::digest::Digest;
 use super::position::{Hand, Position, Scroll};
-use super::{FeedRows, Look, RowKey, Rows, dress, part};
+use super::{FeedRows, Look, RowKey, Rows, SHOT_MAX, dress, part};
 use crate::i18n::{language, tr, trf};
 use crate::just_ask::Asked;
 use crate::message_actions::{self, Action};
@@ -531,10 +531,15 @@ impl Stage<'_> {
             // has the keyboard reach a little over the edge.
             let reach = if slot.rect.height() <= 0.0 { self.view } else { slot.rect.expand(space::XS).intersect(self.view) };
             ui.set_clip_rect(reach);
+            #[cfg(test)]
+            let painted = fits::Painted::from(&ui);
             let act = self.draw(&mut ui, key, slot);
             self.acts.extend(act);
             #[cfg(test)]
-            fits::note(slot, ui.min_rect());
+            {
+                fits::note(slot, ui.min_rect());
+                painted.note(&ui, key, slot);
+            }
         });
     }
 
@@ -666,7 +671,9 @@ impl Stage<'_> {
                 super::counts::add(&super::counts::PICTURES);
                 // Read only now that they show; their room is the same before, after and without them.
                 let both = project::check_pictures(self.app, &ctx, self.ws, check, project::picked_page(&ctx, check));
-                for (nth, (picture, room)) in both.iter().zip(halves(slot.rect)).enumerate() {
+                // The slot is as high as whole pictures; the row ends where they are cut.
+                let cut = slot.rect.with_max_y(slot.rect.bottom().min(slot.rect.top() + SHOT_MAX));
+                for (nth, (picture, room)) in both.iter().zip(halves(cut)).enumerate() {
                     let mut ui = ui.new_child(UiBuilder::new().id_salt(nth).max_rect(room).layout(Layout::top_down(Align::Min)));
                     if let Thumb::Ready(_) = picture {
                         project::shot(&mut ui, picture, room.width(), room.height(), &t);
@@ -944,11 +951,13 @@ impl Marks<'_> {
 /// The controls that were larger than their rooms, for the tests.
 #[cfg(test)]
 pub(super) mod fits {
-    use super::{PlanSlot, Rect, Vec2};
+    use super::{PlanSlot, Rect, RowKey, Ui, Vec2};
     use std::cell::RefCell;
 
     thread_local! {
         pub static OVER: RefCell<Vec<(&'static str, Vec2, Vec2)>> = const { RefCell::new(Vec::new()) };
+        /// Where each slot painted.
+        pub static PAINTED: RefCell<Vec<(RowKey, &'static str, Rect)>> = const { RefCell::new(Vec::new()) };
     }
 
     pub fn note(slot: PlanSlot, drawn: Rect) {
@@ -956,6 +965,24 @@ pub(super) mod fits {
         // The fold lines are 2 points higher in Georgian and Thai, whose letters are; all shows.
         if room.y > 0.0 && (drawn.x > room.x + 1.0 || drawn.y > room.y + 2.0) {
             OVER.with(|over| over.borrow_mut().push((slot.part.key.name(), room, drawn)));
+        }
+    }
+
+    /// The shapes a slot paints: those its layer has more of after it than before.
+    pub struct Painted(usize);
+
+    impl Painted {
+        pub fn from(ui: &Ui) -> Painted {
+            Painted(ui.ctx().graphics(|graphics| graphics.get(ui.layer_id()).map_or(0, |shapes| shapes.all_entries().len())))
+        }
+
+        /// Tells what shows of them all together.
+        pub fn note(self, ui: &Ui, key: &RowKey, slot: PlanSlot) {
+            let shows = ui.ctx().graphics(|graphics| {
+                let shapes = graphics.get(ui.layer_id()).into_iter().flat_map(|shapes| shapes.all_entries()).skip(self.0);
+                shapes.map(|shape| shape.shape.visual_bounding_rect().intersect(shape.clip_rect)).filter(|rect| rect.is_positive()).reduce(Rect::union)
+            });
+            PAINTED.with(|painted| painted.borrow_mut().extend(shows.map(|shows| (key.clone(), slot.part.key.name(), shows))));
         }
     }
 }
