@@ -32,12 +32,57 @@ mod parity {
     /// deprecated or synthetic, and that the attributes of a field, a method or its code are cut off.
     fn as_the_old_reader_said(class: &ClassFile) -> String {
         let mut class = class.clone();
-        class.warnings.retain(|w| !["field", "method", "Code"].iter().any(|what| *w == format!("{what} attribute table ended early")));
-        // No sample has either attribute, so both are false.
+        class.warnings.retain(|w| !is_cut_off(w));
         let said = format!("{class:?}");
-        let old = said.replacen(", deprecated: false, synthetic_attr: false, pool: ", ", pool: ", 1);
+        let new = format!(", deprecated: {}, synthetic_attr: {}, pool: ", class.deprecated, class.synthetic_attr);
+        let old = said.replacen(&new, ", pool: ", 1);
         assert_ne!(said, old, "the class says whether it is deprecated or synthetic");
         old
+    }
+    /// The warning that the attributes of a field, a method or its code are cut off, which is new.
+    fn is_cut_off(warning: &str) -> bool {
+        ["field", "method", "Code"].iter().any(|what| warning == format!("{what} attribute table ended early"))
+    }
+    /// `data` with the text `from` of its constant pool as `to`.
+    fn renamed(data: &[u8], from: &str, to: &str) -> Vec<u8> {
+        let entry = |text: &str| [&[1, 0, text.len() as u8], text.as_bytes()].concat();
+        let at = data.windows(from.len() + 3).position(|bytes| bytes == entry(from)).expect("the text");
+        [&data[..at], &entry(to), &data[at + from.len() + 3..]].concat()
+    }
+    /// The shared reader says what the old one could not, where it is so and nowhere else.
+    #[test]
+    fn cut_off_attributes_and_deprecated_and_synthetic_classes_are_reported() {
+        let hello = craft_anything_testkit::java::hello_class();
+        let class = parse(&hello).unwrap();
+        // The last method ends where the class's own attributes start: their number, and the name, the length and the
+        // value of one. Its code is all it has, under a name and a length, and ends with the number of the code's
+        // attributes.
+        let end = hello.len() - 10;
+        let code = class.methods.last().and_then(|method| method.code.as_ref()).expect("its code");
+        let in_method = end - (6 + 12 + code.bytecode.len() + 8 * code.exceptions.len());
+        // The last field is `public static final long BIG`, with one attribute: cut in the middle of its length, whose
+        // rest then reads as the number of methods.
+        let text = |text: &str| class.pool.iter().position(|c| matches!(c, Const::Utf8(s) if s == text)).expect("a text") as u16;
+        let big: Vec<u8> = [0x19, text("BIG"), text("J"), 1].iter().flat_map(|n: &u16| n.to_be_bytes()).collect();
+        let in_field = hello.windows(big.len()).position(|bytes| bytes == big).expect("the field") + big.len() + 4;
+        let mut in_code = hello.clone();
+        in_code[end - 1] = 1;
+        let samples = [
+            (hello.clone(), None, false, false),
+            (hello[..in_field].to_vec(), Some("field"), false, false),
+            (hello[..in_method].to_vec(), Some("method"), false, false),
+            (in_code, Some("Code"), false, false),
+            (renamed(&hello, "SourceFile", "Deprecated"), None, true, false),
+            (renamed(&hello, "SourceFile", "Synthetic"), None, false, true),
+        ];
+        for (data, cut, deprecated, synthetic) in samples {
+            let (old, new) = (legacy::parse(&data).unwrap(), parse(&data).unwrap());
+            let warnings: Vec<&String> = new.warnings.iter().filter(|w| is_cut_off(w)).collect();
+            let expected: Vec<String> = cut.iter().map(|what| format!("{what} attribute table ended early")).collect();
+            assert_eq!(warnings, expected.iter().collect::<Vec<_>>());
+            assert_eq!((new.deprecated, new.synthetic_attr), (deprecated, synthetic), "{cut:?}");
+            assert_eq!(format!("{old:?}"), as_the_old_reader_said(&new), "and nothing else differs");
+        }
     }
     /// What the old decoder makes of `code`, as the shared one says it: a reserved opcode (0xca and up, which no class
     /// file may hold) ends the decoding, where it was an instruction of one byte.
