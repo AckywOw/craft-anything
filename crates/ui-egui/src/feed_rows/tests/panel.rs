@@ -532,7 +532,7 @@ fn a_press_that_opens_nothing_goes_on_following_an_answer() {
         // The message over the one that is written: what is pressed on isn't the last row.
         let at = match what {
             "a word" => panel.h.get_by_label_contains("A line of the answer.").rect().center(),
-            _ => panel.h.get_all_by_label(what).filter(|node| node.rect().bottom() < 600.0).last().expect("the button").rect().center(),
+            _ => panel.h.get_all_by_label(what).rfind(|node| node.rect().bottom() < 600.0).expect("the button").rect().center(),
         };
         panel.press_at(at);
         for _ in 0..6 {
