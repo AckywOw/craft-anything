@@ -10,8 +10,11 @@ use crate::widgets::NamedScroll as _;
 use crate::{CraftApp, icons, widgets};
 use craft_anything_ai::rebuild::RebuildRun;
 use craft_anything_ai::rebuild::activity::{ActivityLine, LineKind};
-use egui::{Color32, Id, RichText, Sense, Stroke, Ui, Vec2, Vec2b};
+use craft_ui::contract::{Gap, Props as _, Scroll, ShowContainer as _};
+use craft_ui::layout_components::Stack;
+use egui::{Color32, Id, RichText, Sense, Stroke, Ui, Vec2};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// The height of one line that doesn't wrap. Rows are exactly this tall, or the scroll area
 /// miscounts them.
@@ -58,13 +61,25 @@ pub struct PoppedOut {
 
 /// The box in the feed, for the build in `id`. True when the person asked for its own window.
 pub fn inline(ui: &mut Ui, run: &RebuildRun, id: Id) -> bool {
+    boxed(ui, run, id, |ui, wrap, height| lines(ui, run, id, wrap, height, false))
+}
+
+/// [`inline`] in a row of craft-ui's list, which the wheel over the box scrolls on once the lines are
+/// at their end.
+pub(crate) fn in_list(ui: &mut Ui, run: &RebuildRun, id: Id) -> bool {
+    boxed(ui, run, id, |ui, wrap, height| lines_in_list(ui, run, id, wrap, height))
+}
+
+/// The card with its buttons and its grip around `lines`, which are told whether they wrap and how
+/// high they may be, and say how high they are.
+fn boxed(ui: &mut Ui, run: &RebuildRun, id: Id, lines: impl FnOnce(&mut Ui, bool, f32) -> f32) -> bool {
     let t = Tokens::get(ui.ctx());
     let mut look = Look::of(ui.ctx(), id);
     let most = (ui.ctx().content_rect().height() * MOST_OF_WINDOW).max(LINE * FEWEST_LINES);
     let height = look.height.clamp(LINE * FEWEST_LINES, most);
     let card = widgets::card(&t).inner_margin(theme::pad::TIGHT).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        lines(ui, run, id, look.wrap, height, false)
+        lines(ui, look.wrap, height)
     });
     let popped = toolbar(ui, card.response.rect, id, &mut look, run, true);
     grip(ui, id, &mut look, card.inner, most);
@@ -81,11 +96,6 @@ pub(crate) fn inline_height(ui: &Ui, run: &RebuildRun, id: Id) -> f32 {
     let lines = if look.wrap { height } else { height.min(run.activity_len() as f32 * LINE) };
     let card = widgets::card(&Tokens::get(ui.ctx())).inner_margin(theme::pad::TIGHT);
     lines + card.total_margin().sum().y + ui.spacing().item_spacing.y + GRIP
-}
-
-/// Which ways the lines of the box `id` went beyond it when they were last drawn.
-pub(crate) fn scrolls(ctx: &egui::Context, id: Id) -> Vec2b {
-    ctx.data(|data| data.get_temp(id.with("scrolls"))).unwrap_or_default()
 }
 
 /// The lines in a scroll area `height` tall (or shorter when there are fewer, unless `fill`),
@@ -120,12 +130,44 @@ fn lines(ui: &mut Ui, run: &RebuildRun, id: Id, wrap: bool, height: f32, fill: b
                 }
             })
         };
-        let (all, room) = (shown.content_size, shown.inner_rect.size());
-        let beyond = Vec2b::new(!wrap && all.x > room.x + 0.5, all.y > room.y + 0.5);
-        ui.data_mut(|data| data.insert_temp(id.with("scrolls"), beyond));
-        room.y
+        shown.inner_rect.height()
     })
     .inner
+}
+
+/// [`lines`] in a container of craft-ui: the wheel over an egui scroll area in its list is the area's
+/// alone, also at its end.
+fn lines_in_list(ui: &mut Ui, run: &RebuildRun, id: Id, wrap: bool, height: f32) -> f32 {
+    let t = Tokens::get(ui.ctx());
+    let count = run.activity_len();
+    let height = if wrap { height } else { height.min(count as f32 * LINE) };
+    let (_, room) = ui.allocate_space(Vec2::new(ui.available_width(), height));
+    let style = Arc::clone(ui.style());
+    let scroll = if wrap { Scroll::vertical() } else { Scroll::both() };
+    let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(id.with(if wrap { "wrapped" } else { "lines" })).max_rect(room));
+    theme::craft_look(&mut ui, |ui| {
+        Stack::new().label(tr("Activity")).fill().gap(Gap::None).scroll(scroll.overlay().at_rest().unfaded().anchored_end()).show(ui, |ui, _| {
+            ui.set_style(Arc::clone(&style));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.spacing_mut().interact_size.y = LINE;
+            if wrap {
+                for line in run.activity_lines(0..count) {
+                    row(ui, &line, &t, true);
+                }
+                return;
+            }
+            // Only those in view are laid out.
+            let (top, view) = (ui.cursor().top(), ui.clip_rect().intersect(room));
+            let at = |y: f32| (((y - top) / LINE).max(0.0) as usize).min(count);
+            let shown = at(view.top())..(at(view.bottom()) + 1).min(count);
+            ui.add_space(shown.start as f32 * LINE);
+            for line in run.activity_lines(shown.clone()) {
+                row(ui, &line, &t, false);
+            }
+            ui.add_space((count - shown.end) as f32 * LINE);
+        });
+    });
+    height
 }
 
 fn row(ui: &mut Ui, line: &ActivityLine, t: &Tokens, wrap: bool) {

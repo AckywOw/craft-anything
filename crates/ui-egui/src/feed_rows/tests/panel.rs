@@ -939,8 +939,8 @@ fn what_goes_on_outside_the_conversation_does_not_let_go_of_a_row() {
     assert!(wrong.is_empty(), "the row was let go of after {wrong:?}");
 }
 
-/// The wheel over a box in a row that scrolls itself scrolls that alone: a row the person opened
-/// stays in its place.
+/// The wheel over a box in a row that scrolls itself scrolls that alone, until the box is at its end:
+/// a row the person opened stays in its place.
 #[test]
 fn the_wheel_over_a_box_that_scrolls_itself_does_not_let_go_of_a_row() {
     use craft_anything_ai::AgentEvent;
@@ -979,6 +979,14 @@ fn the_wheel_over_a_box_that_scrolls_itself_does_not_let_go_of_a_row() {
     let inside = panel.talk.borrow().shown().iter().find(|row| row.key == RowKey::Details).map(|row| row.visible_rect);
     panel.wheel_at(inside.filter(|rect| rect.height() > 100.0).expect("the box is in view").center(), 90.0);
     assert_eq!(panel.measured().top(&run), now.top(&run));
+
+    // At its end the next turn is the conversation's.
+    panel.wheel_at(inside.expect("the box").center(), 90_000.0);
+    let before = panel.rest();
+    assert!(panel.h.query_by_label_contains("line 0").is_some(), "the box is at its start");
+    let inside = panel.talk.borrow().shown().iter().find(|row| row.key == RowKey::Details).map(|row| row.visible_rect);
+    panel.wheel_at(inside.expect("the box is in view").center(), 90.0);
+    assert_eq!(shift(&before, &panel.rest()), Some(90.0));
     panel.app().runs.stop_all();
 }
 

@@ -28,7 +28,7 @@ use craft_ui::contract::{Common, Component, Container, ContainerProps, Cx, Paint
 use craft_ui::list::{PlanMark, PlanSlot, RichList, RichRows};
 use craft_ui::primitives::{FontsMeasure, MarkKind};
 use craft_ui::style::{ComponentStyle, StyleCx};
-use egui::{Align, Color32, Id, Layout, Pos2, Rect, Response, RichText, Ui, UiBuilder, Vec2, Vec2b, pos2};
+use egui::{Align, Color32, Id, Layout, Pos2, Rect, Response, RichText, Ui, UiBuilder, Vec2, pos2};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -50,8 +50,6 @@ struct Room {
     common: Common,
     #[container]
     props: ContainerProps,
-    /// The ways what is in it scrolls by itself: the wheel over it is not the list's.
-    scrolls: Vec2b,
 }
 
 impl Component for Room {
@@ -66,12 +64,7 @@ impl Component for Room {
     }
 
     fn sense(&self) -> Sense {
-        // The library takes a container's word for the wheel up and down only along with sideways.
-        match (self.scrolls.x, self.scrolls.y) {
-            (_, true) => Sense::WHEEL_X | Sense::WHEEL_Y,
-            (true, false) => Sense::WHEEL_X,
-            (false, false) => Sense::empty(),
-        }
+        Sense::empty()
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
@@ -221,7 +214,6 @@ impl Conversation {
                 left: area.left(),
                 style: Arc::clone(ui.style()),
                 t,
-                scrolls: activity_box::scrolls(&ctx, project::run_details_box(&ws.root)),
                 name: Rect::NOTHING,
                 acts: Vec::new(),
             });
@@ -568,8 +560,6 @@ struct Stage<'a> {
     /// The app's look, which its controls are drawn in.
     style: Arc<egui::Style>,
     t: Tokens,
-    /// The ways the box of the build's activity scrolls.
-    scrolls: Vec2b,
     /// The name over the message whose row is being drawn.
     name: Rect,
     acts: Vec<Act>,
@@ -578,9 +568,7 @@ struct Stage<'a> {
 impl Stage<'_> {
     /// Draws what goes in `slot` of the row `key`.
     fn slot(&mut self, ui: &mut PaintUi<'_>, key: &RowKey, slot: PlanSlot) {
-        let is_activity = *key == RowKey::Details && slot.part.key == part::ACTIVITY;
-        let scrolls = if is_activity { self.scrolls } else { Vec2b::FALSE };
-        let room = Room { common: Common::new(), props: ContainerProps::new(), scrolls };
+        let room = Room { common: Common::new(), props: ContainerProps::new() };
         let _ = ui.container(slot.part, slot.rect, room, |ui, _| {
             ui.set_style(Arc::clone(&self.style));
             let mut ui = ui.new_child(UiBuilder::new().max_rect(slot.rect).layout(Layout::top_down(Align::Min)));
@@ -903,7 +891,7 @@ impl Stage<'_> {
         let mut inner =
             ui.new_child(UiBuilder::new().max_rect(slot.rect.with_min_x(slot.rect.left() + feed_view::GUTTER)).layout(Layout::top_down(Align::Min)));
         match slot.part.key {
-            part::ACTIVITY => activity_box::inline(&mut inner, run, project::run_details_box(&self.ws.root)).then_some(Act::PopOut),
+            part::ACTIVITY => activity_box::in_list(&mut inner, run, project::run_details_box(&self.ws.root)).then_some(Act::PopOut),
             part::ACTIVITY_FOOT => {
                 let log = run.activity_log();
                 let pressed = inner.horizontal(|ui| {
