@@ -757,6 +757,13 @@ about 0.3 s on every core: on a VM without a GPU, moving the mouse or clicking k
 Measure a renderer with frames being drawn too: move the mouse over the window and count frames, or
 redraw continuously, and compare the cost of one frame.
 
+**A card's top line was missing in pictures, and the layout was searched for it.** WARP, which draws the
+tests' pictures, leaves out the first row of pixels of a clip that starts on an odd row, so a card with its
+own clip loses its top line at every second height. Plain egui does the same: of 100 cards with their own
+clips 50 lost their line on WARP, none on a graphics card, and none on WARP where the clip starts a point
+higher. When a picture lacks a line that the shapes have, draw the same shapes on a graphics card before
+changing the layout.
+
 ## Design
 
 **A readiness flag outlived the provider it described.** A Deep export cached success after a
