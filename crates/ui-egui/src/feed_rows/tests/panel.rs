@@ -71,6 +71,8 @@ impl Panel {
                 ui.painter().rect_filled(ctx.content_rect(), 0.0, Tokens::get(&ctx).canvas);
                 crate::find::update(app);
                 let view = Rect::from_min_size(egui::pos2(0.0, 0.0), room.get());
+                // The conversation as a whole can have the keyboard, as on the page.
+                ui.interact(view, crate::keys::feed_id(), egui::Sense::focusable_noninteractive());
                 let notes = waiting.borrow().clone();
                 let mut talk = talk.borrow_mut();
                 talk.show(app, &mut ui.new_child(egui::UiBuilder::new().max_rect(view)), &ws, &notes);
@@ -517,6 +519,105 @@ fn opening_at_the_end_shows_what_opened_and_folding_goes_on_following() {
     assert!(panel.at_end());
 }
 
+/// A press that opens nothing, as on the buttons of a message, leaves a list that follows an answer at
+/// its end.
+#[test]
+fn a_press_that_opens_nothing_goes_on_following_an_answer() {
+    let mut panel = Panel::new(Vec2::new(700.0, 600.0), false, mixed_feed(3));
+    panel.app().state.feed.extend([you("Go on"), said("A line of the answer.")]);
+    panel.says("The next one is being written. ");
+    panel.rest();
+    for what in ["Copy the message", "Star", "a word"] {
+        let before = panel.step();
+        // The message over the one that is written: what is pressed on isn't the last row.
+        let at = match what {
+            "a word" => panel.h.get_by_label_contains("A line of the answer.").rect().center(),
+            _ => panel.h.get_all_by_label(what).filter(|node| node.rect().bottom() < 600.0).last().expect("the button").rect().center(),
+        };
+        panel.press_at(at);
+        for _ in 0..6 {
+            panel.says("And on it goes, about the library and its strings. ");
+            panel.step();
+        }
+        let now = panel.rest();
+        assert!(panel.at_end() && panel.talk.borrow_mut().position().follows(), "{what}");
+        assert!(shift(&before, &now).is_some_and(|by| by < -1.0) || now.top(&before.rows[0].0).is_none(), "{what}: the answer went on");
+    }
+}
+
+/// What the person opens while an answer comes in stays where it is, and the end goes on without
+/// them, also where it is opened by the button of the newest message itself.
+#[test]
+fn what_is_opened_while_an_answer_comes_in_stays_in_its_place() {
+    let long = "A line of the answer, about the library.\n\n".repeat(60);
+    for is_last in [false, true] {
+        let mut feed = mixed_feed(3);
+        let at = feed.len() + 1;
+        feed.push(you("Go on"));
+        if is_last {
+            feed.push(said(&long));
+        } else {
+            feed.extend([step("One"), tools(&["bash"], true), step("Two"), step("Three")]);
+        }
+        let mut panel = Panel::new(Vec2::new(700.0, 600.0), true, feed);
+        if !is_last {
+            panel.says("The answer starts. ");
+        }
+        panel.rest();
+        assert!(panel.talk.borrow_mut().position().follows());
+        let id = panel.app().state.feed.id(at).expect("an item");
+        let key = if is_last { RowKey::Item(id) } else { RowKey::Run(id) };
+        let before = panel.step();
+        if is_last {
+            panel.click("Show more");
+        } else {
+            panel.press_run(&key);
+        }
+        for _ in 0..20 {
+            panel.says("And on it goes, about the library and its strings. ");
+            assert_eq!(panel.step().top(&key), before.top(&key), "the newest message: {is_last}");
+        }
+        assert!(panel.talk.borrow().rows().is_toggled(&key));
+        assert!(before.top(&key).is_some() && !panel.talk.borrow_mut().position().follows(), "the newest message: {is_last}");
+    }
+}
+
+/// Once the person opened something the end is followed again when they scroll to it, also where it is
+/// in view and nothing moves by that.
+#[test]
+fn a_scroll_to_the_end_follows_it_again() {
+    for by in ["the wheel", "Page Down", "End", "the conversation's End", "a screen reader"] {
+        let mut panel = Panel::new(Vec2::new(700.0, 600.0), false, mixed_feed(3));
+        panel.rest();
+        if by == "Page Down" || by == "End" {
+            panel.h.get_by_role_and_label(egui::accesskit::Role::List, "Messages").focus();
+            panel.rest();
+        }
+        let last = panel.step().rows.last().cloned().expect("a row").0;
+        panel.talk.borrow_mut().position().opens(&last);
+        let before = panel.rest();
+        assert!(panel.at_end() && !panel.talk.borrow_mut().position().follows(), "{by}");
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        match by {
+            "the wheel" => panel.wheel(-60.0),
+            "Page Down" => panel.h.event(key(egui::Key::PageDown)),
+            "End" => panel.h.event(key(egui::Key::End)),
+            "the conversation's End" => {
+                let ctx = panel.h.ctx.clone();
+                panel.talk.borrow_mut().scroll(&ctx, Scroll::End);
+            }
+            _ => panel.h.get_by_role_and_label(egui::accesskit::Role::List, "Messages").scroll_down(),
+        }
+        let now = panel.rest();
+        let follows = panel.talk.borrow_mut().position().follows();
+        // The list may keep one more row, out of view: the one its keys are at.
+        assert!(shift(&before, &now) == Some(0.0) && panel.at_end() && follows, "{by}: follows {follows}, {:?}", now.rows);
+        panel.app().state.feed.push(said("And more."));
+        panel.rest();
+        assert!(panel.at_end(), "{by}");
+    }
+}
+
 /// A long message whose start is over the view opens and folds from its button: what the person was
 /// reading stays.
 #[test]
@@ -679,10 +780,17 @@ enum By {
 }
 
 impl Panel {
-    /// Two fingers that go `down` from `at`.
+    /// Two fingers that go `down` from `at`. The first one takes the pointer along, as the window
+    /// has it.
     fn two_fingers(&mut self, at: egui::Pos2, down: f32) {
         use egui::TouchPhase::{End, Move, Start};
         for (phase, y) in [(Start, 0.0), (Move, down / 2.0), (Move, down), (End, down)] {
+            let pos = at + Vec2::new(0.0, y);
+            self.h.event(egui::Event::PointerMoved(pos));
+            if phase != Move {
+                let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+                self.h.event(egui::Event::PointerButton { pos, button, pressed: phase == Start, modifiers });
+            }
             for finger in 0..2_u8 {
                 self.h.event(egui::Event::Touch {
                     device_id: egui::TouchDeviceId(1),
@@ -691,6 +799,9 @@ impl Panel {
                     pos: at + Vec2::new(60.0 * f32::from(finger), y),
                     force: None,
                 });
+            }
+            if phase == End {
+                self.h.event(egui::Event::PointerGone);
             }
             if phase != Start {
                 self.h.step();
@@ -749,24 +860,39 @@ impl Panel {
 #[test]
 fn scrolling_lets_go_of_a_row_that_was_opened() {
     let mut wrong = Vec::new();
-    for by in [By::Wheel, By::Thumb, By::Step, By::ReaderRow] {
+    for by in [By::Wheel, By::Touch, By::Thumb, By::PageKey, By::Step, By::ReaderPage, By::ReaderRow] {
         for work in [vec![step("One"), heavy()], steps(30)] {
             let went = |opens: bool| {
                 let (mut panel, run, _) = with_run(work.clone());
+                if by == By::PageKey {
+                    // The line itself, a control in a row.
+                    let RowKey::Run(first) = &run else { panic!("{run:?} is no run") };
+                    let line = egui::Id::unique(("feed-work", &panel.root(), first));
+                    panel.h.ctx.memory_mut(|memory| memory.request_focus(line));
+                    panel.rest();
+                }
                 let before = panel.step();
                 if opens {
                     panel.press_run(&run);
                     assert!(panel.talk.borrow().rows().is_toggled(&run), "{by:?}");
                 }
                 panel.step();
+                let keyboard = panel.h.ctx.memory(|memory| memory.focused());
                 panel.scrolls(by);
                 // The line of the run may have gone out of view: the thumb goes far in a short list.
-                panel.measured().top(&run).zip(before.top(&run)).map(|(now, then)| now - then)
+                let there = panel.measured();
+                if by == By::PageKey {
+                    let now = panel.h.ctx.memory(|memory| memory.focused());
+                    let is_in_view = there.top(&run).is_some_and(|top| top < 600.0);
+                    let expected = if is_in_view { keyboard } else { Some(crate::keys::feed_id()) };
+                    assert_eq!(now, expected, "the line, in view: {is_in_view}");
+                }
+                there.top(&run).zip(before.top(&run)).map(|(now, then)| now - then)
             };
             let (alone, opened) = (went(false), went(true));
             // The thumb goes as far along its bar, which is further in a longer conversation.
             let is_kept = if by == By::Thumb { opened != Some(0.0) } else { opened == alone };
-            if alone == Some(0.0) || !is_kept {
+            if alone == Some(0.0) || (alone.is_none() && by != By::Thumb) || !is_kept {
                 wrong.push(format!("{by:?}, {} steps: {opened:?}, and {alone:?} where nothing opens", work.len()));
             }
         }

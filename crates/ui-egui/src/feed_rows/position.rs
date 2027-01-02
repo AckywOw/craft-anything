@@ -11,7 +11,7 @@ use craft_behavior::{RevealAlign, SavedPosition};
 use craft_ui::contract::ShownRow;
 use craft_ui::list::RichListState;
 use egui::accesskit::Action;
-use egui::{Event, Id, Key, Pos2, Rect, TouchPhase, Ui};
+use egui::{Event, Id, Key, Modifiers, Rect, Ui};
 
 /// How far one press of an arrow key scrolls.
 pub const STEP: f32 = 48.0;
@@ -43,7 +43,12 @@ pub(super) struct Hand {
     list: Option<Id>,
     /// The scroll bar is held.
     holds_bar: bool,
+    /// The frame on which a control in a row last scrolled by a page.
+    paged: Option<u64>,
 }
+
+/// By so many frames after a scroll what went out of view has lost the keyboard.
+const FRAMES_TO_LOSE: u64 = 3;
 
 impl Hand {
     /// The list was shown as `list`.
@@ -56,7 +61,8 @@ impl Hand {
     /// in, or from a screen reader.
     pub(super) fn scrolls(&mut self, ui: &Ui, view: Rect, rows: &[ShownRow<RowKey>]) -> bool {
         let ctx = ui.ctx();
-        // None while the pointer is elsewhere, or over a box in a row that takes it.
+        // Also two fingers on a screen. None while the pointer is elsewhere, or over a box in a row
+        // that takes it.
         let by_wheel = self.list.is_some_and(|list| craft_ui::runtime::wheel::claim_token(ctx, list).is_some());
         let (pressed, is_down, at) = ctx.input(|input| (input.pointer.primary_pressed(), input.pointer.primary_down(), input.pointer.press_origin()));
         if pressed {
@@ -67,15 +73,7 @@ impl Hand {
         }
         let holds_bar = std::mem::take(&mut self.holds_bar);
         self.holds_bar = holds_bar && is_down;
-        let has_keyboard = || {
-            ctx.memory(|memory| memory.focused())
-                .and_then(|id| ctx.read_response(id))
-                .is_some_and(|focused| focused.layer_id == ui.layer_id() && view.intersects(focused.rect))
-        };
-        // Two fingers on a screen come as no wheel.
-        let touched = |at: Pos2| view.contains(at) && ctx.layer_id_at(at).is_none_or(|layer| layer == ui.layer_id());
         let moves = |event: &Event| match event {
-            Event::Touch { phase: TouchPhase::Move, pos, .. } => touched(*pos),
             Event::AccessKitActionRequest(request) => {
                 let is_list = self.list.is_some_and(|list| list.accesskit_id() == request.target_node);
                 match request.action {
@@ -90,8 +88,42 @@ impl Hand {
         by_wheel
             || holds_bar
             || ctx.input(|input| input.raw.events.clone()).iter().any(moves)
-            || (craft_ui::runtime::keys::pass_events(ctx).iter().any(|(_, event)| turns_page(event)) && has_keyboard())
+            || (craft_ui::runtime::keys::pass_events(ctx).iter().any(|(_, event)| turns_page(event)) && with_keyboard(ui, view).is_some())
     }
+
+    /// How many pages Page Up and Page Down scroll, pressed on a control in a row, which keeps the
+    /// keyboard. The list does that for controls of its own library only, so this is for after the
+    /// rows were drawn, with the keys that none of them took.
+    /// What goes out of view by that loses the keyboard, which the conversation as a whole has then.
+    pub(super) fn pages(&mut self, ui: &Ui, view: Rect) -> Option<f32> {
+        let frame = ui.ctx().cumulative_frame_nr();
+        if self.paged.is_some_and(|paged| frame > paged + FRAMES_TO_LOSE) {
+            self.paged = None;
+        }
+        if self.paged.is_some() && ui.ctx().memory(|memory| memory.focused()).is_none() {
+            self.paged = None;
+            ui.ctx().memory_mut(|memory| memory.request_focus(crate::keys::feed_id()));
+        }
+        // That scrolls by what the page tells it.
+        with_keyboard(ui, view).filter(|id| Some(*id) != self.list && *id != crate::keys::feed_id())?;
+        let pages = |event: &Event| match event {
+            Event::Key { key: Key::PageUp, pressed: true, modifiers: Modifiers::NONE, .. } => -1.0,
+            Event::Key { key: Key::PageDown, pressed: true, modifiers: Modifiers::NONE, .. } => 1.0,
+            _ => 0.0,
+        };
+        let pages: f32 = craft_ui::runtime::keys::unclaimed_events(ui.ctx()).iter().map(pages).sum();
+        (pages != 0.0).then(|| {
+            self.paged = Some(frame);
+            pages
+        })
+    }
+}
+
+/// What in `view` has the keyboard.
+fn with_keyboard(ui: &Ui, view: Rect) -> Option<Id> {
+    let id = ui.ctx().memory(|memory| memory.focused())?;
+    let focused = ui.ctx().read_response(id)?;
+    (focused.layer_id == ui.layer_id() && view.intersects(focused.rect)).then_some(id)
 }
 
 /// Where the conversation is, and where it is going.
@@ -135,6 +167,13 @@ impl Position {
     /// that it holds.
     pub(super) fn person_scrolls(&mut self) {
         self.chosen = None;
+    }
+
+    /// The person opens the row `key`, which is about to grow or to get rows after it: it stays where it
+    /// is, and the end is followed no more. The list finds that out by itself for all but the last
+    /// row, whose growth it takes for an answer that is written.
+    pub(super) fn opens(&mut self, key: &RowKey) {
+        self.list.hold(key);
     }
 
     /// "Jump to latest".

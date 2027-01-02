@@ -279,6 +279,9 @@ impl Conversation {
         for act in drawn.unwrap_or_default() {
             self.perform(app, &ctx, ws, act);
         }
+        if let Some(pages) = self.hand.pages(ui, view) {
+            self.scroll(&ctx, Scroll::Pages(pages));
+        }
         if self.position.is_away() {
             let used = feed_view::jump_button(ui, view, Id::unique(("feed-jump", &ws.root)).with("button"));
             if used.clicked() {
@@ -334,9 +337,17 @@ impl Conversation {
     /// Does what a control in a row was pressed for, by the calls the page makes for it.
     fn perform(&mut self, app: &mut CraftApp, ctx: &egui::Context, ws: &Workspace, act: Act) {
         match act {
-            Act::Toggle(key) => self.rows.toggle(&key),
+            Act::Toggle(key) => {
+                if !self.rows.is_toggled(&key) {
+                    self.position.opens(&key);
+                }
+                self.rows.toggle(&key);
+            }
             Act::ToggleAsked(nth) => {
                 if let Some(asked) = app.asked.get_mut(&ws.root).and_then(|asked| asked.get_mut(nth)) {
+                    if asked.collapsed {
+                        self.position.opens(&RowKey::Asked(nth));
+                    }
                     asked.collapsed = !asked.collapsed;
                 }
             }
