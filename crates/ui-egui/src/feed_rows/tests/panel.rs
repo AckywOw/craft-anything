@@ -1026,6 +1026,53 @@ fn scrolling_lets_go_of_a_row_that_was_chosen() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A line of code wider than the conversation is not broken: from its message the right arrow goes to
+/// the code and shows the rest of it, the down arrow leaves it, and a screen reader has all of its words
+/// and is told that it scrolls.
+#[test]
+fn wide_code_is_read_and_scrolled_with_the_keyboard() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
+    let code = format!("let sorted = {};\nsave(sorted);", "notes.by_date().newest_first()".repeat(8));
+    let mut panel =
+        Panel::new(Vec2::new(600.0, 500.0), false, [you("Show me"), said(&format!("It is this:\n\n```\n{code}\n```\n\nThat's all."))].into_iter().collect());
+    panel.rest();
+    let left = |panel: &Panel| {
+        let of = |shape: &egui::epaint::ClippedShape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text().contains("let sorted") => Some(text.visual_bounding_rect().left()),
+            _ => None,
+        };
+        panel.h.output().shapes.iter().find_map(of).expect("the code is painted")
+    };
+    panel.h.get_by_role_and_label(Role::List, "Messages").focus();
+    panel.rest();
+    // What has the keyboard, where that is the code: what a screen reader says more of it than its name.
+    let in_code = |panel: &Panel| {
+        let all = panel.h.query_all_by_role(Role::Group).map(|node| node.accesskit_node());
+        all.filter(|node| node.is_focused()).find_map(|node| node.description())
+    };
+    for key in [egui::Key::ArrowDown, egui::Key::ArrowDown, egui::Key::ArrowRight] {
+        assert_eq!(in_code(&panel), None);
+        panel.h.key_press(key);
+        panel.rest();
+    }
+    assert!(in_code(&panel).is_some_and(|says| !says.is_empty()), "the code has the keyboard and says that it scrolls");
+    let whole = |node: egui_kittest::Node<'_>| node.accesskit_node().label().is_some_and(|label| label.split_whitespace().eq(code.split_whitespace()));
+    assert!(panel.h.query_all_by_role(Role::Paragraph).any(whole), "all of its words are there");
+
+    let (start, rows) = (left(&panel), panel.step());
+    panel.h.key_press(egui::Key::ArrowRight);
+    let moved = panel.rest();
+    assert!(left(&panel) < start, "the right arrow shows more of the line");
+    assert!(in_code(&panel).is_some() && shift(&rows, &moved) == Some(0.0), "the keyboard and the conversation stay where they are");
+    panel.h.key_press(egui::Key::ArrowLeft);
+    panel.rest();
+    assert!((left(&panel) - start).abs() < 1.0, "the left arrow goes back");
+    panel.h.key_press(egui::Key::ArrowDown);
+    panel.rest();
+    assert_eq!(in_code(&panel), None, "the keyboard can leave it");
+}
+
 /// Where drawing the conversation panics, the person is told so in its place, and it is there again
 /// once it can be drawn. In a test the panic goes on.
 #[test]
