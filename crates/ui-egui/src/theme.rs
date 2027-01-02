@@ -453,6 +453,9 @@ fn app_look(to: &mut craft_theme::Tokens, cx: &TokenCx) {
     ] {
         (of.text, of.on_neutral, of.border, of.soft) = (rgba(ink), rgba(ink), rgba(ink), rgba(soft));
     }
+    // Nothing in this look says "information": its ink is for marks that are no words, such as a
+    // list's bullets, in the accent itself.
+    status.info.text = rgba(app.accent);
     let state = &mut to.color.state;
     (state.hover, state.pressed, state.selected) = (rgba(app.hover), rgba(app.pressed), rgba(app.accent_soft));
 

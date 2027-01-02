@@ -33,7 +33,7 @@ use craft_behavior::{ContentHash, DisplayOrder, FixedPart, FlowItem, Insets, Par
 use craft_theme::TypeRole;
 use craft_theme::variant::Tone;
 use craft_ui::list::{CardKind, CardPaint, PlanRow, RichRows};
-use craft_ui::primitives::{HAlign, PlanRecipe, SpanPaint};
+use craft_ui::primitives::{HAlign, PlanRecipe, SpanPaint, StrokeWidth};
 use egui::{Margin, Vec2};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -142,6 +142,8 @@ pub mod part {
 
 /// How high a line of text is for its size. Figtree's own is 1.2 of it.
 const LINE: f32 = 1.2;
+/// The same of JetBrains Mono.
+const MONO_LINE: f32 = 1.32;
 /// Between two things under each other, as egui's layouts have it here.
 const BETWEEN: f32 = space::SM;
 /// What a paragraph's first line, and a line beside an icon, have over their words to be as tall as
@@ -454,6 +456,7 @@ fn paragraph(text: &str, bullet: bool, with_glossary: bool) -> Vec<TextSpan> {
             if code {
                 let mut words = span(piece, ink::CODE);
                 words.mono = true;
+                words.role_size = true;
                 spans.push(words);
                 continue;
             }
@@ -554,7 +557,11 @@ fn ask(blocks: &mut Blocks, request: &Request, answer: Option<&str>, shown: &Sho
         }
         if approval {
             let why = tr("This is outside what the builder may do on its own. Nothing happens until you say so.");
-            blocks.text(sized(vec![span(&why, ink::FAINT)], theme::CAPTION));
+            let mut why = sized(vec![span(&why, ink::FAINT)], theme::CAPTION);
+            // As high as egui's line, which is taken to the nearest whole point.
+            let line = theme::CAPTION * LINE;
+            why.line_spacing = Some(line.round() / line.ceil());
+            blocks.text(why);
             blocks.gap(BETWEEN + space::XS);
             let always = request.action.is_some().then_some("Always for this project");
             let choices = ["Allow once"].into_iter().chain(always).chain(["Don't allow"]);
@@ -582,7 +589,7 @@ fn check_card(blocks: &mut Blocks, check: &CheckResult, shown: &Shown) {
         claims(blocks, check, shown.toggled);
         for at in 0..if check.pages.len() > 1 { check.pages.len() } else { 0 } {
             blocks.gap(if at == 0 { BETWEEN + space::SM } else { BETWEEN });
-            blocks.fixed(ControlSize::Medium.height(), part::PAGE.at(at as u64));
+            blocks.fixed(button_line(theme::CODE * MONO_LINE), part::PAGE.at(at as u64));
         }
         // Known from the item, without a look at the files: the height is the same from the start.
         if !crate::project::lists_pictures(check) {
@@ -679,7 +686,12 @@ fn problem(fill: impl FnOnce(&mut Blocks)) -> PlanBlock {
 /// The height of a section's line that opens it, with its label at `size`: egui's own, which has a
 /// button's padding.
 fn fold_line(size: f32) -> f32 {
-    (size * LINE).round() + ControlSize::Medium.height() - theme::BODY * LINE
+    button_line(size * LINE)
+}
+
+/// The height of a button of egui's with words of `line` in it.
+fn button_line(line: f32) -> f32 {
+    line.round() + ControlSize::Medium.height() - theme::BODY * LINE
 }
 
 fn span(text: &str, ink: u32) -> TextSpan {
@@ -777,7 +789,8 @@ pub fn dress(row: PlanRow<'_>) -> PlanRow<'_> {
     row.spans(|ink| match ink {
         ink::DIM => SpanPaint::new().muted(),
         ink::FAINT => SpanPaint::new().shortcut(),
-        ink::BULLET => SpanPaint::new().tone(Tone::Accent),
+        // The app's look has the accent itself there, and its ink for words in `Accent`.
+        ink::BULLET => SpanPaint::new().tone(Tone::Info),
         ink::CODE => SpanPaint::new().tone(Tone::Accent).background(Tone::Neutral),
         ink::WARNING => SpanPaint::new().tone(Tone::Warn),
         ink::GLOSSARY.. => SpanPaint::new().dotted(Tone::Accent),
@@ -790,8 +803,8 @@ pub fn dress(row: PlanRow<'_>) -> PlanRow<'_> {
         frame::CODE => CardPaint::new(CardKind::Sunken).wide().bare(),
         frame::CARD => CardPaint::new(CardKind::Raised).wide(),
         frame::GROUND => CardPaint::new(CardKind::Raised).wide().bare(),
-        frame::ASK => CardPaint::new(CardKind::Outline).wide().tone(Tone::Accent),
-        frame::APPROVAL => CardPaint::new(CardKind::Outline).wide().tone(Tone::Warn),
+        frame::ASK => CardPaint::new(CardKind::Outline).wide().tone(Tone::Accent).outline(StrokeWidth::Medium),
+        frame::APPROVAL => CardPaint::new(CardKind::Outline).wide().tone(Tone::Warn).outline(StrokeWidth::Medium),
         frame::FAILURE => CardPaint::new(CardKind::Raised).wide().tone(Tone::Bad).bare(),
         _ => CardPaint::default().wide(),
     })

@@ -1535,6 +1535,11 @@ fn the_rows_with_their_controls_are_drawn_in_both_themes() {
             assert!(!was.is_empty() && was.len() == now.len(), "{name}: {label}: {was:?} {now:?}");
             assert!(was.iter().zip(&now).all(|(was, now)| (was.size() - now.size()).length() < 1.0), "{name}: {label}: {was:?} {now:?}");
         }
+        // Under a question and a check with several pages, which are as high as the page has them.
+        for label in ["/about  91%", "Allow once"] {
+            let (was, now): (Vec<Rect>, Vec<Rect>) = h.query_all_by_label(label).map(|node| node.rect()).partition(|rect| rect.left() < size.x);
+            assert!(!was.is_empty() && was.iter().zip(&now).all(|(was, now)| (was.top() - now.top()).abs() < 1.0), "{name}: {label}: {was:?} {now:?}");
+        }
         if let Some(folder) = &pictures {
             h.render().expect("a picture").save(folder.join(format!("app-feed-rows-slots-{name}.png"))).expect("saved");
         }
