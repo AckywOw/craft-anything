@@ -298,7 +298,7 @@ fn limits(app: &mut CraftApp, ui: &mut Ui) {
                         limit_note(
                             ui,
                             crate::i18n::trf(
-                                "{builder}'s builds count only when it uses an API key. Its spending is then checked between its turns, so one turn may go over the limit.",
+                                "{builder}'s builds count only when it uses an API key. Its spending is then checked between its turns, so one turn may go over the limit. With no limit set, builds go on without asking. With a limit set, a build whose billing can't be told asks first whether to go on without this limit, or stops under Auto mode.",
                                 &[("builder", &c.name)],
                             ),
                         );
@@ -532,7 +532,7 @@ mod tests {
         app.state.backend = Some(selected.suggestion.name.clone());
         app.detected = Some(vec![detected("Fixture harness A"), selected]);
         let mut initialized = false;
-        Harness::builder().with_size(size).with_pixels_per_point(zoom).build_ui_state(
+        crate::test_harness::builder().with_size(size).with_pixels_per_point(zoom).build_ui_state(
             move |ui, app| {
                 if initialized {
                     show(app, ui);
